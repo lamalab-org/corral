@@ -184,6 +184,51 @@ def cap_sequence(requested: int) -> list[int]:
     return [requested, *[cap for cap in (6000, 3000, 1500) if cap < requested][:2]]
 
 
+# The standard online review excerpt keeps the beginning and end of long tool results.
+DEFAULT_REVIEW_TOOL_OUTPUT_CHARS = 6000
+
+
+def validate_review_cap(cap):
+    if type(cap) is not int or (cap != 0 and cap < 16):
+        raise ValueError("tool_output_max_chars must be zero or at least 16")
+
+
+def _head_tail(text, cap):
+    if not cap or len(text) <= cap:
+        return text, [RetainedRange(0, len(text), 0, len(text))]
+    tail = cap // 4
+    head = cap - tail
+    marker = f"\n[ANNOTATION VIEW: {len(text) - cap:,} original characters omitted]\n"
+    rendered = text[:head] + marker + text[-tail:]
+    return rendered, [
+        RetainedRange(0, head, 0, head),
+        RetainedRange(len(text) - tail, len(text), head + len(marker), len(rendered)),
+    ]
+
+
+def review_messages(messages, cap):
+    """Excerpt only tool results in a detached provider conversation."""
+    if not cap:
+        return list(messages)
+    result = []
+    for message in messages:
+        role = message.get("role")
+        content = message.get("content")
+        if role in {"tool", "function"} or (
+            role == "user" and isinstance(content, str) and is_tool_result(message)
+        ):
+            text = (
+                content
+                if isinstance(content, str)
+                else json.dumps(content, ensure_ascii=False)
+            )
+            if len(text) > cap:
+                result.append({**message, "content": _head_tail(text, cap)[0]})
+                continue
+        result.append(message)
+    return result
+
+
 def build_annotation_view(
     trace: NormalizedTrace,
     config: AnnotationConfig,
@@ -203,26 +248,11 @@ def build_annotation_view(
     ):
         original = message["content"]
         tool = is_tool_result(message, source)
-        ranges = [RetainedRange(0, len(original), 0, len(original))]
-        content, omitted = original, 0
         instruction = idx < initial_count and not is_tool_result(
             {"role": message["role"], "content": ""}, source
         )
-        if tool and not instruction and cap and len(original) > cap:
-            head = cap - cap // 4
-            tail = cap // 4
-            omitted = len(original) - cap
-            marker = f"\n[ANNOTATION VIEW: {omitted:,} original characters omitted]\n"
-            content = original[:head] + marker + original[-tail:]
-            ranges = [
-                RetainedRange(0, head, 0, head),
-                RetainedRange(
-                    len(original) - tail,
-                    len(original),
-                    head + len(marker),
-                    len(content),
-                ),
-            ]
+        content, ranges = _head_tail(original, cap if tool and not instruction else 0)
+        omitted = len(original) - sum(r.original_end - r.original_start for r in ranges)
         messages.append({**message, "content": content})
         mappings.append(
             {

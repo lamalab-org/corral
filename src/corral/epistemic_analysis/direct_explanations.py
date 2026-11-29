@@ -4,18 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
 import httpx
 from loguru import logger
 from openai import APIConnectionError, APIStatusError
 
-from corral.epistemic_analysis.epistemic_prompts import (
-    EXPLANATION_RULES,
-    RELATION_DESCRIPTIONS,
+from corral.epistemic_analysis.epistemic_prompts import EXPLANATION_RULES
+from corral.epistemic_analysis.explanations import (
+    explanation_schema,
+    parse_explanations,
 )
-from corral.epistemic_analysis.ontology import NODE_CRITERIA
+from corral.epistemic_analysis.live_checks import VERIFY_LIVE_CHECKS, LiveCheck
 
 if TYPE_CHECKING:
     from openai import AsyncOpenAI
@@ -78,35 +78,35 @@ async def explain_patterns(
     client: AsyncOpenAI,
     *,
     model: str,
-    motifs: list[Motif],
+    motifs: list[Motif | LiveCheck],
     trajectory: list[dict[str, Any]],
     task: str | list[dict[str, Any]],
+    available_tools=None,
     stream: bool = False,
     timeout_s: float = 120,
     max_retries: int = 2,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     """Verify candidates with a support judgment and a concrete prose explanation."""
-    item_schema = {
-        "type": "object",
-        "properties": {
-            "supported": {"type": "boolean"},
-            "explanation": {"type": "string"},
-        },
-        "required": ["supported", "explanation"],
-        "additionalProperties": False,
-    }
     names = [m.name for m in motifs]
     body = {
         "model": model,
         "store": False,
-        "instructions": EXPLANATION_RULES,
+        "instructions": VERIFY_LIVE_CHECKS
+        if any(isinstance(m, LiveCheck) for m in motifs)
+        else EXPLANATION_RULES,
         "input": json.dumps(
             {
                 "task": task,
                 "messages": trajectory,
-                "candidate_patterns": [asdict(m) for m in motifs],
-                "node_glossary": NODE_CRITERIA,
-                "relationship_glossary": RELATION_DESCRIPTIONS,
+                **(
+                    {"available_tools": available_tools}
+                    if available_tools is not None
+                    else {}
+                ),
+                "candidate_patterns": [
+                    {"name": m.name, "kind": m.kind, "criteria": m.criteria}
+                    for m in motifs
+                ],
             },
             ensure_ascii=False,
             allow_nan=False,
@@ -116,12 +116,7 @@ async def explain_patterns(
                 "type": "json_schema",
                 "name": "epistemic_pattern_explanations",
                 "strict": True,
-                "schema": {
-                    "type": "object",
-                    "properties": dict.fromkeys(names, item_schema),
-                    "required": names,
-                    "additionalProperties": False,
-                },
+                "schema": explanation_schema(names),
             }
         },
     }
@@ -134,21 +129,5 @@ async def explain_patterns(
     )
     if response.status != "completed":
         raise ValueError("Epistemic explanation response did not complete")
-    try:
-        explanations = json.loads(response.output_text)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("Missing or invalid epistemic explanations") from exc
-    if not isinstance(explanations, dict) or set(explanations) != set(names):
-        raise ValueError("Expected exactly one explanation per candidate pattern")
-    for name, item in explanations.items():
-        if not isinstance(item, dict) or set(item) != set(item_schema["required"]):
-            raise ValueError(f"Invalid explanation: {name}")
-        reason = item["explanation"]
-        if (
-            not isinstance(item["supported"], bool)
-            or not isinstance(reason, str)
-            or not reason.strip()
-        ):
-            raise ValueError(f"Invalid support judgment or explanation: {name}")
-        item["explanation"] = reason.strip()
+    explanations = parse_explanations(response.output_text, names)
     return explanations, response.model_dump(mode="json")

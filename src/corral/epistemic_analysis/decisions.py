@@ -23,6 +23,11 @@ from corral.epistemic_analysis.annotation_transcript import (
     initial_instructions,
     scientific_messages,
 )
+from corral.epistemic_analysis.context import (
+    DEFAULT_REVIEW_TOOL_OUTPUT_CHARS,
+    review_messages,
+    validate_review_cap,
+)
 from corral.epistemic_analysis.decision_thresholds import resolve_pattern_thresholds
 from corral.epistemic_analysis.direct_explanations import (
     ExplanationStreamInterrupted,
@@ -34,6 +39,7 @@ from corral.epistemic_analysis.epistemic_prompts import (
     RELATION_DESCRIPTIONS,
     STATUS_DESCRIPTIONS,
 )
+from corral.epistemic_analysis.live_checks import live_selection_policy
 from corral.epistemic_analysis.motifs import (
     motif_questions,
     select_motifs,
@@ -192,6 +198,7 @@ class DecisionsAnnotator:
         explanation_concurrency: int = DEFAULT_EXPLANATION_CONCURRENCY,
         pattern_thresholds: str | Mapping[str, float] | None = None,
         motif_names: Sequence[str] | None = None,
+        tool_output_max_chars: int = DEFAULT_REVIEW_TOOL_OUTPUT_CHARS,
     ) -> None:
         if timeout_s <= 0 or not math.isfinite(timeout_s):
             raise ValueError("timeout_s must be finite and positive")
@@ -207,6 +214,8 @@ class DecisionsAnnotator:
             or explanation_concurrency < 1
         ):
             raise ValueError("explanation_concurrency must be a positive integer")
+        validate_review_cap(tool_output_max_chars)
+        self.review_cap = tool_output_max_chars
         self.model = model
         self.motifs = select_motifs(motif_names)
         self.explanation_model = explanation_model or model
@@ -240,9 +249,10 @@ class DecisionsAnnotator:
     async def _explain_candidates(
         self,
         client: AsyncOpenAI,
-        candidate_names: set[str],
+        candidates,
         trajectory: list[dict[str, Any]],
         task: str | list[dict[str, Any]],
+        available_tools,
     ) -> tuple[dict[str, dict[str, Any]], tuple[dict[str, Any], ...]]:
         # The limit belongs to this assessment: shared annotators keep concurrent
         # trials independent, and can be reused across event loops.
@@ -256,6 +266,7 @@ class DecisionsAnnotator:
                     motifs=[motif],
                     trajectory=trajectory,
                     task=task,
+                    available_tools=available_tools,
                     **(
                         {
                             "stream": True,
@@ -267,11 +278,7 @@ class DecisionsAnnotator:
                     ),
                 )
 
-        pending = [
-            asyncio.create_task(explain(motif))
-            for motif in self.motifs
-            if motif.name in candidate_names
-        ]
+        pending = [asyncio.create_task(explain(motif)) for motif in candidates]
         try:
             results = await asyncio.gather(*pending)
         except BaseException:
@@ -293,6 +300,8 @@ class DecisionsAnnotator:
         body: dict[str, Any],
         trajectory: list[dict[str, Any]],
         task: str | list[dict[str, Any]],
+        motifs,
+        available_tools,
     ) -> tuple[dict[str, Any], tuple[MotifAssessment, ...], tuple[dict[str, Any], ...]]:
         try:
             payload = await self._request(client, body)
@@ -308,14 +317,18 @@ class DecisionsAnnotator:
                 f"max_retries={self.max_retries})"
             ) from None
         assessments = tuple(
-            self._select(a) for a in _parse_assessments(payload, self.motifs)
+            self._select(a) for a in _parse_assessments(payload, motifs)
         )
         candidate_names = {a.name for a in assessments if a.feedback_candidate}
         explanation_payloads = ()
         if candidate_names and self.include_explanations:
             try:
                 explanations, explanation_payloads = await self._explain_candidates(
-                    client, candidate_names, trajectory, task
+                    client,
+                    [m for m in motifs if m.name in candidate_names],
+                    trajectory,
+                    task,
+                    available_tools,
                 )
             except ValueError as exc:
                 raise DecisionsAnnotationError(str(exc)) from exc
@@ -344,7 +357,7 @@ class DecisionsAnnotator:
         return payload, assessments, explanation_payloads
 
     def _select(self, assessment: MotifAssessment) -> MotifAssessment:
-        if self.pattern_thresholds is None:
+        if self.pattern_thresholds is None or assessment.family == "live_behavior":
             return replace(
                 assessment,
                 selected=assessment.status == "active" and not assessment.refused,
@@ -371,29 +384,58 @@ class DecisionsAnnotator:
         messages: Sequence[Mapping[str, Any]],
         *,
         task: str | list[dict[str, Any]] = "",
+        checks=(),
+        available_tools=None,
     ) -> EpistemicReport:
         """Assess the full prefix provided by the caller, including the first turn."""
-        trajectory = scientific_messages(messages)
-        serialized = json.dumps(
-            {"task": task, "messages": trajectory},
-            ensure_ascii=False,
-            allow_nan=False,
-            separators=(",", ":"),
+        original = scientific_messages(messages)
+        trajectory = review_messages(original, self.review_cap)
+        checks = tuple(
+            check
+            for check in checks
+            if check.name != "contradiction_without_repair"
+            or any(m.name == check.name for m in self.motifs)
+        )
+        live_names = {c.name for c in checks}
+        graph_motifs = tuple(m for m in self.motifs if m.name not in live_names)
+        motifs = (*graph_motifs, *checks)
+        source = {"task": task, "messages": original}
+        if available_tools is not None:
+            source["available_tools"] = available_tools
+        serialization = {
+            "ensure_ascii": False,
+            "allow_nan": False,
+            "separators": (",", ":"),
+        }
+        serialized = json.dumps({**source, "messages": trajectory}, **serialization)
+        source_text = (
+            serialized
+            if trajectory == original
+            else json.dumps(source, **serialization)
         )
         # Serialize tool calls/results as text: Decisions does not execute tools.
         body = {
             "model": self.model,
             "input": MOTIF_ANNOTATION_INPUT.format(
-                rules=ANNOTATION_RULES,
+                rules=(
+                    ANNOTATION_RULES
+                    + "\nFor behavioral checks, apply each question's source-based "
+                    "criteria and live temporal scope independently of the graph."
+                    if checks
+                    else ANNOTATION_RULES
+                ),
                 nodes=json.dumps(NODE_CRITERIA, ensure_ascii=False),
                 relations=json.dumps(RELATION_DESCRIPTIONS, ensure_ascii=False),
                 trajectory=serialized,
             ),
-            "questions": motif_questions(self.motifs),
+            "questions": [
+                *motif_questions(graph_motifs),
+                *(check.decision_question() for check in checks),
+            ],
         }
         if self.client is not None:
             payload, assessments, explanation_payloads = await self._assess(
-                self.client, body, trajectory, task
+                self.client, body, trajectory, task, motifs, available_tools
             )
         else:
             from openai import AsyncOpenAI
@@ -405,7 +447,7 @@ class DecisionsAnnotator:
                 max_retries=self.max_retries,
             ) as client:
                 payload, assessments, explanation_payloads = await self._assess(
-                    client, body, trajectory, task
+                    client, body, trajectory, task, motifs, available_tools
                 )
         usage = {
             "input_tokens": 0,
@@ -430,7 +472,7 @@ class DecisionsAnnotator:
             model=payload.get("model", self.model),
             assessed_at=datetime.now(timezone.utc).isoformat(),
             message_count=len(trajectory),
-            trajectory_sha256=hashlib.sha256(serialized.encode()).hexdigest(),
+            trajectory_sha256=hashlib.sha256(source_text.encode()).hexdigest(),
             assessments=assessments,
             usage=usage,
             raw_response=payload,
@@ -439,7 +481,10 @@ class DecisionsAnnotator:
             ),
             raw_explanation_responses=explanation_payloads,
             # Reports are detached snapshots, including nested threshold maps.
-            selection_policy=json.loads(json.dumps(self.selection_policy)),
+            selection_policy={
+                **json.loads(json.dumps(self.selection_policy)),
+                **live_selection_policy(checks),
+            },
         )
 
 

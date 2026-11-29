@@ -1,4 +1,4 @@
-"""Graph-only epistemic defaults and feedback behavior in both agent loops."""
+"""Epistemic defaults and turn and submission reviews in both agent loops."""
 
 from copy import deepcopy
 from types import SimpleNamespace
@@ -11,9 +11,10 @@ from tests.agents.test_tool_calling_agent import Session, call
 from corral.agents.epistemic import EpistemicAgent
 from corral.agents.react import ReActAgent
 from corral.agents.tool_calling import ToolCallingAgent
+from corral.core.action import Action
 from corral.epistemic_analysis.annotators.local import (
     DEFAULT_CHAT_MODEL,
-    GraphAnnotator,
+    LocalMotifAnnotator,
 )
 from corral.epistemic_analysis.schema import (
     REPORT_MESSAGE_NAME,
@@ -88,7 +89,7 @@ def test_local_actor_default_and_explicit_actor_override(agent_type):
     agent = make_agent(agent_type)
     assert agent.model == f"openai/{DEFAULT_CHAT_MODEL}"
     assert agent.api_endpoint == "http://127.0.0.1:8790/v1"
-    assert isinstance(agent.annotator, GraphAnnotator)
+    assert isinstance(agent.annotator, LocalMotifAnnotator)
     explicit = make_agent(
         agent_type,
         model="openai/custom",
@@ -163,6 +164,7 @@ async def test_first_turn_skips_annotation_then_reviews_completed_tools(
                 call("measure", '{"sample":"a"}', "p1"),
                 call("measure", '{"sample":"b"}', "p2"),
             ),
+            reply(agent_type, call("measure", '{"sample":"c"}', "p3")),
             reply(agent_type, call("submit_answer", '{"answer":"done"}', "submit")),
         ]
     )
@@ -178,15 +180,14 @@ async def test_first_turn_skips_annotation_then_reviews_completed_tools(
         agent_type, model="actor", annotator=SimpleNamespace(annotate=annotate)
     ).run_session(session)
     assert result.status == "completed", result.error
-    assert events[0] == "actor"
-    assert events[1] == "annotate"
+    assert events == ["actor", "actor", "annotate", "actor", "annotate"]
     assert len(prefixes) == 2  # Pre-turn feedback and proposed final answer.
-    assert sum(m["role"] == "tool" for m in prefixes[0]) == 2
+    assert sum(m["role"] == "tool" for m in prefixes[0]) == 3
     assert all(
         m.get("name") != REPORT_MESSAGE_NAME for prefix in prefixes for m in prefix
     )
-    assert calls == ["a", "b"]
-    assert result.usage.llm_calls == 4
+    assert calls == ["a", "b", "c"]
+    assert result.usage.llm_calls == 5
 
 
 @pytest.mark.anyio
@@ -252,10 +253,49 @@ async def test_refusal_retry_does_not_reannotate_same_prefix(monkeypatch):
     monkeypatch.setattr("corral.agents.base_agent.llm_call", actor)
     session = Session()
     session.record_messages = AsyncMock()
-    session.messages.append({"role": "assistant", "content": "Observed evidence."})
+    session.messages.extend(
+        [
+            {"role": "assistant", "content": "Initial prediction."},
+            {"role": "assistant", "content": "Observed evidence."},
+        ]
+    )
     result = await EpistemicAgent(
         model="actor", annotator=SimpleNamespace(annotate=annotate)
     ).run_session(session)
     assert result.status == "completed", result.error
     assert annotate.await_count == 2
     assert actor.await_count == 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("agent_type", [EpistemicAgent, ReActAgent])
+async def test_resume_after_first_tool_batch_skips_ordinary_review(
+    monkeypatch, agent_type
+):
+    session = await make_session([])
+    # A real checkpoint splits a multi-tool response into separate messages.
+    for index in range(2):
+        await session.execute(
+            Action(
+                name="measure",
+                arguments={"sample": str(index)},
+                metadata={"epistemic_round_start": index == 0},
+            )
+        )
+    events = []
+
+    async def annotate(messages, **kwargs):
+        events.append("review")
+        assert messages[-1].get("name") == "submission_proposal"
+        return report()
+
+    async def actor(**kwargs):
+        events.append("actor")
+        return reply(agent_type, call("submit_answer", '{"answer":"done"}', "s"))
+
+    monkeypatch.setattr("corral.agents.base_agent.llm_call", actor)
+    result = await make_agent(
+        agent_type, model="actor", annotator=SimpleNamespace(annotate=annotate)
+    ).run_session(session)
+    assert result.status == "completed", result.error
+    assert events == ["actor", "review"]

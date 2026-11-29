@@ -2,6 +2,7 @@
 
 import copy
 import json
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -128,9 +129,15 @@ async def test_real_sdk_transport_batches_motifs_and_preserves_observations():
     assert all(question["type"] == "choice" for question in request["questions"])
     rendered_report = report.format_for_agent()
     for motif, question in zip(MOTIFS, request["questions"], strict=True):
-        assert motif.graph_description in question["instructions"]
-        assert motif.description in question["instructions"]
-        assert motif.criteria in question["instructions"]
+        assert motif.name.replace("_", " ") in question["instructions"]
+        assert [choice["value"] for choice in question["choices"]] == list(
+            STATUS_DESCRIPTIONS
+        )
+        for choice in question["choices"]:
+            assert STATUS_DESCRIPTIONS[choice["value"]] in choice["description"]
+        assert not re.search(
+            r"\b[HTEJCNF]\d*\b|updates_to|competes_with", str(question)
+        )
         assert motif.name not in rendered_report
     for description in RELATION_DESCRIPTIONS.values():
         assert description in request["input"]
@@ -141,6 +148,24 @@ async def test_real_sdk_transport_batches_motifs_and_preserves_observations():
         q for q in request["questions"] if q["name"] == "convergent_multi_test_evidence"
     )
     assert "at least three distinct tests" in convergence["instructions"]
+    assert "Hypothesis means" in convergence["instructions"]
+    assert "Test means" in convergence["instructions"]
+    assert "Observation means" in convergence["instructions"]
+    fixed_belief = next(
+        q for q in request["questions"] if q["name"] == "fixed_belief_trace"
+    )
+    # A single revision defeats the graph's whole-prefix no-update predicate.
+    assert "Any such revision makes this label absent" in fixed_belief["instructions"]
+    missing_result = next(
+        q for q in request["questions"] if q["name"] == "uninformative_test"
+    )
+    # The negative case belongs to the absent choice, outside the question stem.
+    assert "or there are no tests" not in missing_result["instructions"]
+    assert [
+        c["value"]
+        for c in missing_result["choices"]
+        if "or there are no tests" in c["description"]
+    ] == ["absent"]
     assert "result: 17" in request["input"]
     assert "test-1" in request["input"]
     assert "solve X" in request["input"]
@@ -271,9 +296,7 @@ async def test_only_active_evidenced_patterns_reach_agent_with_reasons():
         report = await DecisionsAnnotator(
             client=client, explanation_model="explanation-model"
         ).annotate(messages, task="Test solubility")
-    assert report.format_for_agent().startswith(
-        "Present unconstructive epistemic patterns"
-    )
+    assert "\n" not in report.format_for_agent()
     assert len(requests) == 1 + len(explanations)
     requested_names = []
     for _, body in requests[1:]:
@@ -287,7 +310,8 @@ async def test_only_active_evidenced_patterns_reach_agent_with_reasons():
             assert set(item["properties"]) == {"supported", "explanation"}
             assert set(item["required"]) == {"supported", "explanation"}
         assert len(data["candidate_patterns"]) == 1
-        assert "graph_description" in data["candidate_patterns"][0]
+        assert "criteria" in data["candidate_patterns"][0]
+        assert "node_glossary" not in data
         requested_names.append(data["candidate_patterns"][0]["name"])
     assert set(requested_names) == set(explanations)
     assert all("STALE_REPORT" not in json.dumps(body) for _, body in requests)

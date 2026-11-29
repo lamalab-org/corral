@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 
 from .epistemic_prompts import (
+    DIRECT_MOTIF_PROMPTS,
+    EXPLICIT_EVIDENCE_RULES,
     MOTIF_CRITERIA,
     RELATION_DESCRIPTIONS,
     STATUS_DESCRIPTIONS,
@@ -29,6 +31,19 @@ __all__ = [
 class Motif(GraphMotif):
     criteria: str
 
+    def question(self):
+        prompt = DIRECT_MOTIF_PROMPTS.get(self.name, {})
+        return {
+            "type": "choice",
+            "instructions": motif_instructions(**asdict(self))
+            + "\n\n"
+            + EXPLICIT_EVIDENCE_RULES,
+            "criteria": {
+                status: prompt.get(status, "{meaning}").format(meaning=default)
+                for status, default in STATUS_DESCRIPTIONS.items()
+            },
+        }
+
 
 MOTIFS = tuple(
     Motif(**asdict(motif), criteria=MOTIF_CRITERIA[motif.name])
@@ -52,15 +67,18 @@ def select_motifs(names):
 
 
 def motif_questions(motifs=MOTIFS) -> list[dict]:
-    return [
-        {
-            "type": "choice",
-            "name": motif.name,
-            "instructions": motif_instructions(**asdict(motif)),
-            "choices": [
-                {"value": status, "description": description}
-                for status, description in STATUS_DESCRIPTIONS.items()
-            ],
-        }
-        for motif in motifs
-    ]
+    questions = []
+    for motif in motifs:
+        question = motif.question()
+        questions.append(
+            {
+                "type": "choice",
+                "name": motif.name,
+                "instructions": question["instructions"],
+                "choices": [
+                    {"value": status, "description": description}
+                    for status, description in question["criteria"].items()
+                ],
+            }
+        )
+    return questions

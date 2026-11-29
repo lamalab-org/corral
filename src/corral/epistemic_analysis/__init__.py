@@ -8,6 +8,7 @@ __all__ = [
     "EpistemicReport",
     "GraphAnnotator",
     "GroupingMetadata",
+    "LocalMotifAnnotator",
     "MotifAssessment",
     "NormalizedTrace",
     "SourceReference",
@@ -25,6 +26,7 @@ def __getattr__(name):
         "annotate_trace": "pipeline",
         "DecisionsAnnotator": "decisions",
         "GraphAnnotator": "annotators.local",
+        "LocalMotifAnnotator": "annotators.local",
     }
     if name in __all__:
         value = getattr(

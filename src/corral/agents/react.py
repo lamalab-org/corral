@@ -252,12 +252,15 @@ class ReActAgent(EpistemicSupport):
         usage = _UsageAccumulator(self._usage)
         iteration_limit = session.iteration_limit
         refresh_feedback = True
+        completed_rounds = (
+            self._completed_actor_rounds(session.messages) if self.epistemic else 0
+        )
         consecutive_empty = 0
         consecutive_refusals = 0
 
         for _iteration in range(iteration_limit):
             try:
-                if refresh_feedback:
+                if refresh_feedback and completed_rounds >= 2:
                     await self._before_turn(
                         session, messages, provider_messages(session.messages), usage
                     )
@@ -337,6 +340,7 @@ class ReActAgent(EpistemicSupport):
                         await session.record_message(feedback)
                     continue
                 consecutive_empty = 0
+                completed_rounds += 1
             assistant = dict(
                 LiteLLMMessage(
                     role="assistant",
@@ -383,6 +387,9 @@ class ReActAgent(EpistemicSupport):
                         name=parsed.name,
                         arguments=parsed.arguments,
                         content=explanation if index == 0 else None,
+                        metadata={"epistemic_round_start": index == 0}
+                        if self.epistemic
+                        else {},
                     )
                     if parsed.name == SUBMIT_ANSWER_TOOL_NAME:
                         answer = parsed.arguments.get("answer")

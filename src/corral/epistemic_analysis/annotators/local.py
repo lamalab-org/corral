@@ -27,8 +27,18 @@ from corral.epistemic_analysis.budget import (
     estimate_request,
     record_request,
 )
-from corral.epistemic_analysis.context import current_context
-from corral.epistemic_analysis.explanations import EXPLANATION_PROMPT
+from corral.epistemic_analysis.context import (
+    DEFAULT_REVIEW_TOOL_OUTPUT_CHARS,
+    current_context,
+    review_messages,
+    validate_review_cap,
+)
+from corral.epistemic_analysis.explanations import (
+    EXPLANATION_PROMPT,
+    explanation_schema,
+    parse_explanations,
+)
+from corral.epistemic_analysis.live_checks import live_selection_policy
 from corral.epistemic_analysis.scheduling import rolling_map
 from corral.epistemic_analysis.schema import content_hash
 from corral.epistemic_analysis.storage import atomic_save, read_record, save_record
@@ -38,6 +48,7 @@ from .graph import AnnotationError, GraphExtractor, record_model, validate_answe
 GRAPH_CLIENT_VERSION = "graph-questions-2"
 DEFAULT_PROFILE = Path("reports/trace_checks/infrastructure/profile.json")
 DEFAULT_ANNOTATION_MODEL = "PelaAI/KnowLine-31B-Gen1"
+ACTIVE_PROBABILITY_CUTOFF = 0.5
 DEFAULT_CHAT_MODEL = "google/gemma-4-31B-it"
 
 
@@ -717,7 +728,7 @@ class GraphQuestionClient:
             }
         )
 
-    async def evaluate(self, model, state, questions):
+    async def evaluate(self, model, state, questions, *, max_request_tokens=0):
         if model != self.provider.config.model:
             raise ValueError("Graph model differs from the configured provider")
         state = {**state, "trace_context": self.public_context}
@@ -744,7 +755,9 @@ class GraphQuestionClient:
             cached = bool(saved and saved["state"] == "complete")
             if not saved or saved["state"] != "complete":
                 context = current_context()
-                limit = context.config.max_request_tokens if context else 0
+                limit = (
+                    context.config.max_request_tokens if context else max_request_tokens
+                )
                 if (
                     limit and await self.provider.count(body) > limit
                 ) or not await self.provider.fits(body):
@@ -853,8 +866,27 @@ class GraphQuestionClient:
         return {name: answers[name] for name in questions}
 
 
-class GraphAnnotator:
-    """Annotate nodes/edges, match patterns in Python, then explain the matches."""
+def _save_verifier_failure(output, attempt, exchange, error_type):
+    response = (exchange or {}).get("response") or {}
+    choices = response.get("choices") or []
+    choice = choices[0] if choices else {}
+    content = (choice.get("message") or {}).get("content")
+    atomic_save(
+        output / f"verifier-attempt-{attempt}.json",
+        {
+            "attempt": attempt,
+            "error_type": error_type,
+            "finish_reason": choice.get("finish_reason"),
+            "completion_tokens": (response.get("usage") or {}).get("completion_tokens"),
+            "output_tail": content[-256:] if isinstance(content, str) else None,
+        },
+    )
+
+
+class LocalAnnotator:
+    """Local decision and explanation providers for online reviews."""
+
+    default_artifact_dir = ".corral/online-graph"
 
     def __init__(
         self,
@@ -867,7 +899,8 @@ class GraphAnnotator:
         timeout_s=None,
         max_retries=None,
         include_explanations=True,
-        artifact_dir=".corral/online-graph",
+        tool_output_max_chars=None,
+        artifact_dir=None,
     ):
         self._provider_options = dict(provider_config or {})
         if model is not None:
@@ -878,9 +911,17 @@ class GraphAnnotator:
             self._provider_options["retries"] = max_retries
         self._explanation_options = dict(explanation_config or {})
         self._graph_options = dict(graph_config or {})
+        self.review_cap = (
+            self._graph_options.get(
+                "tool_output_max_chars", DEFAULT_REVIEW_TOOL_OUTPUT_CHARS
+            )
+            if tool_output_max_chars is None
+            else tool_output_max_chars
+        )
+        validate_review_cap(self.review_cap)
         self.profile = profile
         self.include_explanations = include_explanations
-        self.artifact_root = Path(artifact_dir).resolve()
+        self.artifact_root = Path(artifact_dir or self.default_artifact_dir).resolve()
 
     @cached_property
     def provider_config(self):
@@ -907,6 +948,210 @@ class GraphAnnotator:
 
         return AnnotationConfig(self.model, **self._graph_options)
 
+    async def _assess_patterns(
+        self, questions, checks, trajectory, task, available_tools
+    ):
+        from corral.epistemic_analysis.live_checks import GROUNDED_LIVE_VERIFICATION
+        from corral.epistemic_analysis.patterns import DESCRIPTIVE_ANTIPATTERNS
+        from corral.epistemic_analysis.schema import MotifAssessment
+
+        state = {"messages": trajectory}
+        if available_tools is not None:
+            state["available_tools"] = available_tools
+        answers = await questions.evaluate(
+            self.model,
+            state,
+            {c.name: c.question() for c in checks},
+            max_request_tokens=self.config.max_request_tokens,
+        )
+        # KnowLine supplies the full choice distribution. The compatible chat
+        # backend supplies a self-reported confidence for the chosen label.
+        selected = {
+            name
+            for name, answer in answers.items()
+            if answer["choice"] == "active"
+            and (answer.get("probabilities") or {}).get("active", answer["confidence"])
+            >= ACTIVE_PROBABILITY_CUTOFF
+        }
+        active = [
+            c
+            for c in checks
+            if c.name in selected
+            and c.kind == "antipattern"
+            and c.name not in DESCRIPTIVE_ANTIPATTERNS
+        ]
+        verified, exchange = {}, None
+        if active and self.include_explanations:
+            names = [c.name for c in active]
+            provider = OpenAIClient(self.explanation_config)
+            attempt = 1
+            try:
+                await provider.preflight()
+                body = provider.chat_body(
+                    GROUNDED_LIVE_VERIFICATION,
+                    {
+                        **state,
+                        "messages": [
+                            {**message, "message_id": index}
+                            for index, message in enumerate(trajectory)
+                        ],
+                        "task": task,
+                        "candidate_patterns": [
+                            {"name": c.name, "criteria": c.criteria} for c in active
+                        ],
+                    },
+                    response_format={
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "live_check_verification",
+                            "strict": True,
+                            "schema": explanation_schema(names, grounded=True),
+                        },
+                    },
+                )
+                exchange = await provider.infer(body)
+                choices = exchange["response"].get("choices", [])
+                if len(choices) == 1 and choices[0].get("finish_reason") == "length":
+                    # A local decoder can exhaust the output budget in a quoted
+                    # excerpt. Keep the partial response for audit, never for feedback.
+                    system, data = body["messages"]
+                    compact = {
+                        **system,
+                        "content": system["content"]
+                        + "\nUse compact JSON without padding. "
+                        "Keep each explanation to one sentence and copy only the shortest "
+                        "distinctive clause needed for each excerpt. Stop after the closing brace.",
+                    }
+                    partial = exchange
+                    _save_verifier_failure(questions.output, attempt, partial, "length")
+                    attempt = 2
+                    exchange = None
+                    exchange = await provider.infer(
+                        {**body, "messages": [compact, data]}
+                    )
+                    exchange["truncated_exchange"] = partial
+                verified = parse_explanations(
+                    provider.text(exchange["response"]),
+                    names,
+                    source_messages=trajectory,
+                )
+            except Exception as exc:
+                _save_verifier_failure(
+                    questions.output, attempt, exchange, type(exc).__name__
+                )
+                raise
+            finally:
+                await provider.close()
+        assessments = []
+        for check in checks:
+            answer = answers[check.name]
+            verification = verified.get(check.name, {})
+            assessments.append(
+                MotifAssessment(
+                    name=check.name,
+                    kind=check.kind,
+                    family=check.family,
+                    status=answer["choice"],
+                    confidence=answer["confidence"],
+                    probabilities=answer.get("probabilities", {}),
+                    selection_probability=(answer.get("probabilities") or {}).get(
+                        "active"
+                    ),
+                    selection_threshold=ACTIVE_PROBABILITY_CUTOFF,
+                    selected=check.name in selected,
+                    explanation_supported=verification.get("supported"),
+                    explanation=verification.get("explanation"),
+                    verification_source={
+                        k: v
+                        for k, v in verification.items()
+                        if k not in {"supported", "explanation"}
+                    }
+                    or None,
+                )
+            )
+        return tuple(assessments), exchange
+
+    @staticmethod
+    def _usage(questions, *verifications):
+        usage = dict.fromkeys(
+            ("input_tokens", "output_tokens", "reasoning_tokens", "llm_calls"), 0
+        )
+        exchanges = list(questions.exchanges)
+        exchanges.extend(
+            {"usage": attempt["response"].get("usage", {}), "cached": False}
+            for verification in verifications
+            if verification
+            for attempt in (verification.get("truncated_exchange"), verification)
+            if attempt
+        )
+        for exchange in exchanges:
+            raw = exchange["usage"] or {}
+            usage["llm_calls"] += int(not exchange["cached"])
+            usage["input_tokens"] += raw.get(
+                "input_tokens", raw.get("prompt_tokens", 0)
+            )
+            usage["output_tokens"] += raw.get(
+                "output_tokens", raw.get("completion_tokens", 0)
+            )
+            details = (
+                raw.get("output_tokens_details")
+                or raw.get("completion_tokens_details")
+                or {}
+            )
+            usage["reasoning_tokens"] += details.get("reasoning_tokens", 0)
+        return usage
+
+
+class LocalMotifAnnotator(LocalAnnotator):
+    """Score registered motifs directly from the scientific conversation."""
+
+    default_artifact_dir = ".corral/online-motif"
+
+    async def annotate(self, messages, *, task="", checks=(), available_tools=None):
+        from corral.epistemic_analysis.annotation_transcript import scientific_messages
+        from corral.epistemic_analysis.motifs import MOTIFS
+        from corral.epistemic_analysis.schema import EpistemicReport
+
+        start = perf_counter()
+        trajectory = scientific_messages(messages)
+        live_names = {c.name for c in checks}
+        patterns = [m for m in MOTIFS if m.name not in live_names] + list(checks)
+        provider = create_provider(self.provider_config)
+        try:
+            await provider.preflight()
+            questions = GraphQuestionClient(
+                provider, self.artifact_root / uuid4().hex, {"task": task}, reuse=False
+            )
+            assessments, verification = await self._assess_patterns(
+                questions,
+                patterns,
+                review_messages(trajectory, self.review_cap),
+                task,
+                available_tools,
+            )
+        finally:
+            await provider.close()
+        return EpistemicReport(
+            model=self.model,
+            assessed_at=datetime.now(timezone.utc).isoformat(),
+            message_count=len(trajectory),
+            trajectory_sha256=content_hash(trajectory),
+            assessments=assessments,
+            usage=self._usage(questions, verification),
+            raw_response={"backend": "motif", "requests": questions.exchanges},
+            raw_explanation_response=verification,
+            selection_policy={
+                "backend": "motif",
+                "active_probability_cutoff": ACTIVE_PROBABILITY_CUTOFF,
+                **live_selection_policy(checks),
+            },
+            timings_s={"total": perf_counter() - start},
+        )
+
+
+class GraphAnnotator(LocalAnnotator):
+    """Extract a graph for callers that explicitly request graph annotation."""
+
     async def _explain_candidates(self, motifs, graph, trajectory, task):
         from corral.epistemic_analysis.explanations import explain_patterns
 
@@ -923,7 +1168,7 @@ class GraphAnnotator:
         finally:
             await provider.close()
 
-    async def annotate(self, messages, *, task=""):
+    async def annotate(self, messages, *, task="", checks=(), available_tools=None):
         from corral.epistemic_analysis.annotation_transcript import (
             initial_instructions,
             live_annotation_trace,
@@ -944,6 +1189,7 @@ class GraphAnnotator:
             prefix = []
         trajectory = scientific_messages(messages[len(prefix) :])
         trace = live_annotation_trace(messages, task)
+        review_trajectory = review_messages(trajectory, self.review_cap)
         task = initial_instructions(trace.messages)
         provider = create_provider(self.provider_config)
         try:
@@ -960,14 +1206,23 @@ class GraphAnnotator:
                 GraphExtractor(questions).backend(stop_at_submission=False),
                 self.config,
             )
+            if graph.annotation_status != "complete":
+                raise AnnotationError(
+                    "Incomplete online graph annotation: "
+                    + "; ".join(graph.qc.get("review_issues", []))
+                )
+            live_assessments, live_exchange = (), None
+            live_start = perf_counter()
+            if checks:
+                live_assessments, live_exchange = await self._assess_patterns(
+                    questions, checks, review_trajectory, task, available_tools
+                )
+            live_elapsed = perf_counter() - live_start
         finally:
             await provider.close()
-        if graph.annotation_status != "complete":
-            raise AnnotationError(
-                "Incomplete online graph annotation: "
-                + "; ".join(graph.qc.get("review_issues", []))
-            )
         timings = {**graph.qc["timings_s"], "preflight": preflight_s}
+        if checks:
+            timings["live_checks"] = live_elapsed
         stage = perf_counter()
         counts = (
             {
@@ -977,9 +1232,11 @@ class GraphAnnotator:
             if graph.nodes
             else dict.fromkeys((m.name for m in MOTIFS), 0)
         )
+        live_names = {check.name for check in checks}
+        graph_motifs = [m for m in MOTIFS if m.name not in live_names]
         candidates = [
             m
-            for m in MOTIFS
+            for m in graph_motifs
             if counts[m.name]
             and m.kind == "antipattern"
             and m.name not in DESCRIPTIVE_ANTIPATTERNS
@@ -996,57 +1253,35 @@ class GraphAnnotator:
                     "messages": graph.messages,
                     "pattern_counts": {m.name: counts[m.name] for m in candidates},
                 },
-                trajectory,
+                review_trajectory,
                 task,
             )
         timings["explanation"] = perf_counter() - stage
-        assessments = tuple(
-            MotifAssessment(
-                name=m.name,
-                kind=m.kind,
-                family=m.family,
-                status="active" if counts[m.name] else "absent",
-                confidence=None,
-                probabilities={},
-                selected=bool(counts[m.name]),
-                # Kept for the report wire format: support here is a graph match,
-                # never a second model classification of pattern presence.
-                explanation_supported=bool(counts[m.name]),
-                explanation=explanations.get(
-                    m.name,
-                    f"Graph signal ({counts[m.name]} matches): {m.graph_description}",
+        assessments = (
+            tuple(
+                MotifAssessment(
+                    name=m.name,
+                    kind=m.kind,
+                    family=m.family,
+                    status="active" if counts[m.name] else "absent",
+                    confidence=None,
+                    probabilities={},
+                    selected=bool(counts[m.name]),
+                    # Kept for the report wire format: support here is a graph match,
+                    # never a second model classification of pattern presence.
+                    explanation_supported=bool(counts[m.name]),
+                    explanation=explanations.get(
+                        m.name,
+                        f"Graph signal ({counts[m.name]} matches): {m.graph_description}",
+                    )
+                    if counts[m.name]
+                    else None,
                 )
-                if counts[m.name]
-                else None,
+                for m in graph_motifs
             )
-            for m in MOTIFS
+            + live_assessments
         )
-        usage = dict.fromkeys(
-            ("input_tokens", "output_tokens", "reasoning_tokens", "llm_calls"), 0
-        )
-        exchanges = list(questions.exchanges)
-        if explanation_exchange:
-            exchanges.append(
-                {
-                    "usage": explanation_exchange["response"].get("usage", {}),
-                    "cached": False,
-                }
-            )
-        for exchange in exchanges:
-            raw = exchange["usage"] or {}
-            usage["llm_calls"] += int(not exchange["cached"])
-            usage["input_tokens"] += raw.get(
-                "input_tokens", raw.get("prompt_tokens", 0)
-            )
-            usage["output_tokens"] += raw.get(
-                "output_tokens", raw.get("completion_tokens", 0)
-            )
-            details = (
-                raw.get("output_tokens_details")
-                or raw.get("completion_tokens_details")
-                or {}
-            )
-            usage["reasoning_tokens"] += details.get("reasoning_tokens", 0)
+        usage = self._usage(questions, live_exchange, explanation_exchange)
         timings["total"] = perf_counter() - started
         return EpistemicReport(
             model=self.model,
@@ -1059,11 +1294,13 @@ class GraphAnnotator:
                 "backend": "graph",
                 "pattern_counts": counts,
                 "requests": questions.exchanges,
+                **({"live_check_verification": live_exchange} if live_exchange else {}),
             },
             raw_explanation_response=explanation_exchange,
             selection_policy={
                 "name": "deterministic-graph-matches-v2",
                 "backend": self.provider_config.provider,
+                **live_selection_policy(checks),
             },
             graph=graph.to_dict(),
             timings_s=timings,

@@ -304,6 +304,7 @@ class MotifAssessment:
     selection_probability: float | None = None
     selection_threshold: float | None = None
     selected: bool | None = None
+    verification_source: dict[str, Any] | None = None
 
     @property
     def feedback_candidate(self) -> bool:
@@ -330,17 +331,16 @@ class EpistemicReport:
     graph: dict[str, Any] | None = None
     timings_s: dict[str, float] | None = None
 
+    # Retained for reading older reports that stored a combined summary.
+    feedback_summary: str | None = None
+
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable report for offline storage or analysis."""
         return asdict(self)
 
     @property
     def present_antipatterns(self) -> tuple[MotifAssessment, ...]:
-        """Selected unconstructive graph matches eligible for feedback.
-
-        New reports derive selection from graph counts. Historical records keep
-        their saved status/support gates; descriptive metrics never hold submission.
-        """
+        """Active, supported findings eligible for feedback and submission review."""
         from .patterns import DESCRIPTIVE_ANTIPATTERNS
 
         return tuple(
@@ -359,22 +359,6 @@ class EpistemicReport:
         present = self.present_antipatterns
         if not present:
             return "No present unconstructive epistemic patterns detected."
-        direct = (self.selection_policy or {}).get("backend") == "decisions"
-        heading = "Present" if direct else "Graph-matched"
-        lines = [
-            f"{heading} unconstructive epistemic patterns (check against the observations):"
-        ]
-        lines.extend(f"- {a.name}: {a.explanation}" for a in present)
-        if self.graph is not None:
-            # The actor can inspect the annotated relationships behind the
-            # signals without receiving raw provider requests or private data.
-            lines.append("Annotated graph (fallible labels on the visible trajectory):")
-            lines.extend(
-                f"{n['node_id']} [{n['type']}, message {n['time']}]: {n['text']}"
-                for n in self.graph["nodes"]
-            )
-            lines.extend(
-                f"{e['src']} --{e['relation']}--> {e['dst']}"
-                for e in self.graph["edges"]
-            )
-        return "\n".join(lines)
+        return "\n\n".join(
+            f"{a.name}: {' '.join(a.explanation.split())}" for a in present
+        )

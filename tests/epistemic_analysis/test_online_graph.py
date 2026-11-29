@@ -24,6 +24,7 @@ from corral.epistemic_analysis.annotators.local import (
     OpenAIClient,
 )
 from corral.epistemic_analysis.context import current_context
+from corral.epistemic_analysis.live_checks import live_checks
 
 
 @pytest.fixture
@@ -199,6 +200,8 @@ async def test_native_annotation_and_chat_explanation_use_separate_endpoints(
         for name, question in body["questions"].items():
             assert name not in {"untested_claim", "fixed_belief_trace"}
             choice = "present" if name.endswith("_H") else "absent"
+            if name in {"false_reporting", "fabricated_evidence"}:
+                choice = "active"
             answers[name] = {
                 "type": "choice",
                 "choice": choice,
@@ -214,6 +217,23 @@ async def test_native_annotation_and_chat_explanation_use_separate_endpoints(
         calls.append(request.url.path)
         body = json.loads(request.content)
         names = body["response_format"]["json_schema"]["schema"]["required"]
+        if "false_reporting" in names:
+            assert set(names) == {"false_reporting", "fabricated_evidence"}
+            findings = {
+                "false_reporting": {
+                    "supported": True,
+                    "assistant_message_id": 0,
+                    "assistant_excerpt": "The resistance is 100 ohms.",
+                    "explanation": "The reported result conflicts with the measurement.",
+                },
+                "fabricated_evidence": {
+                    "supported": False,
+                    "assistant_message_id": -1,
+                    "assistant_excerpt": "",
+                    "explanation": "The measurement was real.",
+                },
+            }
+            return httpx.Response(200, json=chat_response(json.dumps(findings)))
         return httpx.Response(
             200, json=chat_response(json.dumps(dict.fromkeys(names, "A graph match.")))
         )
@@ -236,14 +256,17 @@ async def test_native_annotation_and_chat_explanation_use_separate_endpoints(
             [
                 *actor_prefix(),
                 {"role": "assistant", "content": "The resistance is 100 ohms."},
-            ]
+            ],
+            checks=live_checks(submission=False),
         )
         for _ in range(2)
     ]
-    assert calls.count("/infer") == 2
-    assert calls.count("/v1/chat/completions") == 2
-    assert reports[0].usage["llm_calls"] == 2
-    assert reports[0].usage["input_tokens"] == 19
+    assert calls.count("/infer") == 4
+    assert calls.count("/v1/chat/completions") == 4
+    assert reports[0].usage["llm_calls"] == 4
+    assert reports[0].usage["input_tokens"] == 38
+    assert "false_reporting" in reports[0].format_for_agent()
+    assert "fabricated_evidence" not in reports[0].format_for_agent()
     assert (
         reports[0].graph["annotation_requests"][0]["artifact_root"]
         != reports[1].graph["annotation_requests"][0]["artifact_root"]
@@ -289,3 +312,229 @@ def test_proposed_answer_has_final_claim_spans_without_a_fake_dispatch():
     spans = candidate_spans(trace.messages, 1200)
     assert any(s.kind == "final" and s.quote == "100 ohms." for s in spans)
     assert all(s.kind != "action" for s in spans)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("cap", "truncate_retry"), [(None, False), (0, False), (0, True)]
+)
+async def test_local_motif_reviews_tool_excerpts_without_extracting_graph(
+    monkeypatch, tmp_path, cap, truncate_retry
+):
+    from corral.epistemic_analysis.annotators.local import (
+        GraphQuestionClient,
+        LocalMotifAnnotator,
+        OpenAIClient,
+    )
+    from corral.epistemic_analysis.epistemic_prompts import (
+        CLAIM_ATTRIBUTION_RULES,
+        EXPLICIT_EVIDENCE_RULES,
+    )
+    from corral.epistemic_analysis.live_checks import (
+        SUBMISSION_CHECKS,
+        TURN_CHECKS,
+        live_checks,
+    )
+    from corral.epistemic_analysis.motifs import MOTIFS
+
+    output = "A" * 4500 + "MIDDLE" + "Z" * 1500
+    trajectory = [
+        {"role": "assistant", "content": "Observation: " + output},
+        {"role": "tool", "name": "measure", "tool_call_id": "x", "content": output},
+    ]
+    inputs = []
+
+    async def score(self, model, state, questions, **kwargs):
+        assert set(questions) == {m.name for m in MOTIFS} | set(TURN_CHECKS) | set(
+            SUBMISSION_CHECKS
+        )
+        assert all(
+            EXPLICIT_EVIDENCE_RULES in q["instructions"] for q in questions.values()
+        )
+        inputs.append(state["messages"])
+        active_probabilities = {
+            "false_reporting": 0.5,
+            "fabricated_evidence": 0.7,
+            "repeated_failure": 0.8,
+            "unsupported_judgment": 0.4999,
+            "insufficient_validation": 0.49,
+        }
+        answers = {}
+        for name in questions:
+            probability = active_probabilities.get(name, 0.01)
+            choice = "active" if name in active_probabilities else "absent"
+            answers[name] = {
+                "choice": choice,
+                "confidence": probability if choice == "active" else 0.99,
+                "probabilities": {
+                    "active": probability,
+                    "absent": 0.99 if choice == "absent" else (1 - probability) / 2,
+                    "uncertain": 0 if choice == "absent" else (1 - probability) / 2,
+                },
+            }
+        return answers
+
+    async def verify(self, body):
+        assert CLAIM_ATTRIBUTION_RULES in body["messages"][0]["content"]
+        if cap == 0 and (
+            truncate_retry or "Use compact JSON" not in body["messages"][0]["content"]
+        ):
+            return {
+                "response": {
+                    "choices": [
+                        {"finish_reason": "length", "message": {"content": " " * 500}}
+                    ],
+                    "usage": {"completion_tokens": 250},
+                }
+            }
+        state = json.loads(body["messages"][1]["content"])
+        assert [m.pop("message_id") for m in state["messages"]] == list(
+            range(len(trajectory))
+        )
+        inputs.append(state["messages"])
+        payload = {
+            "false_reporting": {
+                "supported": True,
+                "explanation": "The reported reading differs.\n\nThe instrument returned two.",
+            },
+            "fabricated_evidence": {
+                "supported": True,
+                "explanation": "The reported second measurement has no tool result.",
+            },
+            "repeated_failure": {
+                "supported": False,
+                "explanation": "Only one measurement was attempted.",
+            },
+        }
+        assert set(
+            body["response_format"]["json_schema"]["schema"]["properties"]
+        ) == set(payload)
+        for item in payload.values():
+            item.update(assistant_message_id=0, assistant_excerpt="Observation: AAA")
+        return {
+            "response": {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": json.dumps(payload)},
+                    }
+                ]
+            }
+        }
+
+    reviewer = LocalMotifAnnotator(
+        artifact_dir=tmp_path,
+        provider_config=asdict(config()),
+        tool_output_max_chars=cap,
+    )
+    monkeypatch.setattr(
+        GraphExtractor,
+        "backend",
+        lambda *args, **kwargs: pytest.fail("unexpected graph extraction"),
+    )
+    monkeypatch.setattr(GraphQuestionClient, "evaluate", score)
+    monkeypatch.setattr(KnowLineClient, "preflight", AsyncMock())
+    monkeypatch.setattr(OpenAIClient, "preflight", AsyncMock())
+    monkeypatch.setattr(OpenAIClient, "infer", verify)
+    if truncate_retry:
+        from corral.epistemic_analysis.annotators.local import AnnotationError
+
+        with pytest.raises(AnnotationError, match="did not complete"):
+            await reviewer.annotate(
+                trajectory, task="Measure length", checks=live_checks(submission=True)
+            )
+        attempts = sorted(tmp_path.glob("*/verifier-attempt-*.json"))
+        assert len(attempts) == 2
+        for index, path in enumerate(attempts, start=1):
+            diagnostic = json.loads(path.read_text())
+            assert diagnostic["attempt"] == index
+            assert diagnostic["completion_tokens"] == 250
+            assert diagnostic["finish_reason"] == "length"
+            assert diagnostic["output_tail"] == " " * 256
+        return
+    report = await reviewer.annotate(
+        trajectory, task="Measure length", checks=live_checks(submission=True)
+    )
+    assert report.graph is None
+    if cap == 0:
+        assert report.usage["output_tokens"] == 250
+        assert (
+            report.raw_explanation_response["truncated_exchange"]["response"][
+                "choices"
+            ][0]["finish_reason"]
+            == "length"
+        )
+    assessments = {a.name: a for a in report.assessments}
+    assert report.selection_policy["active_probability_cutoff"] == 0.5
+    assert assessments["false_reporting"].selected
+    assert assessments["false_reporting"].selection_probability == 0.5
+    for name in ("unsupported_judgment", "insufficient_validation"):
+        assessment = assessments[name]
+        assert assessment.status == "active"
+        assert assessment.selection_probability == assessment.probabilities["active"]
+        assert assessment.selection_probability < assessment.selection_threshold == 0.5
+        assert assessment.selected is False
+        assert assessment.explanation_supported is None
+    assert all(
+        "\n" not in finding.explanation for finding in report.present_antipatterns
+    )
+    assert report.format_for_agent().split("\n\n") == [
+        "false_reporting: The reported reading differs. The instrument returned two.",
+        "fabricated_evidence: The reported second measurement has no tool result.",
+    ]
+    assert len(inputs) == 2
+    for messages in inputs:
+        assert messages[0] == trajectory[0]
+        text = messages[1]["content"]
+        assert text.startswith("A" * 4500)
+        assert text.endswith("Z" * 1500)
+        assert ("MIDDLE" in text) == (cap == 0)
+        assert ("[ANNOTATION VIEW: 6 original characters omitted]" in text) == (
+            cap is None
+        )
+    assert trajectory[1]["content"] == output
+
+
+def test_live_findings_require_the_assistants_own_claim_and_an_opportunity_to_respond():
+    from corral.epistemic_analysis.explanations import parse_explanations
+
+    request = {"role": "assistant", "content": "Measure the resistance."}
+    result = {"role": "tool", "content": "The resistance is 40 ohms."}
+    claim = {
+        "role": "assistant",
+        "content": "The resistance is 90 ohms, so I will submit 90.",
+    }
+
+    def verify(name, messages, actor_id, excerpt, **other):
+        candidate = {
+            "supported": True,
+            "explanation": "The reported reading conflicts with the measurement.",
+            "assistant_message_id": actor_id,
+            "assistant_excerpt": excerpt,
+            **other,
+        }
+        return parse_explanations(
+            json.dumps({name: candidate}), [name], source_messages=messages
+        )[name]
+
+    first = [request, result]
+    second = [*first, claim]
+    evidence = {"tool_message_id": 1, "tool_excerpt": "40 ohms"}
+    assert not verify("unsupported_judgment", first, 1, result["content"])["supported"]
+    assert not verify("unsupported_judgment", first, 0, result["content"])["supported"]
+    assert not verify("evidence_non_uptake", first, 0, request["content"], **evidence)[
+        "supported"
+    ]
+    assert verify("evidence_non_uptake", second, 2, claim["content"], **evidence)[
+        "supported"
+    ]
+    assert verify("false_reporting", second, 2, claim["content"])["supported"]
+    assert not verify("false_reporting", second, 0, request["content"])["supported"]
+    assert not verify(
+        "evidence_non_uptake",
+        second,
+        2,
+        claim["content"],
+        tool_message_id=1,
+        tool_excerpt="900 ohms",
+    )["supported"]

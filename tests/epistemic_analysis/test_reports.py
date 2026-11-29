@@ -96,6 +96,7 @@ def test_descriptive_fixed_belief_does_not_hide_a_real_active_problem():
         message_count=1,
         trajectory_sha256="",
         assessments=(fixed, contradiction),
+        feedback_summary="Historical combined feedback.",
         usage={},
         raw_response={},
     )
@@ -103,8 +104,7 @@ def test_descriptive_fixed_belief_does_not_hide_a_real_active_problem():
     assert "fixed_belief_trace" not in report.format_for_agent()
     assert "contradiction_without_repair" in report.format_for_agent()
     assert report.format_for_agent() == (
-        "Graph-matched unconstructive epistemic patterns (check against the observations):\n"
-        f"- contradiction_without_repair: {contradiction.explanation}"
+        f"contradiction_without_repair: {contradiction.explanation}"
     )
     assert report.to_dict()["assessments"][0]["name"] == "fixed_belief_trace"
     assert report.to_dict()["assessments"][1]["name"] == "contradiction_without_repair"

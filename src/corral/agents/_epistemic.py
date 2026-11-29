@@ -7,7 +7,14 @@ from typing import TYPE_CHECKING, Any
 from corral.agents.base_agent import BaseAgent
 from corral.core.action import with_submit_answer_tool
 from corral.epistemic_analysis.annotation_transcript import scientific_messages
-from corral.epistemic_analysis.annotators.local import GraphAnnotator, provider_config
+from corral.epistemic_analysis.annotators.local import (
+    GraphAnnotator,
+    LocalAnnotator,
+    LocalMotifAnnotator,
+    provider_config,
+)
+from corral.epistemic_analysis.decisions import DecisionsAnnotator
+from corral.epistemic_analysis.live_checks import live_checks
 from corral.epistemic_analysis.schema import (
     REPORT_MESSAGE_NAME,
     SUBMISSION_REVIEW_MESSAGE_NAME,
@@ -20,7 +27,6 @@ if TYPE_CHECKING:
     from corral.agents.base_agent import _UsageAccumulator
     from corral.agents.session import AgentSession
     from corral.core.action import Action
-    from corral.epistemic_analysis.decisions import DecisionsAnnotator
 
 
 class EpistemicSupport(BaseAgent):
@@ -30,13 +36,14 @@ class EpistemicSupport(BaseAgent):
         self,
         *,
         epistemic: bool = False,
-        annotator: GraphAnnotator | DecisionsAnnotator | None = None,
-        epistemic_backend: str = "graph",
+        annotator: LocalAnnotator | DecisionsAnnotator | None = None,
+        epistemic_backend: str = "motif",
         actor_refusal_max_retries: int = 1,
         epistemic_provider_config: Mapping[str, Any] | None = None,
         epistemic_explanation_config: Mapping[str, Any] | None = None,
         epistemic_graph_config: Mapping[str, Any] | None = None,
         epistemic_profile: str | None = None,
+        epistemic_tool_output_max_chars: int | None = None,
         epistemic_model: str | None = None,
         epistemic_base_url: str | None = None,
         epistemic_explanation_model: str | None = None,
@@ -53,8 +60,8 @@ class EpistemicSupport(BaseAgent):
             raise ValueError("actor_refusal_max_retries must be a non-negative integer")
         if not isinstance(epistemic, bool):
             raise TypeError("epistemic must be a boolean")
-        if epistemic_backend not in {"graph", "direct"}:
-            raise ValueError("epistemic_backend must be 'graph' or 'direct'")
+        if epistemic_backend not in {"motif", "graph", "direct"}:
+            raise ValueError("epistemic_backend must be 'motif', 'graph' or 'direct'")
         if epistemic_backend == "direct":
             if any(
                 config is not None
@@ -71,7 +78,6 @@ class EpistemicSupport(BaseAgent):
             from corral.epistemic_analysis.decision_thresholds import (
                 CALIBRATED_THRESHOLD_POLICY,
             )
-            from corral.epistemic_analysis.decisions import DecisionsAnnotator
 
             direct_options = {
                 name: kwargs.pop(f"epistemic_{name}")
@@ -85,6 +91,10 @@ class EpistemicSupport(BaseAgent):
                 )
                 if f"epistemic_{name}" in kwargs
             }
+            if epistemic_tool_output_max_chars is not None:
+                direct_options["tool_output_max_chars"] = (
+                    epistemic_tool_output_max_chars
+                )
             direct_options.setdefault("pattern_thresholds", CALIBRATED_THRESHOLD_POLICY)
             if epistemic_model is not None:
                 direct_options["model"] = epistemic_model
@@ -142,19 +152,43 @@ class EpistemicSupport(BaseAgent):
             explanations["model"] = epistemic_explanation_model
         if epistemic_explanation_base_url is not None:
             explanations["base_url"] = epistemic_explanation_base_url
+        local_backend = (
+            GraphAnnotator if epistemic_backend == "graph" else LocalMotifAnnotator
+        )
         self.annotator = (
             annotator
             if annotator is not None
-            else GraphAnnotator(
+            else local_backend(
                 provider_config=options,
                 explanation_config=explanations,
                 graph_config=epistemic_graph_config,
+                tool_output_max_chars=epistemic_tool_output_max_chars,
                 profile=epistemic_profile,
                 model=epistemic_model,
                 timeout_s=epistemic_timeout_s,
                 max_retries=epistemic_max_retries,
             )
         )
+
+    @staticmethod
+    def _completed_actor_rounds(messages):
+        """Count actor responses in persisted history, including multi-tool rounds."""
+        rounds = 0
+        for message in messages:
+            if message.get("role") != "assistant":
+                continue
+            starts = (message.get("metadata") or {}).get("epistemic_round_start")
+            if starts is None:
+                # Older checkpoints split a batch into individual calls, with
+                # prose only on its first call. Ambiguous continuations do not
+                # establish a second round.
+                starts = (
+                    not rounds
+                    or bool(message.get("content"))
+                    or not message.get("tool_calls")
+                )
+            rounds += int(starts)
+        return rounds
 
     def _should_retry_refusal(self, consecutive_refusals: int) -> bool:
         return self.epistemic and consecutive_refusals <= self.actor_refusal_max_retries
@@ -181,9 +215,7 @@ class EpistemicSupport(BaseAgent):
         # The loop supplies canonical history plus local provider calls/results,
         # excluding initial prompts and few-shot demonstrations.
         observed = scientific_messages(trajectory)
-        # Task facts and scaffolding alone are not prior agent behavior. Use the
-        # trajectory rather than a local iteration counter so resumed runs still
-        # receive feedback before their next turn.
+        # The initial prompt and a retry reminder contain no scientific turn.
         if not any(message.get("role") == "assistant" for message in observed):
             return messages
         await self._record_report(session, messages, observed, usage)
@@ -195,9 +227,17 @@ class EpistemicSupport(BaseAgent):
         messages: list[dict[str, Any]],
         observed: list[dict[str, Any]],
         usage: _UsageAccumulator,
+        *,
+        submission: bool = False,
     ) -> EpistemicReport:
         assert self.annotator is not None
-        report = await self.annotator.annotate(observed, task=session.prompt)
+
+        options = {}
+        if isinstance(self.annotator, LocalAnnotator | DecisionsAnnotator):
+            options["checks"] = live_checks(submission=submission)
+            if submission:
+                options["available_tools"] = session.tools
+        report = await self.annotator.annotate(observed, task=session.prompt, **options)
         model_calls = report.usage.get("llm_calls", 1)
         usage.add(report.usage, llm_calls=model_calls)
         feedback = {
@@ -205,7 +245,10 @@ class EpistemicSupport(BaseAgent):
             "name": REPORT_MESSAGE_NAME,
             "content": report.format_for_agent(),
         }
-        visible = report.graph is None or bool(report.present_antipatterns)
+        visible = bool(report.present_antipatterns) or (
+            report.graph is None
+            and (report.selection_policy or {}).get("backend") != "motif"
+        )
         await session.record_message(
             {
                 **feedback,
@@ -246,14 +289,17 @@ class EpistemicSupport(BaseAgent):
         await session.record_message(
             {
                 **proposal,
-                "metadata": {"submission_proposal": action.to_tool_call()},
+                "metadata": {
+                    **action.metadata,
+                    "submission_proposal": action.to_tool_call(),
+                },
             },
             usage=turn_usage,
         )
         messages.append(proposal)
         trajectory.append(proposal)
         report = await self._record_report(
-            session, messages, scientific_messages(trajectory), usage
+            session, messages, scientific_messages(trajectory), usage, submission=True
         )
         if report.present_antipatterns:
             feedback = {

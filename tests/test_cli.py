@@ -271,10 +271,15 @@ def test_benchmark_parser_accepts_agent_environment_model_and_json_options():
         ("bench", "epistemic", "direct"),
         ("run", "react", "direct"),
         ("bench", "tool-calling", "graph"),
+        ("bench", "epistemic", "motif"),
     ],
 )
 def test_epistemic_backend_flag_selects_live_annotator(command, agent_name, backend):
-    from corral.epistemic_analysis import DecisionsAnnotator, GraphAnnotator
+    from corral.epistemic_analysis import (
+        DecisionsAnnotator,
+        GraphAnnotator,
+        LocalMotifAnnotator,
+    )
 
     other = "direct" if backend == "graph" else "graph"
     args = cli.build_parser().parse_args(
@@ -296,7 +301,12 @@ def test_epistemic_backend_flag_selects_live_annotator(command, agent_name, back
     agent, _ = cli._configured_agent(args, name, options)
     assert options["epistemic_backend"] == backend
     assert isinstance(
-        agent.annotator, GraphAnnotator if backend == "graph" else DecisionsAnnotator
+        agent.annotator,
+        {
+            "graph": GraphAnnotator,
+            "motif": LocalMotifAnnotator,
+            "direct": DecisionsAnnotator,
+        }[backend],
     )
     assert "epistemic_backend" not in agent._call_kwargs()
 
