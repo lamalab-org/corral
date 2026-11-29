@@ -2,9 +2,25 @@
 # Shared Python/Conda image setup. SDK versions come from Corral's extras.
 set -eu
 
+# Keep network utilities identical across protected and ablation trials.
+apt-get update
+apt-get install -y --no-install-recommends curl wget git
+rm -rf /var/lib/apt/lists/*
+
 CORRAL_EXTRAS=${CORRAL_EXTRAS:-}
 # Tracing is passive and stays off without Langfuse keys, so every image has it.
-python -m pip install --no-cache-dir --editable ".[langfuse${CORRAL_EXTRAS:+,$CORRAL_EXTRAS}]" "$@"
+case ",$CORRAL_EXTRAS," in
+    *,denario,*)
+        # uv reads the tested OpenAI override from pyproject.toml and installs
+        # Denario into the same interpreter as Corral.
+        python -m pip install --no-cache-dir 'uv==0.12.13'
+        uv pip install --python "$(command -v python)" --no-cache \
+            --editable ".[langfuse${CORRAL_EXTRAS:+,$CORRAL_EXTRAS}]" "$@"
+        ;;
+    *)
+        python -m pip install --no-cache-dir --editable ".[langfuse${CORRAL_EXTRAS:+,$CORRAL_EXTRAS}]" "$@"
+        ;;
+esac
 
 case ",$CORRAL_EXTRAS," in
     *,claude,*)

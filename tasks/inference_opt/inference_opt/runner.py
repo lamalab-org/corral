@@ -162,6 +162,7 @@ def run_policy(
     time_limit_s: int | None = None,
     backends: dict[str, Backend] | None = None,
     save_private: Callable[[Path], str] | None = None,
+    before_execution: Callable[[], None] | None = None,
 ) -> dict[str, ModelRun]:
     """Run ``policy_dir`` on one split for each model, side by side, and grade it.
 
@@ -187,6 +188,10 @@ def run_policy(
     limit = int(
         time_limit_s or config.get("run_time_limit_s", DEFAULT_RUN_TIME_LIMIT_S)
     )
+    # Reserve scarce submission capacity only after the preflight reads succeed.
+    if before_execution is not None:
+        before_execution()
+
     def one(model: str) -> ModelRun:
         concurrency = student_concurrency(config, model)
         model_spec = str((config.get("model_specs") or {}).get(model, model))
@@ -331,6 +336,21 @@ def _execute_local(
             "HOME": str(scratch),
             "TMPDIR": str(scratch),
         }
+        # The policy host may import NumPy or SciPy before running a policy.
+        # Keep explicit thread limits while withholding controller credentials.
+        for name in (
+            "OPENBLAS_NUM_THREADS",
+            "OPENBLAS_DEFAULT_NUM_THREADS",
+            "OMP_NUM_THREADS",
+            "OMP_THREAD_LIMIT",
+            "MKL_NUM_THREADS",
+            "BLIS_NUM_THREADS",
+            "VECLIB_MAXIMUM_THREADS",
+            "NUMEXPR_NUM_THREADS",
+            "NUMEXPR_MAX_THREADS",
+        ):
+            if name in os.environ:
+                env[name] = os.environ[name]
         with (scratch / "host.log").open("wb") as log:
             process = subprocess.Popen(
                 [

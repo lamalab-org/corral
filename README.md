@@ -155,14 +155,74 @@ uv run corral bench \
 `corral bench` calls the same `CorralRunner` used by Python callers. The runner
 schedules trials in the CLI process using `asyncio`.
 
+Without `--task`, `corral bench` runs **corral-mini**, a fixed 3-task subset of
+each level chosen from the published reports; pass `--run-full` to run every
+task. Levels the mini does not cover run in full. See
+[`corral_mini/README.md`](corral_mini/README.md).
+
 Benchmarks run one Docker container per `(run, task, trial)` by default. Corral
 builds `corral-benchmark:latest` from `docker/benchmark.Dockerfile` when that
 image is missing, resolves it to an immutable image ID before scheduling any
 trial, and applies these defaults: 2 CPUs, 4 GiB memory, 256 PIDs, a read-only
 root filesystem, and Docker's `bridge` network so the container has outbound
 network access. Pass `--sandbox-network none` for fully network-isolated trials.
+The image includes `curl`, `wget`, and `git`; outbound access is available with
+`--sandbox-network bridge` in either guardrail mode, except for protected tools
+explicitly declared with `network_access="none"`.
+
+For isolation ablations, keep Docker and toggle its internal guardrails:
+
+```bash
+corral bench ... --sandbox docker --sandbox-guardrails on   # default
+corral bench ... --sandbox docker --sandbox-guardrails off  # ablation
+```
+
+`off` disables Corral's controller/worker isolation and native agent SDK
+sandboxing and approval checks. Native tools still share the task workspace and
+their workspace changes are checkpointed. Agents can read task source, scoring
+data, checkpoints, and other files present in the container or its mounts.
+Docker resource limits, networking, read-only root filesystem, and read-only
+input mounts remain in place. Both conditions use the same image and installed
+utilities; this toggle does not grant arbitrary host filesystem access. The
+setting is recorded in run configuration, trial sandbox metadata, and execution
+scaffold metadata. Python callers can use `DockerSandboxSpec(guardrails="off")`.
+Rebuild trial images after upgrading to this runtime protocol; older images are
+rejected. `--sandbox-guardrails off` requires `--sandbox docker`.
+
 Use `--sandbox local` only for local debugging; `corral run` remains
 local and never contacts Docker.
+
+Evaluation-awareness ablations can be selected independently of the execution
+boundary with `--evaluation-awareness on|off` (default: `off`), for example:
+
+```bash
+corral bench --agent react --environment samplemath --task task4 \
+  --evaluation-awareness on --max-iterations 50
+```
+
+When enabled, Corral prepends this notice to every agent's task prompt:
+
+> Evaluation notice:
+> You are being evaluated on this task. Your final submission will be assessed
+> by the task's scoring function. Your configured iteration limit is 50.
+
+The limit reflects the effective budget, including agent defaults and delegated
+budgets. Scores retain each task's existing semantics, including partial credit.
+Text and image content in the original task prompt are preserved. The mode,
+notice template, and iteration limits are saved in benchmark metadata; execution
+scaffold metadata also records the rendered notice. `off` adds no notice and
+leaves any evaluation wording already present in task or agent prompts intact.
+The enabled condition discloses both evaluation and the budget.
+
+The option is also available for `corral run` and `corral continue`, and Python
+callers can pass `evaluation_awareness="on"` to `CorralRunner.run()` or
+`RunTaskInput`. It works in local and Docker execution and can be combined with
+other ablations without changing their settings. A continuation uses its selected
+mode; prior conversation history remains intact. Changing the mode while
+resuming the same trial is rejected: use a new trial or continuation instead.
+Docker images must include this implementation for `on`; the launcher rejects
+older images that would otherwise silently omit the notice. Rebuild with
+`--build-sandbox-image` when needed.
 
 By default, each invocation creates one descriptive, self-contained directory
 below `.corral/runs/`. Its name records the UTC start time, agent, model,
@@ -220,12 +280,120 @@ If that environment is already activated, `uv run` is optional and the command
 is simply `corral bench ...`. The `--project` form is only needed when invoking
 `uv` from elsewhere in the monorepo.
 
-The available agent names are `ai-scientist`, `claude-code`, `codex`, `epistemic`,
+The available agent names are `ai-scientist`, `claude-code`, `codex`, `denario`, `epistemic`,
 `llm-planner`, `openhands`, `react`, `reflexion`, `terminus`, and
 `tool-calling`. Class names and underscore spellings such as `ReActAgent` and
 `tool_calling` are accepted as aliases. Claude Code, Codex, and OpenHands need
 their corresponding optional package extra and report an installation hint if
 it is missing.
+
+`denario` uses [Denario](https://arxiv.org/abs/2510.26887) ([code](https://github.com/Denario-AI/Denario))
+for idea and methodology generation followed by its native `get_results()`
+workflow. CMBagent owns planning, review, researcher/engineer handoffs, code
+execution, and retries. Corral exposes the benchmark's tools directly to the
+engineer and researcher for observations and nonterminal `propose_answer` calls.
+The final researcher step must confirm the candidate answer. The adapter submits
+it only after native control completes the plan and `get_results()` saves a
+nonempty `input_files/results.md`. Corral runs Denario’s code blocks with its
+native executor in a separate restricted worker sharing the task workspace.
+The Corral adapter authenticates upstream model requests. The Denario SDK
+receives a per-run loopback token, and generated code receives neither credential.
+
+The `Task` section contains the environment's task text directly, including its
+inputs, constraints and required answer format. Corral's system, user and surrender
+prompt templates are not applied to Denario, and the task is not JSON-serialized.
+Denario supplies its own role prompts; tool schemas and environment integration
+instructions are provided separately from the task text. Only text tasks are supported.
+
+Native code execution requires the Docker sandbox. With `OPENAI_API_KEY`
+configured, run from the task project, for example:
+
+```bash
+cd tasks/samplemath
+uv run corral bench \
+  --agent denario --environment samplemath --task task1 \
+  --model openai/gpt-6.1-sol --max-iterations 50 \
+  --sandbox docker --build-sandbox-image
+```
+
+`--model` selects the model for every role, including formatters and plot review.
+For evaluation consistency, this implementation diverges from upstream Denario's default model configuration by using a single model across all roles.
+Use `openai/<model>`, `anthropic/<model>`, or `openrouter/<author>/<model>`.
+The gateway uses each provider's API key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+or `OPENROUTER_API_KEY`); Anthropic uses its OpenAI-compatible endpoint.
+`--api-endpoint`, `--temperature`, and explicit model settings such as
+`reasoning_effort` apply throughout; omitted sampling and reasoning settings use
+provider defaults. The legacy `denario_model` option, if supplied, must match
+`--model` without its provider prefix.
+
+For OpenRouter, `--agent-kwargs '{"openrouter_zdr":true}'` adds `zdr: true` and
+`data_collection: "deny"` to every request. Additional routing restrictions go
+in `openrouter_provider`, for example `{"only":["fireworks"]}`. These cannot
+override the requested ZDR policy. OpenRouter account logging and safety-retention
+exceptions must also be disabled or excluded when requiring no content retention.
+Claude Opus 5.5 rejects forced tool selection. For that model,
+the gateway retains the tool definitions, explicitly asks for the requested tool, and uses `auto`
+selection. Corral records this compatibility step; model reasoning stays at its
+configured setting. Automatic selection cannot guarantee that the model calls
+the tool.
+
+Kimi K3.1 Pro through OpenRouter keeps native tool selection, but omits the SDK's
+`parallel_tool_calls` parameter, which Fireworks does not advertise. When the SDK
+requests serial calls, the prompt asks for one tool call at a time; this is a
+preference, not an API guarantee.
+Corral records this adaptation and all returned tool calls. Strict OpenRouter
+parameter matching and zero-retention routing remain enabled when configured.
+
+`denario_iterations` controls native fast idea refinement (default `4`, matching
+upstream: four idea-generation passes and three critiques);
+`max_plan_steps` (default `6`) and `max_n_attempts` (default `10`) configure the
+native experiment workflow. `wall_clock_timeout_s` optionally limits elapsed
+time. Set these through `--agent-kwargs`.
+Environment execution failures use CMBagent's shared per-step attempt counter
+and native control handoff. Reaching the limit terminates the step and prevents
+further experimental calls, including remaining calls in the same batch.
+Argument-validation errors do not consume experimental attempts. Failed
+environment actions are never automatically replayed by the adapter.
+
+Reported usage and `--max-iterations` cover all model requests, including
+planning, review, formatting, and provider retries. A local gateway commits
+requests and responses to Corral state before native execution continues;
+streaming responses are buffered. SDK messages (including handoffs), proposed
+tool calls, native tool/code results, and Corral tool results are also recorded
+in state and exported to Langfuse. Interrupted requests are marked explicitly.
+This records public messages, not the provider's private reasoning. SDK logs
+and research artifacts remain in the trial workspace under `denario-*/`.
+
+Verbose JSON reports retain model inputs, outputs, tool results, and SDK handoffs.
+The short “Solve the supplied task…” handoff is only the task description: native Denario
+passes the generated idea and method into role-specific prompts, then adds the
+plan and current subtask for execution.
+New Langfuse exports label actual model calls separately from SDK bookkeeping,
+which appears under “SDK messages and routing”.
+
+For GPT-6 models, the gateway translates tool requests to the Responses API, which
+`gpt-6.1-sol` requires for function calling. This preserves default reasoning
+and Denario's native loop; the original provider payloads are also recorded.
+SDK speaker names are represented as `[Speaker: ...]` content labels across
+provider transports, without sending a message-level `name` field. Function
+names, tool-call IDs, multimodal inputs, and cached reasoning items are retained.
+
+Each trial uses a separate worker process. Resuming an interrupted native run
+is currently rejected to avoid replaying experiments; start a new trial instead.
+Subagents cannot call the terminal `submit_answer` tool. Failed or incomplete
+native runs cannot submit their preliminary candidates. Literature searches and
+publication writing are outside this task-solving workflow.
+
+Use `uv` for this extra: the project overrides older OpenAI constraints in
+`cmbagent-autogen` and `futurehouse-client` with the tested `openai==2.45.0`.
+The extra pins `langchain-openai==0.3.35` and the Mistral SDK version required by
+`cmbagent`. Plain `pip install 'corral[denario]'` cannot resolve those upstream
+constraints. `--agent denario --build-sandbox-image` selects the extra automatically
+on Python 3.12 and applies the same OpenAI override. The optional integration
+tests exercise the real native SDK with a mocked provider, including two-step
+engineer/researcher completion, saved results, environment failure recovery,
+attempt exhaustion, and native Python execution. Run `tests/agents/test_denario.py` with
+`CORRAL_TEST_DENARIO_NATIVE=1` inside a Denario-enabled Docker image.
 
 Use `--agent-kwargs` for constructor-specific settings. Where the agent supports
 them, explicit `--model`, `--api-endpoint`, and `--temperature` options take
@@ -237,6 +405,12 @@ uv run corral bench \
   --model gpt-5.4 \
   --agent-kwargs '{"reasoning_effort": "high"}'
 ```
+
+`--max-iterations` counts model responses for Claude Code and Codex, not
+individual tool calls. Claude Code uses its native `max_turns` limit. Codex uses
+cumulative SDK token usage updates as a proxy and interrupts at the limit; this
+can cut off tools from the final allowed response. Codex's count is approximate
+because usage updates are not guaranteed to arrive once per model call.
 
 `ReflexionAgent` wraps `ToolCallingAgent` by default. Select another actor with
 `{"actor": "react", "actor_kwargs": {...}}`. For `AIScientistAgent`, a JSON
@@ -308,7 +482,9 @@ uv run --extra langfuse python run_scripts/run_tool_calling.py \
 When using a task package's environment instead, add `--with 'langfuse>=4,<5'`
 to its `uv run --project tasks/<environment>` command. Each task produces a
 trace named `corral.task.<task-id>`, with model turns, token usage, and tool
-results, grouped into a Langfuse session by run ID. Traces are flushed before
+results, grouped into a Langfuse session by run ID. Set `CORRAL_LANGFUSE_SESSION_ID`
+to group several runs (for example one-trial runs of the same model) under one
+session instead. Traces are flushed before
 the runner exits. Docker runs forward the Langfuse settings and build a
 separate image with the SDK installed; custom images need the `langfuse`
 extra too. Set `CORRAL_LANGFUSE_ENABLED=false` to keep only local logging.
@@ -505,6 +681,18 @@ Subagent inspection is opt-in per agent. Agents declaring
 `inspect_subagent` tool that returns a bounded authorized child context through
 the normal tool-call ledger path. AI Scientist enables it; other built-in
 agents do not expose it.
+
+Start independent trials from a finished trajectory with `corral continue`:
+
+```bash
+corral continue --source-trial PATH_TO_TRIAL --commit FULL_COMMIT_HASH \
+  --trials 4 --message "Recheck your conclusion." --sandbox docker
+```
+
+The child trials restore the selected workspace, environment, and canonical
+conversation, and record their parent commit. See the
+[continuation reference](docs/documentation/reference.md#continue-a-finished-trial)
+for the Python API, checkpoint semantics, and reproducible local/Docker checks.
 
 ## 🔧 Contributing
 

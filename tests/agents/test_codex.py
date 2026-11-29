@@ -12,7 +12,7 @@ from mcp.client.streamable_http import streamablehttp_client
 pytest.importorskip("openai_codex")
 
 from corral.agents import CodexAgent
-from corral.agents.codex import HarnessRunResult, _RunState
+from corral.agents.codex import HarnessRunResult, _CodexError, _RunState
 from corral.core.action import submit_answer_tool
 from corral.core.environment import Environment, Toolset
 from corral.core.task import TaskDefinition
@@ -69,7 +69,8 @@ async def test_codex_uses_session_mcp_and_returns_typed_outcome(monkeypatch):
 
     def fake_run(self, *, run, **kwargs):
         captured.update(kwargs)
-        captured["max_sdk_turns"] = run.metadata["max_sdk_turns"]
+        captured["max_model_calls"] = run.metadata["max_model_calls"]
+        captured["model_call_budget_source"] = run.metadata["model_call_budget_source"]
         run.messages.append({"role": "assistant", "content": "42"})
         run.usage = {
             "prompt_tokens": 10,
@@ -91,7 +92,8 @@ async def test_codex_uses_session_mcp_and_returns_typed_outcome(monkeypatch):
     assert outcome.usage.llm_calls == 1
     assert outcome.metadata["session_id"] == "codex-1"
     assert captured["mcp_url"] == "http://127.0.0.1:1234/mcp"
-    assert captured["max_sdk_turns"] == 1
+    assert captured["max_model_calls"] == 1
+    assert captured["model_call_budget_source"] == ("cumulative_token_usage_updates")
     assert agent.__dict__.keys().isdisjoint(
         {
             "messages",
@@ -126,6 +128,78 @@ def test_codex_extracts_usage_from_nested_total():
     assert usage.output_tokens == 5
     assert usage.reasoning_tokens == 2
     assert usage.llm_calls == 1
+
+
+def test_codex_interrupts_at_model_call_budget():
+    from openai_codex.generated.v2_all import ThreadItem
+
+    agent = CodexAgent(model="gpt-test", system_prompt="system")
+    run = _RunState(metadata={"max_model_calls": 2})
+    interrupted = []
+
+    def usage_event(total_tokens):
+        return SimpleNamespace(
+            method="thread/tokenUsage/updated",
+            payload=SimpleNamespace(
+                token_usage=SimpleNamespace(
+                    total=SimpleNamespace(input_tokens=total_tokens, output_tokens=0)
+                )
+            ),
+        )
+
+    def stream():
+        for index in range(2):
+            tool = ThreadItem.model_validate(
+                {
+                    "id": f"tool-{index}",
+                    "type": "commandExecution",
+                    "command": "true",
+                    "cwd": "/tmp",
+                    "commandActions": [],
+                    "status": "completed",
+                    "exitCode": 0,
+                }
+            ).root
+            yield SimpleNamespace(
+                method="item/completed", payload=SimpleNamespace(item=tool)
+            )
+        yield usage_event(10)
+        yield usage_event(10)  # duplicate cumulative update
+        assert interrupted == []
+        yield usage_event(20)
+        assert interrupted == [True]
+        yield SimpleNamespace(
+            method="turn/completed",
+            payload=SimpleNamespace(
+                turn=SimpleNamespace(status=SimpleNamespace(value="interrupted"))
+            ),
+        )
+
+    turn = SimpleNamespace(stream=stream, interrupt=lambda: interrupted.append(True))
+    thread = SimpleNamespace(turn=lambda *args, **kwargs: turn)
+
+    with pytest.raises(_CodexError, match="2 model-call budget") as error:
+        agent._drive_turn(thread, "solve", run)
+
+    assert error.value.subtype == "iteration_limit"
+    assert run.metadata["model_calls"] == 2
+    assert run.metadata["num_tool_calls"] == 2
+
+
+@pytest.mark.anyio
+async def test_codex_reports_model_call_budget_as_iteration_limit(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+
+    def fake_run(self, *, run, **kwargs):
+        run.result = HarnessRunResult(
+            status="iteration_limit", error="model-call budget exhausted"
+        )
+
+    monkeypatch.setattr(CodexAgent, "_execute_harness", fake_run)
+    outcome = await CodexAgent(system_prompt="system").run_session(Session())
+
+    assert outcome.status == "iteration_limit"
+    assert outcome.error == "model-call budget exhausted"
 
 
 @pytest.mark.parametrize(
@@ -302,23 +376,32 @@ def test_codex_file_guidance_defers_to_the_task_path_contract():
 
 
 @pytest.mark.anyio
-async def test_codex_uses_and_preserves_corral_workspace(monkeypatch, tmp_path):
+@pytest.mark.parametrize("guardrails", ["on", "off"])
+async def test_codex_uses_and_preserves_corral_workspace(
+    monkeypatch, tmp_path, guardrails
+):
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
 
     def fake_turn(self, *, workspace, codex_home, run, **kwargs):
         assert workspace == tmp_path
         assert codex_home != workspace
-        assert run.metadata["sandbox"] == "externalSandbox"
+        assert run.metadata["sandbox"] == (
+            "externalSandbox" if guardrails == "on" else "dangerFullAccess"
+        )
+        assert run.native_sandbox_disabled == (guardrails == "off")
         (workspace / "native.txt").write_text("native output")
         return "42"
 
     monkeypatch.setattr(CodexAgent, "_execute_codex_turn", fake_turn)
     session = Session()
     session.native_tool_workspace = str(tmp_path)
+    session.native_sandbox_disabled = guardrails == "off"
     outcome = await CodexAgent(system_prompt="system").run_session(session)
     assert outcome.status == "completed"
     assert (tmp_path / "native.txt").read_text() == "native output"
-    assert outcome.metadata["workspace_access"] == "corral_sandbox"
+    assert outcome.metadata["workspace_access"] == (
+        "corral_sandbox" if guardrails == "on" else "docker_unrestricted"
+    )
     assert outcome.metadata["codex_cwd_is_execution_workspace"] is True
 
 
@@ -530,3 +613,48 @@ async def test_codex_cancellation_drains_worker_before_closing_session(monkeypat
     with pytest.raises(asyncio.CancelledError):
         await task
     assert session.messages[-1]["content"] == "last event"
+
+
+@pytest.mark.parametrize("guardrails", ["on", "off"])
+def test_codex_turn_uses_explicit_sdk_policy(monkeypatch, tmp_path, guardrails):
+    from unittest.mock import Mock
+
+    from openai_codex import ApprovalMode, Sandbox
+
+    from corral.agents import codex as module
+
+    disabled = guardrails == "off"
+    run = _RunState(
+        native_workspace=str(tmp_path),
+        native_sandbox_disabled=disabled,
+        metadata={"max_model_calls": 1},
+    )
+    thread = Mock()
+    turn = Mock()
+
+    def stream():
+        yield SimpleNamespace(
+            method="turn/completed",
+            payload=SimpleNamespace(
+                turn=SimpleNamespace(status=SimpleNamespace(value="completed"))
+            ),
+        )
+
+    turn.stream.side_effect = stream
+    thread.turn.return_value = turn
+    monkeypatch.setattr(module, "TurnHandle", lambda *_: turn)
+    agent = CodexAgent(system_prompt="system")
+    agent._drive_turn(thread, "solve", run)
+    if disabled:
+        thread.turn.assert_called_once_with(
+            "solve",
+            effort=agent.reasoning_effort,
+            sandbox=Sandbox.full_access,
+            approval_mode=ApprovalMode.deny_all,
+        )
+        thread._client.turn_start.assert_not_called()
+    else:
+        thread.turn.assert_not_called()
+        params = thread._client.turn_start.call_args.kwargs["params"]
+        assert params["sandboxPolicy"]["type"] == "externalSandbox"
+        assert params["approvalsReviewer"] == "auto_review"

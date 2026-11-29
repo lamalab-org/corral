@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import tarfile
 import tempfile
 from dataclasses import asdict, replace
 from datetime import datetime
@@ -77,6 +78,11 @@ import json
 import os
 from pathlib import Path
 root = Path('/corral-state')
+request = json.loads((root / 'request.json').read_text())
+if request.get('evaluation_awareness', 'off') != 'off':
+    from corral.orchestration.models import RunTaskInput
+    if 'evaluation_awareness' not in RunTaskInput.__dataclass_fields__:
+        raise RuntimeError('Docker image lacks evaluation-awareness support; rebuild the image')
 missing = json.loads((root / 'checkpoint-import.json').read_text())['missing_sidecars']
 for name in ('commits.sqlite3-wal', 'commits.sqlite3-shm'):
     if name in missing:
@@ -111,7 +117,17 @@ def state_ref(state: ExecutionState, commit: Commit) -> StateRef:
         submission=state.submission,
         output=output,
         error=str(raw_error) if raw_error is not None else None,
-        metadata={"model_parameters": parameters} if parameters else {},
+        metadata={
+            **({"model_parameters": parameters} if parameters else {}),
+            **(
+                {
+                    "lineage": dict(state.runtime.metadata["lineage"]),
+                    "inherited_usage": dict(state.runtime.metadata["inherited_usage"]),
+                }
+                if state.runtime.metadata.get("lineage")
+                else {}
+            ),
+        },
     )
 
 
@@ -148,6 +164,7 @@ class LocalTaskLauncher:
         last_evaluation = (
             self.registry.last_evaluation(request.task_id)
             if environment.current_task.allow_previous_attempt_context
+            and request.continuation is None
             else None
         )
         previous_state = None
@@ -172,6 +189,7 @@ class LocalTaskLauncher:
         scaffold_metadata: dict[str, Any] = {
             "name": type(agent).__name__,
             "enable_surrender": request.enable_surrender,
+            "evaluation_awareness": request.evaluation_awareness,
             "sandbox": self.scaffold_sandbox,
         }
         if request.sandbox.docker is not None:
@@ -179,6 +197,7 @@ class LocalTaskLauncher:
             scaffold_metadata.update(
                 sandbox_image_digest=docker.image_digest,
                 sandbox_network=docker.network,
+                sandbox_guardrails=docker.guardrails,
                 sandbox_resources={
                     "cpus": docker.cpus,
                     "memory": docker.memory,
@@ -506,13 +525,60 @@ class DockerTaskLauncher:
                 prefix=".corral-checkpoint-", dir=shard.parent
             ) as directory:
                 staged = Path(directory)
-                await _command(
-                    self.docker_executable,
-                    "cp",
-                    f"{container}:/corral-state/.",
-                    str(staged),
-                    output_limit=32_000,
-                )
+                try:
+                    await _command(
+                        self.docker_executable,
+                        "cp",
+                        f"{container}:/corral-state/.",
+                        str(staged),
+                        output_limit=32_000,
+                    )
+                except DockerInfrastructureError as exc:
+                    if "fchmodat2" not in str(exc):
+                        raise
+                    # Docker Desktop may fail to restore Linux directory modes
+                    # on macOS. Stream the same archive and extract without
+                    # foreign ownership or setgid bits; never buffer the DB.
+                    archive = staged / "export.tar"
+                    with archive.open("wb") as output:
+                        process = await asyncio.create_subprocess_exec(
+                            self.docker_executable,
+                            "cp",
+                            f"{container}:/corral-state/.",
+                            "-",
+                            stdout=output,
+                            stderr=asyncio.subprocess.PIPE,
+                        )
+                        try:
+                            _, error = await process.communicate()
+                        except BaseException:
+                            with contextlib.suppress(ProcessLookupError):
+                                process.kill()
+                            await process.wait()
+                            raise
+                    if process.returncode:
+                        raise DockerInfrastructureError(
+                            error.decode(errors="replace")
+                        ) from exc
+                    staged = staged / "extracted"
+                    staged.mkdir()
+                    with tarfile.open(archive) as exported:
+                        if hasattr(tarfile, "data_filter"):
+                            exported.extractall(staged, filter="data")
+                        else:
+                            # Early 3.10/3.11 releases have no extraction filter.
+                            # The export contains only regular files and directories.
+                            members = exported.getmembers()
+                            for member in members:
+                                target = (staged / member.name).resolve()
+                                if not target.is_relative_to(staged.resolve()) or not (
+                                    member.isfile() or member.isdir()
+                                ):
+                                    raise ValueError(
+                                        "unsafe Docker state archive member"
+                                    ) from None
+                                member.mode = 0o755 if member.isdir() else 0o644
+                            exported.extractall(staged, members=members)
                 shutil.copytree(
                     staged,
                     shard,
@@ -595,6 +661,7 @@ class DockerTaskLauncher:
             "corral.execution_id": request.execution_id,
             "corral.image_digest": docker.image_digest or "unresolved",
             "corral.runtime_protocol_version": docker.runtime_protocol_version,
+            "corral.guardrails": docker.guardrails,
         }
         volume_arguments = [self.docker_executable, "volume", "create"]
         for key, value in labels.items():
@@ -766,7 +833,10 @@ class DockerTaskLauncher:
                 "benchmark_run_id": request.benchmark_run_id,
                 "container_id": container_id,
                 "container_name": container_name,
-                "permissions_policy": "workspace-root-v1",
+                "permissions_policy": (
+                    "workspace-root-v1" if docker.guardrails == "on" else "disabled"
+                ),
+                "guardrails": docker.guardrails,
                 "cpus": docker.cpus,
                 "gpus": docker.gpus,
                 "execution_id": request.execution_id,

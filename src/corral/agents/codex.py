@@ -41,6 +41,7 @@ from corral.agents._mcp_timeout import (
 from corral.agents._transcript import StreamingTranscript
 from corral.agents.base_agent import BaseAgent, prompt_with_state_history
 from corral.agents.schema import (
+    SURRENDER_INSTRUCTIONS,
     SURRENDER_SENTINEL,
     AgentOutcome,
     AgentUsage,
@@ -73,6 +74,7 @@ _FILE_WRITING_TOOLS = frozenset({"write_file", "copy_file", "move_file", "mkdir"
 HarnessStatus = Literal[
     "success",
     "surrender",
+    "iteration_limit",
     "timeout",
     "sdk_failure",
 ]
@@ -100,6 +102,7 @@ class _RunState:
     """Mutable scratch owned by one invocation, never by the agent instance."""
 
     native_workspace: str | None = None
+    native_sandbox_disabled: bool = False
     messages: StreamingTranscript = field(
         default_factory=lambda: StreamingTranscript("codex")
     )
@@ -255,9 +258,11 @@ class CodexAgent(BaseAgent):
             )
         instructions += final_answer_directive
         if enable_surrender:
-            if self.surrender_prompt is not None:
-                instructions += "\n\n" + self.surrender_prompt.fill({})
-            instructions += f"\nTo surrender, call `submit_answer` with the exact answer `{SURRENDER_SENTINEL}`; do not return the sentinel as text."
+            instructions += "\n\n" + (
+                self.surrender_prompt.fill({})
+                if self.surrender_prompt is not None
+                else SURRENDER_INSTRUCTIONS
+            )
         return instructions
 
     def _render_config_toml(self, mcp_url: str, tool_names: list[str]) -> str:
@@ -313,7 +318,8 @@ class CodexAgent(BaseAgent):
             "openai_codex_version": _sdk_version(),
             "python_version": platform.python_version(),
             "reasoning_effort": self.reasoning_effort,
-            "max_sdk_turns": iteration_limit,
+            "max_model_calls": iteration_limit,
+            "model_call_budget_source": "cumulative_token_usage_updates",
             "streaming_enabled": True,
             "wall_clock_timeout_s": self.wall_clock_timeout_s,
             "tool_timeout_s": self.tool_timeout_s,
@@ -374,8 +380,18 @@ class CodexAgent(BaseAgent):
                 model=self.harness_model,
                 cwd=str(workspace),
                 developer_instructions=developer_instructions,
-                approval_mode=ApprovalMode.auto_review,
-                sandbox=None if run.native_workspace is not None else Sandbox.read_only,
+                approval_mode=(
+                    ApprovalMode.deny_all
+                    if run.native_sandbox_disabled
+                    else ApprovalMode.auto_review
+                ),
+                sandbox=(
+                    Sandbox.full_access
+                    if run.native_sandbox_disabled
+                    else None
+                    if run.native_workspace is not None
+                    else Sandbox.read_only
+                ),
                 ephemeral=True,
             )
             return self._drive_turn(thread, prompt, run)
@@ -388,7 +404,7 @@ class CodexAgent(BaseAgent):
         (b) select the final answer with the SDK's phase-aware logic, and
         (c) enforce a wall-clock deadline via a watchdog that interrupts the turn.
         """
-        if run.native_workspace is not None:
+        if run.native_workspace is not None and not run.native_sandbox_disabled:
             # SDK 0.1's preset enum omits externalSandbox. Use its wire client
             # for this policy, retaining the normal SDK streaming turn handle.
             started = thread._client.turn_start(
@@ -409,8 +425,12 @@ class CodexAgent(BaseAgent):
             turn = thread.turn(
                 prompt,
                 effort=self.reasoning_effort,
-                sandbox=Sandbox.read_only,
-                approval_mode=ApprovalMode.auto_review,
+                sandbox=Sandbox.full_access
+                if run.native_sandbox_disabled
+                else Sandbox.read_only,
+                approval_mode=ApprovalMode.deny_all
+                if run.native_sandbox_disabled
+                else ApprovalMode.auto_review,
             )
 
         # Watchdog: interrupt the turn if it outlives the wall-clock deadline.
@@ -435,6 +455,10 @@ class CodexAgent(BaseAgent):
         final_phase_text: str | None = None
         phase_less_text: str | None = None
         tool_calls = 0
+        model_calls = 0
+        last_total_tokens = 0
+        iteration_limit = run.metadata["max_model_calls"]
+        budget_exhausted = False
         turn_status: str | None = None
 
         stream = turn.stream()
@@ -475,6 +499,23 @@ class CodexAgent(BaseAgent):
                     usage = getattr(payload, "token_usage", None)
                     if usage is not None:
                         self._record_usage(usage, run)
+                        total = usage_field(usage, "total", None)
+                        total_tokens = int(usage_field(total, "input_tokens", 0) or 0)
+                        total_tokens += int(usage_field(total, "output_tokens", 0) or 0)
+                        # Use increases in cumulative usage as a proxy for
+                        # completed model calls. The SDK has no native call cap
+                        # or event before the next model call; this can cut off
+                        # tools issued by the last allowed response.
+                        if total_tokens > last_total_tokens:
+                            model_calls += 1
+                            last_total_tokens = total_tokens
+                            run.metadata["model_calls"] = model_calls
+                            if (
+                                model_calls >= iteration_limit
+                                and final_phase_text is None
+                            ):
+                                budget_exhausted = True
+                                turn.interrupt()
                 elif method == "turn/completed":
                     turn_status = self._on_turn_completed(payload, run)
         finally:
@@ -492,6 +533,11 @@ class CodexAgent(BaseAgent):
                 f"Codex turn exceeded the wall-clock deadline of "
                 f"{self.wall_clock_timeout_s}s",
                 subtype="timeout",
+            )
+        if budget_exhausted:
+            raise _CodexError(
+                f"Codex exhausted its {iteration_limit} model-call budget",
+                subtype="iteration_limit",
             )
         self._require_completed_turn(turn_status)
 
@@ -732,7 +778,8 @@ class CodexAgent(BaseAgent):
             )
 
         run = _RunState(
-            native_workspace=getattr(session, "native_tool_workspace", None)
+            native_workspace=getattr(session, "native_tool_workspace", None),
+            native_sandbox_disabled=getattr(session, "native_sandbox_disabled", False),
         )
         iteration_limit = session.iteration_limit
 
@@ -760,7 +807,11 @@ class CodexAgent(BaseAgent):
         if run.native_workspace is not None:
             developer_instructions += (
                 f"\nNative tools and Corral MCP tools share the task workspace at {run.native_workspace}.\n"
-                "Corral provides the execution sandbox."
+                + (
+                    "Native commands run inside the Docker container."
+                    if run.native_sandbox_disabled
+                    else "Corral provides the execution sandbox."
+                )
             )
         mcp_url = session.tool_connection.mcp_url
         run.metadata = self._harness_metadata(
@@ -772,7 +823,11 @@ class CodexAgent(BaseAgent):
         )
         run.metadata["dropped_image_parts"] = dropped_images
         if run.native_workspace is not None:
-            run.metadata["sandbox"] = "externalSandbox"
+            run.metadata["sandbox"] = (
+                "dangerFullAccess" if run.native_sandbox_disabled else "externalSandbox"
+            )
+        if run.native_sandbox_disabled:
+            run.metadata["approval_mode"] = "never"
         # A Codex thread.turn(...) is one SDK turn for Corral usage
         # accounting, even though it can contain many internal events.
         run.metadata["sdk_turns"] = 1
@@ -804,7 +859,7 @@ class CodexAgent(BaseAgent):
         result = run.result
         usage = self._usage(
             run.usage,
-            llm_calls=int(run.metadata.get("sdk_turns", 0) or 0),
+            llm_calls=int(run.metadata.get("model_calls", 0) or 1),
         )
         if result is None:
             return AgentOutcome(
@@ -866,7 +921,11 @@ class CodexAgent(BaseAgent):
                 usage=usage,
                 metadata=metadata,
             )
-        status = "timeout" if result.status == "timeout" else "harness_failure"
+        status = (
+            result.status
+            if result.status in {"iteration_limit", "timeout"}
+            else "harness_failure"
+        )
         return AgentOutcome(
             status=status,
             error=result.error or "Codex harness failed",
@@ -908,7 +967,9 @@ class CodexAgent(BaseAgent):
             run.native_workspace is not None
         )
         run.metadata["workspace_access"] = (
-            "corral_sandbox"
+            "docker_unrestricted"
+            if run.native_sandbox_disabled
+            else "corral_sandbox"
             if run.native_workspace
             else "isolated_sdk_workspace_and_mcp"
         )
@@ -925,6 +986,7 @@ class CodexAgent(BaseAgent):
             )
         except _CodexError as e:
             status_map: dict[str, HarnessStatus] = {
+                "iteration_limit": "iteration_limit",
                 "timeout": "timeout",
                 "sdk_failure": "sdk_failure",
             }
