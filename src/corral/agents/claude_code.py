@@ -45,7 +45,7 @@ from corral.agents._transcript import event_clock
 from corral.agents.base_agent import provider_messages
 from corral.agents.hooks import AgentHooks
 from corral.agents.prompt_utils import ensure_jinja_compatible, get_prompt
-from corral.agents.schema import AgentOutcome, AgentUsage
+from corral.agents.schema import SURRENDER_INSTRUCTIONS, AgentOutcome, AgentUsage
 from corral.agents.session import AgentSession, AgentSessionCapabilities
 from corral.agents.usage import usage_from_mapping
 from corral.agents.utils import LiteLLMMessage
@@ -244,9 +244,11 @@ class ClaudeCodeAgent:
             + final_answer_directive
         )
         if enable_surrender:
-            if self.surrender_prompt is not None:
-                append += "\n\n" + self.surrender_prompt
-            append += "\nTo surrender, call `submit_answer` with the exact answer `SURRENDER`; do not return the sentinel as text."
+            append += "\n\n" + (
+                self.surrender_prompt
+                if self.surrender_prompt is not None
+                else SURRENDER_INSTRUCTIONS
+            )
         return {"type": "preset", "preset": "claude_code", "append": append}
 
     def _build_options(
@@ -258,6 +260,7 @@ class ClaudeCodeAgent:
         max_turns: int,
         *,
         corral_sandbox: bool = False,
+        native_sandbox_disabled: bool = False,
     ) -> Any:
         """Assemble the fully-isolated `ClaudeAgentOptions` for a run."""
         opts: dict[str, Any] = {
@@ -267,7 +270,11 @@ class ClaudeCodeAgent:
             # Bash, Read, and Edit; disabling it restores the full preset.
             "tools": {"type": "preset", "preset": "claude_code"},
             "mcp_servers": {_MCP_SERVER_NAME: server},
-            "env": {"MCP_TOOL_TIMEOUT": str(math.ceil(self.tool_timeout_s * 1000))},
+            "env": {
+                "MCP_TOOL_TIMEOUT": str(math.ceil(self.tool_timeout_s * 1000)),
+                # Claude permits root bypass mode only in an explicit sandbox.
+                **({"IS_SANDBOX": "1"} if native_sandbox_disabled else {}),
+            },
             # Ignore project `.mcp.json`, user settings, and plugin MCP servers
             # so only the corral task endpoint is loaded.
             "strict_mcp_config": True,
@@ -275,13 +282,15 @@ class ClaudeCodeAgent:
             # Native tools remain subject to Claude Code's automatic safety
             # review. Task-scoped MCP tools are pre-approved above because the
             # benchmark is non-interactive and the endpoint is capability-scoped.
-            "permission_mode": "auto",
+            "permission_mode": "bypassPermissions"
+            if native_sandbox_disabled
+            else "auto",
             # Corral's Docker worker already enforces the filesystem and UID
             # boundary. Local runs still need Claude's own OS sandbox.
             "sandbox": {
-                "enabled": not corral_sandbox,
+                "enabled": not (corral_sandbox or native_sandbox_disabled),
                 "autoAllowBashIfSandboxed": True,
-                "allowUnsandboxedCommands": False,
+                "allowUnsandboxedCommands": native_sandbox_disabled,
             },
             # Load *no* filesystem configuration: `[]` (unlike `None`, which
             # loads user/project/local settings, CLAUDE.md, hooks, and MCP
@@ -375,16 +384,23 @@ class ClaudeCodeAgent:
             cwd,
             max_turns,
             corral_sandbox=getattr(session, "native_tool_workspace", None) is not None,
+            native_sandbox_disabled=getattr(session, "native_sandbox_disabled", False),
         )
         if getattr(session, "native_tool_workspace", None):
             options.system_prompt["append"] += (
                 f"\nNative tools and Corral MCP tools share the task workspace at {cwd}.\n"
-                "Native commands run inside Corral's enforced sandbox."
+                + (
+                    "Native commands run inside the Docker container."
+                    if getattr(session, "native_sandbox_disabled", False)
+                    else "Native commands run inside Corral's enforced sandbox."
+                )
             )
         run.metadata = self._harness_metadata(options, tools)
         run.metadata["mcp_url"] = mcp_url
         run.metadata["workspace_access"] = (
-            "corral_sandbox"
+            "docker_unrestricted"
+            if getattr(session, "native_sandbox_disabled", False)
+            else "corral_sandbox"
             if getattr(session, "native_tool_workspace", None)
             else "isolated_sdk_workspace_and_mcp"
         )
@@ -761,6 +777,28 @@ class ClaudeCodeAgent:
         exc: Exception,
         run: _RunState,
     ) -> AgentOutcome:
+        if (
+            isinstance(exc, _HarnessError)
+            and exc.subtype == "error_max_turns"
+            and session.submission is not None
+        ):
+            # The last allowed model response may have already submitted through
+            # MCP. Keep that durable submission even if the SDK wanted another
+            # model response to produce a text-only final answer.
+            return AgentOutcome(
+                status=(
+                    "surrendered"
+                    if session.submission_status == "surrendered"
+                    else "completed"
+                ),
+                answer=(
+                    None
+                    if session.submission_status == "surrendered"
+                    else session.submission
+                ),
+                usage=self._run_usage(run),
+                metadata=dict(run.metadata),
+            )
         if isinstance(exc, TimeoutError):
             status = "timeout"
             error = f"harness timed out after {self.wall_clock_timeout_s}s"
