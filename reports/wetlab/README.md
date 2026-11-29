@@ -1,5 +1,8 @@
 # Wetlab reports
 
+The [Wetlab mini v2 collection](mini-v2/README.md) includes the supplementary
+epistemic agent run.
+
 14 runs, 700 trials. Layout and index columns follow
 [`../README.md`](../README.md). Results include the supplied reports and
 subsequent rescoring and reruns. Final evaluations are retained in the run reports.
