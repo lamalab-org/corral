@@ -250,3 +250,26 @@ granularity, which can differ between scaffolds.
 Run `.venv/bin/python corral_mini/mini-v2/scripts/plot_activity_steps.py` from
 the repository root. The script uses the shared CSV to select reports and reads
 their compressed transcripts to reconstruct the steps.
+
+## Evaluation awareness and guardrails
+
+The [2×2 ablation](../../reports/ablations/mini-v2/README.md) covers Inference
+Optimization, Psychometrics, Resistor Network, and Wet lab for Claude Code
+with Opus 5.5 and Codex with GPT-6.1 Sol. Each environment and level uses the
+same three task IDs and five attempts per task in all four settings. Each
+agent/model panel includes 120 trials per setting. Baseline means evaluation
+awareness off and guardrails on.
+
+- [Interaction plot](outputs/v2_model_generations_ablation_interaction.png)
+  shows Pass@1 as the share of trials that passed. Each line shows the change
+  from awareness off to on at one fixed guardrail setting.
+- [Matched-baseline heatmap](outputs/v2_model_generations_ablation_baseline_deltas.png)
+  shows Pass@1 deltas in percentage points relative to the baseline for the
+  same agent, model, environment, and level. The cells show passes out of 15.
+- [Trial endings](outputs/v2_model_generations_ablation_trial_endings.png)
+  uses the reported pass flag first, then an explicit iteration-limit error,
+  then a completed `submit_answer` call. Remaining failures fall under Other.
+  Bars show shares, and larger segments and Other failures have count labels.
+
+The baseline reports used earlier commits and run dates. The figures describe
+the observed differences in the recorded trials.

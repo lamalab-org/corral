@@ -1,13 +1,13 @@
 # CORRAL mini-v2 plots
 
-From the repository root, regenerate the master CSV and all fourteen plots:
+From the repository root, regenerate the master CSV and all seventeen plots:
 
 ```bash
 .venv/bin/snakemake --snakefile corral_mini/mini-v2/Snakefile --cores 1
 ```
 
 Force a complete rebuild with `--forceall`; preview work with `--dry-run`.
-The workflow tracks report indexes, the activity plot's compressed trial
+The workflow tracks report indexes, the activity and ablation plots' compressed trial
 reports, scripts, the v2 manifest, and dependency definitions. It uses the
 same Python interpreter as Snakemake.
 Snakemake is already a project dependency; lama-aesthetics is declared in the
@@ -24,7 +24,8 @@ Snakemake is already a project dependency; lama-aesthetics is declared in the
 | `scripts/plot_research_agents.py` | AI Scientist, Denario, and the best Opus 4.7 coding scaffold by environment and metric |
 | `scripts/plot_scaffold_slopes.py` | Opus 4.7 Pass@5 across four scaffolds, with example and all-environment views |
 | `scripts/plot_activity_steps.py` | Activity shares by model–scaffold pair, scaffold, model family, and model generation |
-| `outputs/` | Fourteen PNGs and one shared CSV of run-level scores |
+| `scripts/plot_ablations.py` | Pass@1 interactions, changes from matched baselines, and trial endings for the 2×2 ablation |
+| `outputs/` | Seventeen PNGs and one shared CSV of run-level scores |
 | `image_log.md` | Figure definitions, agent mappings, weighting, and missing-data notes |
 
 Figures use lama-aesthetics at two-column width, except the release-frontier
@@ -45,8 +46,10 @@ remain in `corral_mini/figures/` with their existing scripts.
 ## One CSV for every plot
 
 [`outputs/mini_v2_plot_data.csv`](outputs/mini_v2_plot_data.csv) is the shared
-input for all fourteen plots. Score plots compute aggregates from it at render
-time. The activity plot follows its report paths to read the transcripts.
+input for all seventeen plots. The core score plots compute aggregates from
+it at render time. The activity plot reads transcripts from its report paths.
+The ablation plots use its matched Mini v2 baseline reports and the archives
+under `reports/ablations/mini-v2/`.
 The CSV has 358 rows and 5,370 trials across all nine
 environments, with one row per environment × level × agent × model. The
 generation figures use the 324 Native coding and ReAct runs. The research-agent
@@ -81,7 +84,7 @@ overall = overall.groupby(keys)[metrics].mean()
 ```
 
 The plotting scripts also accept `--data /path/to/mini_v2_plot_data.csv`.
-Once exported, this CSV is sufficient to regenerate the score plots directly.
+Once exported, this CSV is sufficient to regenerate the core score plots directly.
 To export only the CSV:
 
 ```bash

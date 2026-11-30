@@ -13,6 +13,7 @@ mpl.use("Agg")
 import matplotlib.pyplot as plt
 
 ROOT = Path(__file__).resolve().parents[3]
+ABLATION_ROOT = ROOT / "reports/ablations/mini-v2"
 OUTPUT_DIR = Path(__file__).resolve().parents[1] / "outputs"
 LOGGER = logging.getLogger(__name__)
 COLORS = {"OpenAI": "#A1C181", "Claude": "#86BBD8", "Kimi": "#CF4D6F"}
