@@ -1,4 +1,10 @@
-"""Browse an extracted CORRAL annotation checkpoint on the local machine."""
+"""Browse an extracted CORRAL annotation checkpoint on the local machine.
+
+Serves the site with its Explainers tab connected to the checkpoint, and an API
+that the published explainer can also connect to from the browser:
+
+    uv run python site/serve_annotations.py /path/to/annotation/runs
+"""
 
 from __future__ import annotations
 
@@ -11,14 +17,23 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+try:  # Motif counts are optional when the corral package is not installed.
+    from corral.epistemic_analysis.motif_witnesses import motif_witnesses
+except ImportError:  # pragma: no cover
+    motif_witnesses = None
+
 logger = logging.getLogger(__name__)
-ASSETS = Path(__file__).resolve().with_name("epistemic")
-STATIC = {
-    "/": (ASSETS / "index.html", "text/html; charset=utf-8"),
-    "/app.js": (ASSETS / "app.js", "text/javascript; charset=utf-8"),
-    "/styles.css": (ASSETS / "styles.css", "text/css; charset=utf-8"),
-    "/corral_logo.png": (ASSETS.parent / "corral_logo.png", "image/png"),
+SITE = Path(__file__).resolve().parent
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json",
+    ".png": "image/png",
 }
+PUBLISHED_ORIGIN = "https://lamalab-org.github.io"
+LOCAL_ORIGIN = re.compile(r"http://(127\.0\.0\.1|localhost)(:\d+)?")
+API_CSP = "default-src 'none'; frame-ancestors 'none'"
 TRACE_ID = re.compile(r"[a-f0-9]{24}")
 METADATA = ("environment", "task_id", "model", "agent", "level", "trial")
 
@@ -52,9 +67,24 @@ def project_messages(messages, sources):
     ]
 
 
+def motif_fields(productive, breakdown):
+    """Counts and highlightable node groups in the explorer's trace format."""
+    return {
+        "subgraph_counts": {k: len(v) for k, v in productive.items()},
+        "subgraph_nodes": productive,
+        "antipattern_counts": {k: len(v) for k, v in breakdown.items()},
+        "antipattern_nodes": breakdown,
+    }
+
+
 class Checkpoint:
     def __init__(self, root):
         self.root = root.resolve()
+        # Accept the checkpoint directory as well as its runs/ subdirectory.
+        if (self.root / "runs").is_dir() and not any(
+            self.root.glob("mini-v2-complete-*")
+        ):
+            self.root = self.root / "runs"
         runs = {}
         for prefix in (
             "mini-v2-complete-",
@@ -88,6 +118,13 @@ class Checkpoint:
                     "has_evidence": bool(evidence and evidence["evidence"]),
                 }
                 self.traces[identity] = row, source, batch, graph, evidence
+        # Non-absent check statuses for the Checks tab; absent is implied.
+        for identity, (row, *_rest) in self.traces.items():
+            row["checks"] = {
+                name: status
+                for name, status in self.check_statuses(identity)
+                if status != "absent"
+            }
 
         self.catalog = sorted(
             (entry[0] for entry in self.traces.values()),
@@ -111,6 +148,16 @@ class Checkpoint:
         # Combined results can use symlinks into either historical run.
         return read(under(self.root, batch.relative_to(self.root) / path))
 
+    def check_statuses(self, identity):
+        _row, _source, batch, _graph, _evidence = self.traces[identity]
+        labels = completed(batch / "completed" / "labels" / f"{identity}.json")
+        if labels is None:
+            return []
+        return [
+            (name, self.artifact(batch, labels, "labels", fingerprint)["status"])
+            for name, fingerprint in labels["labels"].items()
+        ]
+
     def trace(self, identity):
         row, source, batch, graph_receipt, evidence_receipt = self.traces[identity]
         original = read(source / "inputs" / f"{identity}.json")["trace"]
@@ -132,7 +179,7 @@ class Checkpoint:
                 {"name": name, "status": label["status"], "explanation": explanation}
             )
 
-        nodes, edges, graph_messages = None, [], None
+        nodes, edges, graph_messages, motifs = None, [], None, {}
         if graph_receipt:
             graph_root = source / "graphs"
             graph = read(under(graph_root, graph_receipt["graph"]))
@@ -151,6 +198,8 @@ class Checkpoint:
                 graph_messages = project_messages(
                     graph["messages"], graph["message_sources"]
                 )
+            if motif_witnesses:
+                motifs = motif_fields(*motif_witnesses(nodes, edges))
         return {
             "id": identity,
             "metadata": row,
@@ -159,39 +208,70 @@ class Checkpoint:
             "checks": checks,
             "nodes": nodes,
             "edges": edges,
+            **motifs,
         }
 
 
-def handler_for(checkpoint):
+def static_file(path):
+    """Top-level site files only; "/" is the site's index page."""
+    name = path.lstrip("/") or "index.html"
+    if "/" in name or name.startswith("."):
+        return None
+    file = SITE / name
+    content_type = CONTENT_TYPES.get(file.suffix)
+    return (file, content_type) if content_type and file.is_file() else None
+
+
+def handler_for(checkpoint, allowed_origins):
     catalog = json.dumps(checkpoint.catalog, ensure_ascii=False).encode()
 
     class Handler(BaseHTTPRequestHandler):
-        def send_data(self, data, content_type):
+        def cors_headers(self):
+            origin = self.headers.get("Origin", "")
+            if origin in allowed_origins or LOCAL_ORIGIN.fullmatch(origin):
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+                # Chrome's Private Network Access preflight for public pages.
+                self.send_header("Access-Control-Allow-Private-Network", "true")
+
+        def send_data(self, data, content_type, csp=None):
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header(
-                "Content-Security-Policy",
-                "default-src 'none'; script-src 'self'; style-src 'self'; "
-                "img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
-            )
+            if csp:
+                self.send_header("Content-Security-Policy", csp)
+            self.cors_headers()
             self.end_headers()
             self.wfile.write(data)
 
-        def do_GET(self):
-            host = self.headers.get("Host", "")
+        def trusted_host(self):
             port = self.server.server_port
-            if host not in {f"127.0.0.1:{port}", f"localhost:{port}"}:
-                self.send_error(403)
+            if self.headers.get("Host", "") in {
+                f"127.0.0.1:{port}",
+                f"localhost:{port}",
+            }:
+                return True
+            self.send_error(403)
+            return False
+
+        def do_OPTIONS(self):
+            if not self.trusted_host():
+                return
+            self.send_response(204)
+            self.cors_headers()
+            self.send_header("Access-Control-Allow-Methods", "GET")
+            self.send_header("Access-Control-Allow-Headers", "Accept")
+            self.send_header("Access-Control-Max-Age", "600")
+            self.end_headers()
+
+        def do_GET(self):
+            if not self.trusted_host():
                 return
             path = urlsplit(self.path).path
-            if path in STATIC:
-                file, content_type = STATIC[path]
-                self.send_data(file.read_bytes(), content_type)
-            elif path == "/api/catalog":
-                self.send_data(catalog, "application/json")
+            if path == "/api/catalog":
+                self.send_data(catalog, "application/json", API_CSP)
             elif path.startswith("/api/traces/"):
                 identity = path.removeprefix("/api/traces/")
                 if identity not in checkpoint.traces:
@@ -205,7 +285,10 @@ def handler_for(checkpoint):
                     self.log_error("Could not read trace %s: %s", identity, error)
                     self.send_error(500, "Could not read the checkpoint trace")
                     return
-                self.send_data(data, "application/json")
+                self.send_data(data, "application/json", API_CSP)
+            elif static := static_file(path):
+                file, content_type = static
+                self.send_data(file.read_bytes(), content_type)
             else:
                 self.send_error(404)
 
@@ -214,17 +297,28 @@ def handler_for(checkpoint):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("runs", type=Path, help="Extracted annotation/runs directory")
+    parser.add_argument(
+        "runs",
+        type=Path,
+        help="Extracted annotation checkpoint (or its runs/ directory)",
+    )
     parser.add_argument("--port", type=int, default=8768)
+    parser.add_argument(
+        "--allow-origin",
+        action="append",
+        default=[PUBLISHED_ORIGIN],
+        help="Site origin allowed to read the API (default: the published site)",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    logger.info("Loading the checkpoint and its check labels…")
     checkpoint = Checkpoint(args.runs)
     counts = Counter(row["has_graph"] for row in checkpoint.catalog)
     with ThreadingHTTPServer(
-        ("127.0.0.1", args.port), handler_for(checkpoint)
+        ("127.0.0.1", args.port), handler_for(checkpoint, set(args.allow_origin))
     ) as server:
         logger.info(
-            "Browse %s traces (%s graphs) at http://127.0.0.1:%s/",
+            "Browse %s traces (%s graphs) at http://127.0.0.1:%s/#explainers",
             f"{len(checkpoint.catalog):,}",
             f"{counts[True]:,}",
             server.server_port,
