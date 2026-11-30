@@ -1,0 +1,93 @@
+# CORRAL mini-v2 plots
+
+From the repository root, regenerate the master CSV, all eight plots, and four
+derived data tables:
+
+```bash
+.venv/bin/snakemake --snakefile corral_mini/mini-v2/Snakefile --cores 1
+```
+
+Force a complete rebuild with `--forceall`; preview work with `--dry-run`.
+The workflow tracks report `runs.csv` files, scripts, the v2 manifest, and
+dependency definitions. It uses the same Python interpreter as Snakemake.
+Snakemake is already a project dependency; lama-aesthetics is declared in the
+`irt` extra.
+
+| Location | Contents |
+|---|---|
+| `scripts/common.py` | Model and environment names, generation order, colors, styles, report loading, averaging, filenames, PNG export |
+| `scripts/export_plot_data.py` | Combine the source reports into the master level-level CSV |
+| `scripts/plot_environment_trajectories.py` | Compact Pass@5 overview with environment columns and generation trajectories |
+| `scripts/plot_taxonomy_dots.py` | Taxonomy-ordered individual Pass@5 and Pass⁵ dots for all generations, keeping levels separate |
+| `scripts/plot_release_frontier.py` | Pass@5 versus public release date: two-panel and single-column versions with faint per-environment frontiers |
+| `data/model_release_dates.csv` | Vendor-sourced model release dates, labels, and date caveats |
+| `scripts/plot_research_agents.py` | AI Scientist, Denario, and the best Opus 4.7 coding scaffold by environment and metric |
+| `outputs/` | Eight PNGs, the master CSV, and four derived CSVs of plotted values |
+| `image_log.md` | Figure definitions, agent mappings, weighting, and missing-data notes |
+
+Figures use lama-aesthetics at two-column width, except the release-frontier
+overlay, which uses `ONE_COL_WIDTH`. Family-colored figures
+use OpenAI `#A1C181`, Claude `#86BBD8`, and Kimi `#CF4D6F`, with solid lines
+and circle markers. The compact trajectory overview uses solid/filled marks
+for Native coding and dashed/open marks for ReAct; the release plot fills
+frontier points and leaves other points open. Shared settings live in
+`scripts/common.py`.
+
+Only PNGs are generated. To enable PDF later, uncomment its export line in
+`scripts/common.py`. SVG export is removed.
+
+Inputs remain under `reports/<environment>/mini-v2/`; no Hugging Face download
+is required. Legacy subset-selection and full-versus-mini comparison figures
+remain in `corral_mini/figures/` with their existing scripts.
+
+## One CSV for every plot
+
+[`outputs/mini_v2_plot_data.csv`](outputs/mini_v2_plot_data.csv) is the shared
+input for all eight plots. It has 358 rows and 5,370 trials across all nine
+environments, with one row per environment × level × agent × model. The
+generation figures use the 324 Native coding and ReAct runs. The research-agent
+figure uses all 18 AI Scientist runs and 16 Denario runs. AFM has AI Scientist
+results with Opus 5.5 and uses eight task-matched runs with their original
+Mini v1 run IDs. Denario covers the other eight environments.
+
+The three score columns are `pass_at_1`, `pass_at_5`, and `pass_pow_5` (Pass⁵).
+All are fractions in [0, 1]; multiply by 100 for percentages. Other columns
+include environment labels, model family, agent, panel labels, model IDs,
+generation order/labels, public release dates and source URLs, colors,
+task/trial/pass/error counts, and report
+provenance. `include_in_environment_average` flags the Native coding and ReAct
+runs used to compute family averages over all nine environments.
+
+For example, in pandas:
+
+```python
+import pandas as pd
+
+df = pd.read_csv("corral_mini/mini-v2/outputs/mini_v2_plot_data.csv")
+metrics = ["pass_at_1", "pass_at_5", "pass_pow_5"]
+keys = ["family", "agent", "panel", "model", "generation"]
+
+# Average the two levels equally for each environment.
+by_environment = df.groupby(["environment", *keys])[metrics].mean()
+
+# Overall plot: same nine environments for every family and generation.
+shared = df[df["include_in_environment_average"]]
+overall = shared.groupby(["environment", *keys])[metrics].mean()
+overall = overall.groupby(keys)[metrics].mean()
+```
+
+The plotting scripts also accept `--data /path/to/mini_v2_plot_data.csv`.
+Once exported, this CSV is sufficient to regenerate the plots without opening
+the source report indexes. To export only the CSV:
+
+```bash
+.venv/bin/python corral_mini/mini-v2/scripts/export_plot_data.py
+```
+
+## Report caveats
+
+Five Psychometrics ReAct/Kimi K2.5 level-2 population-classification trials
+with unresolved provider errors retain their reported provisional zero scores.
+See [the Psychometrics report](../../reports/psychometrics/mini-v2/README.md).
+The [AFM report](../../reports/afm/mini-v2/README.md) documents instrument access,
+provider errors, and the settings used for its supplementary AI Scientist runs.
