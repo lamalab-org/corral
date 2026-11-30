@@ -5,10 +5,10 @@ from __future__ import annotations
 import argparse
 import csv
 import logging
+from collections import defaultdict
 from pathlib import Path
 
 import lama_aesthetics as lama
-import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 from common import (
     COLORS,
@@ -27,7 +27,7 @@ from matplotlib.patches import Patch
 LOGGER = logging.getLogger(__name__)
 
 
-def draw(rows: list[dict], output: Path, metric: str) -> list[dict]:
+def draw(rows: list[dict], output: Path, metric: str) -> None:
     env_order = [
         e
         for _, envs in TAXONOMY
@@ -35,7 +35,7 @@ def draw(rows: list[dict], output: Path, metric: str) -> list[dict]:
         if any(r["environment"] == e for r in rows)
     ]
     fig, ax = plt.subplots(figsize=(lama.TWO_COL_WIDTH, 4.6))
-    exported = []
+    annotations = defaultdict(list)
     for env_index, environment in enumerate(env_order):
         levels = sorted(
             {int(r["level"]) for r in rows if r["environment"] == environment}
@@ -107,22 +107,17 @@ def draw(rows: list[dict], output: Path, metric: str) -> list[dict]:
                 linewidths=0.35,
                 zorder=7 - int(row["generation"]),
             )
-            exported.append(
+            annotations[environment].append(
                 {
-                    **row,
+                    "model": row["model"],
+                    "model_label": row["model_label"],
+                    "family": row["family"],
                     "score_pct": score,
                     "dot_x": x,
-                    "level_shade": (
-                        "lighter_background"
-                        if level_index == 0
-                        else "darker_background"
-                    ),
-                    "point_color": mcolors.to_hex(color),
-                    "dot_size_pt2": dot_size,
                 }
             )
     for environment in env_order:
-        points = [r for r in exported if r["environment"] == environment]
+        points = annotations[environment]
         highest = max(r["score_pct"] for r in points)
         lowest = min(r["score_pct"] for r in points)
         top = [r for r in points if abs(r["score_pct"] - highest) < 1e-8]
@@ -182,9 +177,6 @@ def draw(rows: list[dict], output: Path, metric: str) -> list[dict]:
                     lw=0.55,
                     zorder=2,
                 )
-                point["extreme_label"] = kind
-    for row in exported:
-        row.setdefault("extreme_label", "")
     for y in (0, 25, 50, 75, 100):
         ax.axhline(y, color="#ECEFF1", linestyle="--", linewidth=0.6, zorder=1)
     ax.set_xlim(-0.52, len(env_order) - 0.48)
@@ -277,7 +269,6 @@ def draw(rows: list[dict], output: Path, metric: str) -> list[dict]:
     )
     fig.subplots_adjust(left=0.075, right=0.985, top=0.81, bottom=0.21)
     save(fig, output)
-    return exported
 
 
 def main() -> None:
@@ -289,14 +280,8 @@ def main() -> None:
         rows = [row for row in csv.DictReader(handle) if row["panel"] in PANELS]
     for metric in ("pass_at_5", "pass_pow_5"):
         output = output_path(f"{metric}_taxonomy_dots_all_generations")
-        exported = draw(rows, output, metric)
-        with output.with_suffix(".csv").open("w", newline="") as handle:
-            writer = csv.DictWriter(
-                handle, fieldnames=list(exported[0]), lineterminator="\n"
-            )
-            writer.writeheader()
-            writer.writerows(exported)
-        LOGGER.info("Plotted %s scores for %s", len(exported), metric)
+        draw(rows, output, metric)
+        LOGGER.info("Plotted %s scores for %s", len(rows), metric)
 
 
 if __name__ == "__main__":

@@ -96,9 +96,9 @@ TAXONOMY_LABELS = {
 }
 
 
-def output_path(suffix: str, extension: str = "png") -> Path:
+def output_path(suffix: str) -> Path:
     """Keep filenames shared between plots and workflow targets."""
-    return OUTPUT_DIR / f"{FILE_PREFIX}_{suffix}.{extension}"
+    return OUTPUT_DIR / f"{FILE_PREFIX}_{suffix}.png"
 
 
 def collect_rows(data_csv: Path | None = None) -> list[dict]:

@@ -1,6 +1,6 @@
 # Image log
 
-All generated images and source tables live in `outputs/`. Only PNG is
+All generated images and the shared data table live in `outputs/`. Only PNG is
 exported; PDF export is kept commented out in `scripts/common.py`.
 Run all figures with the [Snakemake workflow](README.md).
 
@@ -8,8 +8,7 @@ The master source for every plot is
 [`outputs/mini_v2_plot_data.csv`](outputs/mini_v2_plot_data.csv): 358 rows
 with levels kept separate, all three metrics as fractions, model/agent/family
 labels, generation order, colors, counts, and report provenance. The workflow
-exports it from report indexes before plotting. The other CSVs below are
-derived summaries of this master table. See the README for grouping examples.
+exports it from report indexes before plotting. See the README for grouping examples.
 
 ## Data and metrics
 
@@ -53,7 +52,6 @@ shown in the same environment order as the other generation plots.
 
 Figure: `outputs/v2_model_generations_release_frontier.png`.
 Script: `scripts/plot_release_frontier.py`; included in Snakemake.
-Plotted values: `outputs/v2_model_generations_release_frontier.csv` (18 rows).
 Dimensions: 7.25 × 3.8 inches, lama-aesthetics `main` theme, PNG only.
 
 Two panels show Native coding and ReAct. Performance is Pass@5 with the same
@@ -118,8 +116,8 @@ in the Snakemake workflow.
 
 ## Taxonomy-ordered individual score dots
 
-Script: `scripts/plot_taxonomy_dots.py`. Each figure has a matching CSV in
-`outputs/`. Figures are 7.25 × 4.6 inches with the lama-aesthetics main theme.
+Script: `scripts/plot_taxonomy_dots.py`. Figures are 7.25 × 4.6 inches with
+the lama-aesthetics main theme.
 
 The taxonomy orders environments as wetlab and spectra (choose a measurement),
 circuits, Stargazer, and Psychometrics (infer a model from observations),
@@ -148,9 +146,8 @@ Each dot averages only the three tasks for its environment/level/model/agent.
 Maximum and minimum annotations are computed across both level columns within
 an environment. They are omitted if more than two distinct models tie at the
 extreme. Otherwise up to two model names are shown, once per model, with
-connectors to all corresponding points. Exact agent/model identities and
-annotations remain in the corresponding plotted CSVs, including point color, dot area (`dot_size_pt2`), and level-background
-classification.
+connectors to all corresponding points. The master CSV records the agent,
+model, generation, level, and score for each point.
 
 ## AI Scientist and Denario
 
@@ -179,10 +176,9 @@ overall frontier, extending its last record to the right edge of the plot.
 The foreground aggregate and background frontiers both draw from all nine
 environments.
 
-`outputs/v2_model_generations_release_frontier_environments.csv` retains all
-162 level-averaged candidate points, with `on_environment_frontier` and
-`environment_frontier_order` identifying the plotted subset and connection
-order. `include_in_environment_average` identifies the nine shared sources.
+The plotting script computes 162 level-averaged candidate points and selects
+the frontier points in release-date order. The master CSV's
+`include_in_environment_average` field identifies runs used for the aggregate.
 
 Report caveat: five ReAct/Kimi K2.5 L2 population-classification trials have
 unconfirmed generic provider failures and provisional zero scores. We retain
@@ -200,5 +196,4 @@ are visual connectors between measured releases, not measurements between
 release dates; lines end at the last frontier point.
 
 Generate with `.venv/bin/python corral_mini/mini-v2/scripts/plot_release_frontier.py --connected`.
-Snakemake includes both alternatives and preserves the step outputs. They use
-the same foreground and environment-frontier CSVs as the step versions.
+Snakemake generates both alternatives and the step versions from the master CSV.

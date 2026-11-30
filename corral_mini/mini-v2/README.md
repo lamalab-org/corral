@@ -1,7 +1,6 @@
 # CORRAL mini-v2 plots
 
-From the repository root, regenerate the master CSV, all eight plots, and four
-derived data tables:
+From the repository root, regenerate the master CSV and all eight plots:
 
 ```bash
 .venv/bin/snakemake --snakefile corral_mini/mini-v2/Snakefile --cores 1
@@ -16,13 +15,13 @@ Snakemake is already a project dependency; lama-aesthetics is declared in the
 | Location | Contents |
 |---|---|
 | `scripts/common.py` | Model and environment names, generation order, colors, styles, report loading, averaging, filenames, PNG export |
-| `scripts/export_plot_data.py` | Combine the source reports into the master level-level CSV |
+| `scripts/export_plot_data.py` | Combine the report indexes into the master CSV, keeping levels separate |
 | `scripts/plot_environment_trajectories.py` | Compact Pass@5 overview with environment columns and generation trajectories |
 | `scripts/plot_taxonomy_dots.py` | Taxonomy-ordered individual Pass@5 and Pass⁵ dots for all generations, keeping levels separate |
 | `scripts/plot_release_frontier.py` | Pass@5 versus public release date: two-panel and single-column versions with faint per-environment frontiers |
 | `data/model_release_dates.csv` | Vendor-sourced model release dates, labels, and date caveats |
 | `scripts/plot_research_agents.py` | AI Scientist, Denario, and the best Opus 4.7 coding scaffold by environment and metric |
-| `outputs/` | Eight PNGs, the master CSV, and four derived CSVs of plotted values |
+| `outputs/` | Eight PNGs and one shared CSV of run-level scores |
 | `image_log.md` | Figure definitions, agent mappings, weighting, and missing-data notes |
 
 Figures use lama-aesthetics at two-column width, except the release-frontier
@@ -43,7 +42,8 @@ remain in `corral_mini/figures/` with their existing scripts.
 ## One CSV for every plot
 
 [`outputs/mini_v2_plot_data.csv`](outputs/mini_v2_plot_data.csv) is the shared
-input for all eight plots. It has 358 rows and 5,370 trials across all nine
+input for all eight plots. Plotting scripts compute aggregates and layout
+from it at render time. It has 358 rows and 5,370 trials across all nine
 environments, with one row per environment × level × agent × model. The
 generation figures use the 324 Native coding and ReAct runs. The research-agent
 figure uses all 18 AI Scientist runs and 16 Denario runs. AFM has AI Scientist

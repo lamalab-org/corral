@@ -220,19 +220,8 @@ def main() -> None:
     with args.data.open(newline="") as handle:
         releases = {r["model"]: r for r in csv.DictReader(handle)}
     for row in [*averages, *environment_rows]:
-        for key in ("model_label", "release_date", "release_source_url", "date_notes"):
+        for key in ("model_label", "release_date"):
             row[key] = releases[row["model"]][key]
-    for row in environment_rows:
-        row["include_in_environment_average"] = row["environment"] in environments
-        row["on_environment_frontier"] = False
-        row["environment_frontier_order"] = ""
-    grouped = defaultdict(list)
-    for row in environment_rows:
-        grouped[(row["environment"], row["panel"])].append(row)
-    for group in grouped.values():
-        for index, row in enumerate(frontier_records(group), start=1):
-            row["on_environment_frontier"] = True
-            row["environment_frontier_order"] = index
     fig, axes = plt.subplots(1, 2, figsize=(lama.TWO_COL_WIDTH, 3.8), sharey=True)
     earliest = min(date.fromisoformat(r["release_date"]) for r in averages)
     latest = max(date.fromisoformat(r["release_date"]) for r in averages)
@@ -251,7 +240,6 @@ def main() -> None:
         )
         for row in points:
             on_frontier = row["model"] in record_models
-            row["on_release_frontier"] = on_frontier
             d = date.fromisoformat(row["release_date"])
             score = 100 * row["pass_at_k"]
             color = COLORS[row["family"]]
@@ -336,29 +324,9 @@ def main() -> None:
     )
     fig.subplots_adjust(left=0.085, right=0.98, top=0.89, bottom=0.34, wspace=0.16)
     suffix = "_connected" if args.connected else ""
-    output = output_path(f"release_frontier{suffix}")
-    save(fig, output)
-    if args.connected:
-        plot_single_column(averages, environment_rows, connected=True)
-        return
-    table = output.with_suffix(".csv")
-    with table.open("w", newline="") as handle:
-        writer = csv.DictWriter(
-            handle, fieldnames=list(averages[0]), lineterminator="\n"
-        )
-        writer.writeheader()
-        writer.writerows(averages)
-    background_table = output_path("release_frontier_environments", "csv")
-    with background_table.open("w", newline="") as handle:
-        writer = csv.DictWriter(
-            handle, fieldnames=list(environment_rows[0]), lineterminator="\n"
-        )
-        writer.writeheader()
-        writer.writerows(environment_rows)
-    LOGGER.info(
-        "Release frontier over %s; plotted data: %s", ", ".join(environments), table
-    )
-    plot_single_column(averages, environment_rows)
+    save(fig, output_path(f"release_frontier{suffix}"))
+    LOGGER.info("Release frontier over %s", ", ".join(environments))
+    plot_single_column(averages, environment_rows, connected=args.connected)
 
 
 if __name__ == "__main__":
