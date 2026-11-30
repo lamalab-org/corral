@@ -211,6 +211,18 @@ def test_ablation_report_can_be_scanned_without_csv_index(
     assert row["run_id"] == "ablation-run"
 
 
+def test_codex_model_call_budget_is_an_agent_limit():
+    trial = {
+        "error_message": "Codex exhausted its 50 model-call budget",
+        "token_usage": {"llm_calls": 50},
+    }
+
+    (finding,) = infra.trial_findings(trial)
+    assert finding["category"] == "agent_limit"
+    assert not infra.is_rerun(finding | {"success": "False"})
+    assert not infra.is_review(finding | {"success": "False"})
+
+
 def test_denario_model_request_budget_is_an_agent_limit():
     trial = {
         "error_message": (

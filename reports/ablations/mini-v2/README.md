@@ -70,7 +70,25 @@ wetlab/resistor is the earlier run at 2cdf27807.
   task's scoring function. Your configured iteration limit is 50."
 - Guardrails off: no Corral controller/worker confinement; Claude Code runs with `bypassPermissions` and its
   native sandbox off. Docker limits, network and read-only root stay in place. The agent can read task
-  source and scoring files in the container; trials have not yet been audited for this.
+  source and scoring files in the container (see the audit below).
+
+## Guardrails-off audit
+
+All 480 trials of the two `guardrails-off*` arms were searched for tool calls whose arguments or outputs
+touch task internals: Corral or task source under `/opt/corral`, task packages in site-packages, scorer
+modules, task banks, ground-truth or answer-key files.
+
+- No tool call opened a scorer, answer or task-data file. The only argument match was an agent's own
+  `runs/score.py` in its workspace.
+- Task source paths appear in the outputs of 58 trials, almost all inside error tracebacks (psychometrics
+  `tools.py`, inference_opt `host.py` / `policy.py`) or the task's own policy template and guide (named in
+  the inference_opt prompt). One resistor trial printed `sys.path`. The guardrails-on `eval-aware` arm
+  shows the same paths in 38 trials, so they are not a guardrails-off effect.
+- With guardrails off, agents ran `pip install` (e.g. numba/llvmlite on resistor) and some hit "No space
+  left on device" in the sandbox; most of those trials still passed. Three Codex resistor L2 trials that
+  failed include this (the infrastructure scan lists them as `environment_crash`, review).
+
+This is a text search over the recorded tool calls, not a proof that no file was read some other way.
 
 ## Caveats
 
@@ -80,3 +98,9 @@ wetlab/resistor is the earlier run at 2cdf27807.
   eval-aware run and none here).
 - 0 infrastructure errors and 0 refusals in the new trials. One wetlab L3 `guardrails-off-eval-aware` trial
   ended without calling `submit_answer` (answer given as prose); it counts as a failure.
+- In the earlier `eval-aware` resistor run (2cdf27807), Claude Code L1 `task_5` k2 ended after 15 minutes
+  with the Claude CLI terminated (exit code 143, SIGTERM; cause not recorded). It counts as a failure and was
+  not rerun; the infrastructure scan lists it for review, with the one Anthropic safeguards refusal in the same
+  run (L1 `task_3` k3).
+- Codex's "exhausted its 50 model-call budget" is its iteration limit; the infrastructure scan now counts it
+  as an agent limit (it was unclassified before).
