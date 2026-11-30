@@ -3,7 +3,7 @@ name: Infra failures
 # Runs reports/find_infra_failures.py on demand and posts the tables on the PR.
 #
 # Triggers:
-# - comment `/infra-failures [lfs] [mini-v2] [<environment> ...]` on a pull request
+# - comment `/infra-failures [lfs] [<environment> ...]` on a pull request
 #   (members and collaborators only)
 # - add the `check-infra-failure` label to scan changed reports on a pull request
 # - run it from the Actions tab (workflow_dispatch)
@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       environments:
-        description: "Environments to scan, space-separated (default: all); add mini-v2 for mini runs"
+        description: "Environments to scan, space-separated (default: all)"
         required: false
         default: ""
       lfs:
@@ -63,7 +63,6 @@ jobs:
           PR_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           lfs=false
-          mini_v2=false
           envs=""
           case "$EVENT" in
             issue_comment)
@@ -87,8 +86,6 @@ jobs:
           for word in $words; do
             if [ "$word" = "lfs" ]; then
               lfs=true
-            elif [ "$word" = "mini-v2" ]; then
-              mini_v2=true
             elif printf '%s' "$word" | grep -Eq '^[a-z0-9_]+$'; then
               envs="$envs $word"
             else
@@ -96,9 +93,6 @@ jobs:
               exit 1
             fi
           done
-          if [ "$mini_v2" = true ]; then
-            envs="--mini-v2 $envs"
-          fi
           {
             echo "number=$number"
             echo "ref=$ref"
@@ -145,9 +139,12 @@ jobs:
             args=(--report)
             includes=()
             while IFS= read -r -d '' path; do
-              if [[ "$path" =~ ^(reports/[^/,]+/(full|mini-v2))/level_[0-9]+/[^/,]+/report\.json\.(gz|xz)$ ]]; then
+              if [[ "$path" =~ ^(reports/[^/,]+/(full|mini-v2|l1-v4-additions))/level_[0-9]+/[^/,]+/report\.json\.(gz|xz)$ ]]; then
                 args+=("$path")
                 includes+=("$path" "${BASH_REMATCH[1]}/trials.csv")
+              elif [[ "$path" =~ ^reports/ablations/mini-v2/[^/,]+/[^/,]+/level_[0-9]+/[^/,]+/report\.json\.(gz|xz)$ ]]; then
+                args+=("$path")
+                includes+=("$path")
               fi
             done < "$RUNNER_TEMP/changed-reports"
             if [ "${#includes[@]}" -gt 0 ]; then
@@ -182,7 +179,7 @@ jobs:
             cat infra-failures.md
             echo
             echo "[Workflow run and CSV of every finding]($RUN_URL)" \
-              "· rerun with \`/infra-failures [lfs] [mini-v2] [<environment> ...]\`"
+              "· rerun with \`/infra-failures [lfs] [<environment> ...]\`"
           } > comment.md
           cat comment.md >> "$GITHUB_STEP_SUMMARY"
 

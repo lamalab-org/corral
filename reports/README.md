@@ -25,7 +25,8 @@ Mini versions identify subset releases, separate from the full benchmark:
 inference optimization, Psychometrics, resistor network, retrosynthesis,
 spectra elucidation and wetlab. AFM additionally includes two supplementary
 AI Scientist runs (30 trials), bringing its mini-v2 collection to 38 runs /
-570 trials. Stargazer mini-v2 reports are not yet present.
+570 trials. The [Stargazer mini-v2 collection](stargazer/mini-v2/) uses the
+refreshed Level 1 bank.
 Run dates and source commits belong in metadata and provenance, not collection names.
 
 Each mini version has its own Hugging Face datasets, not the October ones:
@@ -245,8 +246,9 @@ reports with the expected 18 agent/model pairs per level. Full reports remain
 the default. Git LFS index pointers are reported as unscanned, with unknown
 trial counts; download them to include the affected environment.
 
-Add the `check-infra-failure` label to a same-repository pull request to scan its added and
-modified full and mini-v2 reports, including Git LFS reports. The workflow
+Add the `check-infra-failure` label to a same-repository pull request to scan its
+added and modified full, mini-v2, mini-v2 ablation, and Stargazer L1 additions
+reports, including Git LFS reports. The workflow
 updates its PR comment when new commits arrive and attaches a CSV of findings.
 For a broader scan, comment `/infra-failures [lfs] [mini-v2] [<environment> ...]`
 or run the workflow from the Actions tab. Use `lfs` to include Git LFS reports
