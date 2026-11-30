@@ -9,11 +9,12 @@ import lzma
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 import lama_aesthetics as lama
 import matplotlib.pyplot as plt
 import numpy as np
-from common import DATA_CSV, ROOT, output_path, save
+from common import DATA_CSV, GENERATIONS, ROOT, output_path, save
 from matplotlib.patches import Patch
 
 BINS = 50
@@ -81,6 +82,15 @@ AGENTS = {
     "ai-scientist": "AI Scientist",
     "denario": "Denario",
 }
+NATIVE_AGENTS = {"claude-code", "codex", "openhands"}
+FAMILY_LABELS = {"Claude": "Claude", "OpenAI": "GPT", "Kimi": "Kimi"}
+
+
+class ModelScaffold(NamedTuple):
+    agent: str
+    family: str
+    generation: int
+    model: str
 
 
 def recorded_steps(trial: dict, agent: str) -> list[str]:
@@ -134,7 +144,9 @@ def summarize(data: Path):
     for run in runs:
         path = ROOT / run["report_file"]
         reader = gzip.open if path.suffix == ".gz" else lzma.open
-        key = (run["agent"], int(run["generation"]), run["model_label"])
+        key = ModelScaffold(
+            run["agent"], run["family"], int(run["generation"]), run["model_label"]
+        )
         with reader(path, "rt") as stream:
             report = json.load(stream)
         if sum(len(task["trials"]) for task in report["task_results"].values()) != int(
@@ -152,29 +164,31 @@ def summarize(data: Path):
     return aggregates, counts, skipped
 
 
-def draw(aggregates, counts, skipped):
-    lama.get_style("main")
-    keys = sorted(
-        aggregates, key=lambda key: (list(AGENTS).index(key[0]), key[2], key[1])
-    )
+def pool_rows(aggregates, counts, groups):
+    return [
+        (label, sum(aggregates[key] for key in keys), sum(counts[key] for key in keys))
+        for label, keys in groups.items()
+        if keys
+    ]
+
+
+def draw(rows, title, subtitle, suffix, *, compact=False):
     background = "white"
     text = "#2D3743"
+    height = 0.70 * len(rows) + 2.0 if compact else 0.37 * len(rows) + 1.7
     fig, axes = plt.subplots(
-        len(keys),
+        len(rows),
         sharex=True,
         squeeze=False,
-        figsize=(lama.TWO_COL_WIDTH, 0.37 * len(keys) + 1.7),
+        figsize=(lama.TWO_COL_WIDTH, height),
     )
     axes = axes[:, 0]
     fig.set_facecolor(background)
     x = np.arange(BINS + 1) * 100 / BINS
-    for ax, key in zip(axes, keys, strict=True):
-        agent, _, model = key
-        values = 100 * aggregates[key] / counts[key]
+    for ax, (label, aggregate, count) in zip(axes, rows, strict=True):
+        values = 100 * aggregate / count
         if not np.allclose(values.sum(axis=0), 100):
-            raise ValueError(
-                f"Activity shares do not sum to 100% for {model} · {agent}"
-            )
+            raise ValueError(f"Activity shares do not sum to 100% for {label}")
         ax.set_facecolor(background)
         ax.stackplot(
             x,
@@ -191,7 +205,7 @@ def draw(aggregates, counts, skipped):
         ax.text(
             -0.02,
             0.5,
-            f"{model} · {AGENTS[agent]}",
+            label,
             transform=ax.transAxes,
             ha="right",
             va="center",
@@ -212,23 +226,69 @@ def draw(aggregates, counts, skipped):
         labelcolor=text,
         fontsize=8,
     )
-    fig.text(0.06, 0.963, "Activity across Mini v2 trials", color=text, fontsize=13)
-    fig.text(
-        0.06,
-        0.941,
-        f"{sum(counts.values()):,} trials with recorded steps · {skipped} without steps excluded",
-        color=text,
-        fontsize=8,
-    )
-    fig.subplots_adjust(left=0.27, right=0.97, top=0.918, bottom=0.17, hspace=0.23)
-    save(fig, output_path("activity_by_step"))
+    fig.text(0.06, 0.963 if not compact else 0.94, title, color=text, fontsize=13)
+    fig.text(0.06, 0.941 if not compact else 0.89, subtitle, color=text, fontsize=8)
+    if compact:
+        fig.subplots_adjust(
+            left=0.18, right=0.97, top=0.84, bottom=1.27 / height, hspace=0.22
+        )
+    else:
+        fig.subplots_adjust(left=0.27, right=0.97, top=0.918, bottom=0.17, hspace=0.23)
+    save(fig, output_path(suffix))
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=DATA_CSV)
     args = parser.parse_args()
-    draw(*summarize(args.data))
+    aggregates, counts, skipped = summarize(args.data)
+    lama.get_style("main")
+    keys = sorted(
+        aggregates,
+        key=lambda key: (list(AGENTS).index(key.agent), key.model, key.generation),
+    )
+    models = {f"{key.model} · {AGENTS[key.agent]}": [key] for key in keys}
+    draw(
+        pool_rows(aggregates, counts, models),
+        "Activity across Mini v2 trials",
+        f"{sum(counts.values()):,} trials with recorded steps · {skipped} without steps excluded",
+        "activity_by_step",
+    )
+
+    scaffolds = {
+        "ReAct": [key for key in keys if key.agent == "react"],
+        "Native coding": [key for key in keys if key.agent in NATIVE_AGENTS],
+        "AI Scientist": [key for key in keys if key.agent == "ai-scientist"],
+        "Denario": [key for key in keys if key.agent == "denario"],
+    }
+    core = scaffolds["ReAct"] + scaffolds["Native coding"]
+    families = {
+        label: [key for key in core if key.family == family]
+        for family, label in FAMILY_LABELS.items()
+    }
+    generations = {
+        label: [key for key in core if key.generation == generation]
+        for generation, label in enumerate(GENERATIONS, start=1)
+    }
+    for title, groups, note, suffix in (
+        ("Activity by scaffold", scaffolds, "All model families", "scaffold"),
+        ("Activity by model family", families, "Native coding and ReAct", "family"),
+        (
+            "Activity by model generation",
+            generations,
+            "Native coding and ReAct · Generations within each family",
+            "generation",
+        ),
+    ):
+        rows = pool_rows(aggregates, counts, groups)
+        total = sum(count for _, _, count in rows)
+        draw(
+            rows,
+            title,
+            f"{note} · {total:,} trials with recorded steps",
+            f"activity_by_step_{suffix}",
+            compact=True,
+        )
 
 
 if __name__ == "__main__":

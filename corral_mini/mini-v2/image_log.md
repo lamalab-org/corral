@@ -220,6 +220,21 @@ within that trial. At each progress bin, the chart averages the activity
 shares across trials with equal trial weight for each model and scaffold.
 The current plot covers 5,363 trials. Seven trials have no recorded steps.
 
+The companion views use the same normalized step bins and give each included
+trial equal weight within its displayed group.
+
+- [By scaffold](outputs/v2_model_generations_activity_by_step_scaffold.png)
+  pools models into ReAct, Native coding, AI Scientist, and Denario.
+- [By model family](outputs/v2_model_generations_activity_by_step_family.png)
+  pools Native coding and ReAct trials into Claude, GPT, and Kimi.
+- [By model generation](outputs/v2_model_generations_activity_by_step_generation.png)
+  pools Native coding and ReAct trials into Earlier, Middle, and Latest
+  using the generation rank within each model family. The horizontal axis
+  remains normalized progress within a trial.
+
+The scaffold view covers 5,363 trials. The family and generation views each
+cover 4,853 Native coding and ReAct trials.
+
 One recorded tool invocation counts as one step. Tool results, repeated
 prompts, and system events add no steps. A nonempty assistant message with
 no tool call counts as a model-only step. It can contain reasoning, progress

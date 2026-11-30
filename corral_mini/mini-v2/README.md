@@ -1,6 +1,6 @@
 # CORRAL mini-v2 plots
 
-From the repository root, regenerate the master CSV and all eleven plots:
+From the repository root, regenerate the master CSV and all fourteen plots:
 
 ```bash
 .venv/bin/snakemake --snakefile corral_mini/mini-v2/Snakefile --cores 1
@@ -23,8 +23,8 @@ Snakemake is already a project dependency; lama-aesthetics is declared in the
 | `data/model_release_dates.csv` | Vendor-sourced model release dates, labels, and date caveats |
 | `scripts/plot_research_agents.py` | AI Scientist, Denario, and the best Opus 4.7 coding scaffold by environment and metric |
 | `scripts/plot_scaffold_slopes.py` | Opus 4.7 Pass@5 across four scaffolds, with example and all-environment views |
-| `scripts/plot_activity_steps.py` | Activity shares along normalized trial progress, grouped by model and scaffold |
-| `outputs/` | Eleven PNGs and one shared CSV of run-level scores |
+| `scripts/plot_activity_steps.py` | Activity shares by model–scaffold pair, scaffold, model family, and model generation |
+| `outputs/` | Fourteen PNGs and one shared CSV of run-level scores |
 | `image_log.md` | Figure definitions, agent mappings, weighting, and missing-data notes |
 
 Figures use lama-aesthetics at two-column width, except the release-frontier
@@ -45,7 +45,7 @@ remain in `corral_mini/figures/` with their existing scripts.
 ## One CSV for every plot
 
 [`outputs/mini_v2_plot_data.csv`](outputs/mini_v2_plot_data.csv) is the shared
-input for all eleven plots. Score plots compute aggregates from it at render
+input for all fourteen plots. Score plots compute aggregates from it at render
 time. The activity plot follows its report paths to read the transcripts.
 The CSV has 358 rows and 5,370 trials across all nine
 environments, with one row per environment × level × agent × model. The
