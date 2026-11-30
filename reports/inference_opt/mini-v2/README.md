@@ -220,3 +220,39 @@ A first attempt at the 6 k1 trials without `final_actions` (all 6 scored 0,
 "no policy was submitted with submit_policy") is not included; the k1 trials
 here are the rerun. Their Langfuse sessions hold both attempts; `trials.csv`
 gives each kept trial's trace ID.
+
+## Denario (claude-opus-4-7)
+
+`denario__claude-opus-4-7` in each level folder (k = 5, 30 trials). The reports
+are `report.json.xz`, as for the other Denario reports.
+
+| Level | Task | Passes (of 5) |
+|---|---|---:|
+| 1 | `math_counting_probability_b` | 0 |
+| 1 | `math_geometry_d` | 1 |
+| 1 | `math_number_theory_b` | 0 |
+| 2 | `gsm_p1_c` | 0 |
+| 2 | `gsm_p2_b` | 0 |
+| 2 | `gsm_symbolic_c` | 0 |
+
+1 of 30 trials passes (level 1: 1/15, level 2: 0/15). 27 trials ended at the
+100-request limit before Denario's final submission step: 9 of them had already
+called `submit_policy` but not `submit_answer`, and 18 never reached submission.
+3 trials submitted: the pass, and two policies scored 0 below the threshold
+(`math_number_theory_b` accuracy 17% against 40%; `gsm_p1_c` template
+consistency 37% against 53%). No final run hit the one-hour limit, and there
+were no infrastructure failures.
+
+Settings as in the other corral-mini v2 Denario runs: `--agent denario --model
+anthropic/claude-opus-4-7`, agent kwargs `{"reasoning_effort": "medium"}`,
+`--max-iterations 100` (Denario's model-request budget, including planning and
+review), surrender off, Docker sandbox (2 CPUs, 6 GB, 4096 PIDs; guardrails on,
+evaluation notice off), worker-response limit 256 MiB, `OPENROUTER_API_KEY`
+passed to the sandbox for the students. Code: `main` 6cb3563bb, which differs
+from the other Denario environments' code (2bd3114b5) only by #522: Denario's
+code executor now creates the parent directories of a block's `# filename:`
+target. Without it, the first L1 smoke trial crashed when the agent wrote
+`policy/policy.py`; both pre-#522 smoke trials were set aside. Image
+`corral-inference_opt:denario-6cb3563bb` (`docker/benchmark.Dockerfile`,
+`CORRAL_EXTRAS=denario`). Run 2026-11-29/30, three trials per level at a time.
+Single-trial runs merged with `scripts/merge_trial_reports.py`.
