@@ -1020,14 +1020,26 @@
     <!-- ================================================================ -->
     <div x-show="activeTab === 'explainers'" x-cloak class="flex-1 flex flex-col" style="min-height: calc(100vh - 80px);">
 
+      <nav aria-label="Explainers" class="flex flex-wrap gap-2 px-4 sm:px-6 py-3 border-b border-slate-200 dark:border-slate-700">
+        <button type="button" @click="setExplainerView('analysis')" :aria-pressed="explainerView === 'analysis'"
+          :class="explainerView === 'analysis' ? 'bg-brand-50 text-brand-700 font-semibold' : 'text-slate-600'"
+          class="px-3 py-1.5 rounded-lg text-sm">Epistemic analysis</button>
+        <button type="button" @click="setExplainerView('archive')" :aria-pressed="explainerView === 'archive'"
+          :class="explainerView === 'archive' ? 'bg-brand-50 text-brand-700 font-semibold' : 'text-slate-600'"
+          class="px-3 py-1.5 rounded-lg text-sm">Earlier graph examples</button>
+      </nav>
+
+      <iframe x-show="explainerView === 'analysis'" src="epistemic/index.html" title="Epistemic analysis explainer"
+        @load="fitExplainer($event.target)" loading="lazy" class="w-full border-0" style="min-height: 40rem"></iframe>
+
       <!-- 3-column layout -->
-      <div class="flex-1 flex" x-data="traceExplorer()" x-init="initExplorer()">
+      <div class="flex-1 flex" x-show="explainerView === 'archive'" x-data="traceExplorer()" x-init="initExplorer()">
 
         <!-- LEFT SIDEBAR -->
         <aside class="w-[280px] flex-shrink-0 border-r border-slate-200 dark:border-slate-700 overflow-y-auto bg-white dark:bg-[#1e293b] p-4 space-y-5">
           <div>
-            <h2 class="text-base font-bold text-slate-900 font-sans">Epistemic Traces</h2>
-            <p class="text-[11px] text-slate-400 mt-1">Epistemological graph analysis of LLM agent reasoning.</p>
+            <h2 class="text-base font-bold text-slate-900 font-sans">Earlier graph examples</h2>
+            <p class="text-[11px] text-slate-500 mt-1">Previously published graphs and pattern annotations.</p>
           </div>
 
           <!-- Model filter -->
@@ -1519,6 +1531,7 @@
     function corralApp() {
       return {
         activeTab: 'home',
+        explainerView: 'analysis',
         tabs: [
           { id: 'home', label: 'Home' },
           { id: 'environments', label: 'Environments' },
@@ -1740,6 +1753,34 @@
           if (data?.subtasks?.length) this.selectedSubtask = data.subtasks[0]._uid;
         },
 
+        syncExplainerView() {
+          const [tab, query] = window.location.hash.slice(1).split('?');
+          const params = new URLSearchParams(query);
+          this.explainerView = tab === 'explainers' && (params.get('trace') || params.get('view') === 'archive')
+            ? 'archive' : 'analysis';
+        },
+
+        setExplainerView(view) {
+          if (this.explainerView === view) return;
+          this.explainerView = view;
+          history.pushState(null, '', view === 'archive' ? '#explainers?view=archive' : '#explainers');
+        },
+
+        fitExplainer(frame) {
+          const body = frame.contentDocument.body;
+          const syncTheme = () => {
+            frame.contentDocument.documentElement.dataset.theme =
+              document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+          };
+          syncTheme();
+          new MutationObserver(syncTheme).observe(document.documentElement, {
+            attributes: true, attributeFilter: ['class']
+          });
+          new ResizeObserver(() => {
+            frame.style.height = Math.ceil(body.getBoundingClientRect().height) + 'px';
+          }).observe(body);
+        },
+
         init() {
           if (this.envNames.length) this.selectEnv(this.envNames[0]);
 
@@ -1748,18 +1789,21 @@
           // only the part before "?" names the tab.
           const tabPart = window.location.hash.slice(1).split('?')[0];
           if (tabPart && validTabs.includes(tabPart)) this.activeTab = tabPart;
+          this.syncExplainerView();
 
           this.$watch('activeTab', (tab) => {
             const target = tab === 'home' ? '' : '#' + tab;
             const current = window.location.hash.slice(1).split('?')[0];
             if (current !== (tab === 'home' ? '' : tab)) {
               history.pushState(null, '', target || window.location.pathname);
+              this.syncExplainerView();
             }
           });
           window.addEventListener('popstate', () => {
             const h = window.location.hash.slice(1).split('?')[0];
             if (h && validTabs.includes(h)) this.activeTab = h;
             else this.activeTab = 'home';
+            this.syncExplainerView();
           });
         },
       };
@@ -1820,14 +1864,18 @@
         // corralApp, whose own init() shadows a child init() in Alpine's merged scope,
         // so Alpine never auto-runs it. An explicit, uniquely-named hook is reliable.
         initExplorer() {
-          // Deep-link: "#explainers?trace=<id>" auto-selects that trace.
-          const raw = window.location.hash.slice(1);
-          const qi = raw.indexOf('?');
-          if (qi === -1) return;
-          const tid = new URLSearchParams(raw.slice(qi + 1)).get('trace');
-          if (!tid) return;
-          const t = TRACE_DATA.find(x => x.id === tid);
-          if (t) this.$nextTick(() => this.selectTrace(t));
+          const showTraceFromHash = () => {
+            const [tab, query] = window.location.hash.slice(1).split('?');
+            if (tab !== 'explainers') return;
+            const tid = new URLSearchParams(query).get('trace');
+            const trace = TRACE_DATA.find(item => item.id === tid);
+            if (trace) this.$nextTick(() => this.selectTrace(trace));
+          };
+          showTraceFromHash();
+          window.addEventListener('popstate', showTraceFromHash);
+          this.$watch('explainerView', view => {
+            if (view === 'archive' && this.selectedTrace) this.$nextTick(() => this.renderGraph());
+          });
         },
 
         get availableModels() {
