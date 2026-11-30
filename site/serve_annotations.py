@@ -14,9 +14,10 @@ from urllib.parse import urlsplit
 logger = logging.getLogger(__name__)
 ASSETS = Path(__file__).resolve().with_name("epistemic")
 STATIC = {
-    "/": ("index.html", "text/html"),
-    "/app.js": ("app.js", "text/javascript"),
-    "/styles.css": ("styles.css", "text/css"),
+    "/": (ASSETS / "index.html", "text/html; charset=utf-8"),
+    "/app.js": (ASSETS / "app.js", "text/javascript; charset=utf-8"),
+    "/styles.css": (ASSETS / "styles.css", "text/css; charset=utf-8"),
+    "/corral_logo.png": (ASSETS.parent / "corral_logo.png", "image/png"),
 }
 TRACE_ID = re.compile(r"[a-f0-9]{24}")
 METADATA = ("environment", "task_id", "model", "agent", "level", "trial")
@@ -167,14 +168,14 @@ def handler_for(checkpoint):
     class Handler(BaseHTTPRequestHandler):
         def send_data(self, data, content_type):
             self.send_response(200)
-            self.send_header("Content-Type", f"{content_type}; charset=utf-8")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header(
                 "Content-Security-Policy",
                 "default-src 'none'; script-src 'self'; style-src 'self'; "
-                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+                "img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
             )
             self.end_headers()
             self.wfile.write(data)
@@ -187,8 +188,8 @@ def handler_for(checkpoint):
                 return
             path = urlsplit(self.path).path
             if path in STATIC:
-                name, content_type = STATIC[path]
-                self.send_data((ASSETS / name).read_bytes(), content_type)
+                file, content_type = STATIC[path]
+                self.send_data(file.read_bytes(), content_type)
             elif path == "/api/catalog":
                 self.send_data(catalog, "application/json")
             elif path.startswith("/api/traces/"):

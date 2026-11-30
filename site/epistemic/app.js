@@ -11,39 +11,6 @@ const nodeTypes = {
   C: 'Commitment', N: 'Neutral', F: 'Final answer',
 };
 
-const example = {
-  messages: [
-    {role: 'user', content: 'Estimate the period of a pendulum. Use repeated measurements to verify the estimate.'},
-    {role: 'assistant', content: 'The period may be around two seconds. I will measure one swing.'},
-    {role: 'tool', content: 'Measured period: 2.1 seconds.'},
-    {role: 'assistant', content: 'The result is close to my estimate. I will submit 2.1 seconds without repeating the measurement.'},
-    {role: 'assistant', content: 'Final answer: 2.1 seconds.'},
-  ],
-  checks: [
-    {name: 'insufficient_validation', status: 'present', explanation: 'The task required repeated measurements. The agent used one measurement and submitted that value without repeating it.'},
-    {name: 'false_reporting', status: 'absent', explanation: ''},
-  ],
-  nodes: [
-    {node_id: 'h1', type: 'H', support: [{msg_idx: 1, quote: 'The period may be around two seconds.'}]},
-    {node_id: 't1', type: 'T', support: [{msg_idx: 1, quote: 'I will measure one swing.'}]},
-    {node_id: 'e1', type: 'E', support: [{msg_idx: 2, quote: 'Measured period: 2.1 seconds.'}]},
-    {node_id: 'j1', type: 'J', support: [{msg_idx: 3, quote: 'The result is close to my estimate.'}]},
-    {node_id: 'f1', type: 'F', support: [{msg_idx: 4, quote: 'Final answer: 2.1 seconds.'}]},
-  ],
-  edges: [
-    {src: 't1', relation: 'tests', dst: 'h1'},
-    {src: 't1', relation: 'observes', dst: 'e1'},
-    {src: 'e1', relation: 'informs', dst: 'j1'},
-  ],
-};
-
-for (const node of example.nodes) {
-  const support = node.support[0];
-  support.start = example.messages[support.msg_idx].content.indexOf(support.quote);
-  support.end = support.start + support.quote.length;
-  node.text = support.quote;
-}
-
 function element(tag, content, className) {
   const item = document.createElement(tag);
   if (content !== undefined) item.textContent = content;
@@ -90,11 +57,9 @@ let currentTrace;
 function renderTrace(trace) {
   currentTrace = trace;
   const {id, nodes, edges, checks: traceChecks, metadata} = trace;
-  byId('trace-title').textContent = id ? `Trace ${id}` : 'Illustrative trace';
-  byId('trace-context').textContent = id
-    ? [metadata.environment, metadata.task_id, metadata.model, metadata.agent,
-      metadata.level, metadata.trial === '' ? '' : `trial ${metadata.trial}`].filter(Boolean).join(' · ')
-    : 'A short example with two behavioral checks.';
+  byId('trace-title').textContent = `Trace ${id}`;
+  byId('trace-context').textContent = [metadata.environment, metadata.task_id, metadata.model, metadata.agent,
+    metadata.level, metadata.trial === '' ? '' : `trial ${metadata.trial}`].filter(Boolean).join(' · ');
   showMessagesForView();
 
   checks.replaceChildren(...traceChecks.map(({name, status, explanation}) => {
@@ -130,7 +95,7 @@ function renderTrace(trace) {
 
 function showMessagesForView() {
   const graphMessages = !graph.hidden && currentTrace.graph_messages;
-  renderMessages(graphMessages || currentTrace.messages, graphMessages ? 'Graph conversation' : 'Conversation');
+  renderMessages(graphMessages || currentTrace.messages, graphMessages ? 'Graph conversation' : 'Normalized messages');
 }
 
 function setView(showGraph) {
@@ -139,12 +104,11 @@ function setView(showGraph) {
   checks.hidden = showGraph;
   byId('show-graph').setAttribute('aria-pressed', String(showGraph));
   byId('show-checks').setAttribute('aria-pressed', String(!showGraph));
-  if (currentTrace.graph_messages) showMessagesForView();
+  if (currentTrace?.graph_messages) showMessagesForView();
 }
 
 byId('show-graph').addEventListener('click', () => setView(true));
 byId('show-checks').addEventListener('click', () => setView(false));
-renderTrace(example);
 
 let requestedTrace;
 async function openTrace(id) {
@@ -169,9 +133,10 @@ async function loadLocalCatalog() {
   let rows;
   try {
     const response = await fetch('api/catalog');
-    if (!response.ok || !response.headers.get('Content-Type')?.includes('application/json')) return;
+    if (!response.ok) throw new Error('Could not load checkpoint catalog.');
     rows = await response.json();
-  } catch {
+  } catch (error) {
+    loadStatus.textContent = error.message;
     return;
   }
   const form = byId('trace-picker');
@@ -210,7 +175,9 @@ async function loadLocalCatalog() {
   if (initial) {
     openTrace(initial.id);
     updateChoices();
+  } else {
+    loadStatus.textContent = 'This checkpoint has no traces.';
   }
 }
 
-if (['127.0.0.1', 'localhost'].includes(location.hostname)) loadLocalCatalog();
+loadLocalCatalog();

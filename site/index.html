@@ -1020,26 +1020,29 @@
     <!-- ================================================================ -->
     <div x-show="activeTab === 'explainers'" x-cloak class="flex-1 flex flex-col" style="min-height: calc(100vh - 80px);">
 
-      <nav aria-label="Explainers" class="flex flex-wrap gap-2 px-4 sm:px-6 py-3 border-b border-slate-200 dark:border-slate-700">
-        <button type="button" @click="setExplainerView('analysis')" :aria-pressed="explainerView === 'analysis'"
-          :class="explainerView === 'analysis' ? 'bg-brand-50 text-brand-700 font-semibold' : 'text-slate-600'"
-          class="px-3 py-1.5 rounded-lg text-sm">Epistemic analysis</button>
-        <button type="button" @click="setExplainerView('archive')" :aria-pressed="explainerView === 'archive'"
-          :class="explainerView === 'archive' ? 'bg-brand-50 text-brand-700 font-semibold' : 'text-slate-600'"
-          class="px-3 py-1.5 rounded-lg text-sm">Earlier graph examples</button>
-      </nav>
-
-      <iframe x-show="explainerView === 'analysis'" src="epistemic/index.html" title="Epistemic analysis explainer"
-        @load="fitExplainer($event.target)" loading="lazy" class="w-full border-0" style="min-height: 40rem"></iframe>
-
       <!-- 3-column layout -->
-      <div class="flex-1 flex" x-show="explainerView === 'archive'" x-data="traceExplorer()" x-init="initExplorer()">
+      <div class="flex-1 flex flex-col lg:flex-row" x-data="traceExplorer()" x-init="initExplorer()">
 
         <!-- LEFT SIDEBAR -->
-        <aside class="w-[280px] flex-shrink-0 border-r border-slate-200 dark:border-slate-700 overflow-y-auto bg-white dark:bg-[#1e293b] p-4 space-y-5">
+        <aside class="w-full lg:w-[280px] flex-shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-700 overflow-y-auto bg-white dark:bg-[#1e293b] p-4 space-y-5">
           <div>
-            <h2 class="text-base font-bold text-slate-900 font-sans">Earlier graph examples</h2>
-            <p class="text-[11px] text-slate-500 mt-1">Previously published graphs and pattern annotations.</p>
+            <h2 class="text-base font-bold text-slate-900 font-sans">Epistemic Traces</h2>
+            <p class="text-xs text-slate-600 mt-1">Inspect what agents proposed, tested, observed, and submitted.</p>
+          </div>
+
+          <div>
+            <button type="button" @click="selectTrace(exampleTrace)" :aria-pressed="selectedTrace?.id === exampleTrace.id"
+              :class="selectedTrace?.id === exampleTrace.id ? 'bg-brand-50 border-brand-300 ring-1 ring-brand-200 dark:ring-brand-700' : 'border-slate-200 hover:border-brand-300'"
+              class="w-full text-left p-2.5 rounded-lg border transition-all duration-150 cursor-pointer">
+              <span class="block text-xs font-medium text-slate-900">Illustrative trace</span>
+              <span class="block text-[10px] text-slate-500 mt-0.5">Graph, conversation, and behavioral checks</span>
+            </button>
+            <details class="mt-2 rounded-lg border border-slate-200 px-2.5 py-2 text-xs text-slate-600">
+              <summary class="cursor-pointer font-medium text-slate-900">How the annotations work</summary>
+              <p class="mt-2">Corral reconstructs conversations and tool observations, then annotates reasoning steps and the relationships between them. Graph support records the source message, quote, and character range.</p>
+              <p class="mt-2">Separate whole-trace checks label behaviors as present, absent, or uncertain. In the November 27 checkpoint, 3,780 traces have 14 check labels each, and 2,186 have completed graphs.</p>
+              <a href="https://github.com/lamalab-org/corral/tree/main/src/corral/epistemic_analysis" class="inline-block mt-2 text-brand-600 hover:underline">Analysis code</a>
+            </details>
           </div>
 
           <!-- Model filter -->
@@ -1089,9 +1092,9 @@
           <!-- Trace list -->
           <div>
             <label class="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-2">
-              Traces <span class="text-slate-300 dark:text-slate-500" x-text="'(' + filteredTraces.length + ')'"></span>
+              Earlier graph examples <span class="text-slate-300 dark:text-slate-500" x-text="'(' + filteredTraces.length + ')'"></span>
             </label>
-            <div class="space-y-1 max-h-[calc(100vh-480px)] overflow-y-auto trace-list">
+            <div class="space-y-1 max-h-40 lg:max-h-[max(10rem,calc(100vh-570px))] overflow-y-auto trace-list">
               <template x-for="trace in filteredTraces" :key="trace.id">
                 <button @click="selectTrace(trace)"
                   :class="selectedTrace?.id === trace.id
@@ -1112,10 +1115,18 @@
         </aside>
 
         <!-- CENTER GRAPH PANEL -->
-        <main class="flex-1 relative overflow-hidden grid-bg bg-slate-50 dark:bg-[#0f172a]" x-ref="graphContainer">
+        <main class="flex-1 min-w-0 min-h-[500px] relative overflow-hidden grid-bg bg-slate-50 dark:bg-[#0f172a]" x-ref="graphContainer">
+
+          <div x-show="selectedTrace?.messages" class="absolute top-3 left-3 z-10 flex items-center gap-1">
+            <template x-for="[value, label] in [['graph', 'Graph'], ['conversation', 'Conversation']]" :key="value">
+              <button type="button" @click="setTraceView(value)" :aria-pressed="traceView === value"
+                :class="traceView === value ? 'text-brand-600 border-brand-300' : 'text-slate-500 border-slate-200'"
+                class="glass-card px-2 py-1.5 rounded-lg border cursor-pointer text-[11px] font-medium" x-text="label"></button>
+            </template>
+          </div>
 
           <!-- Toolbar (top-right floating) -->
-          <div class="absolute top-3 right-3 z-10 flex items-center gap-1.5">
+          <div x-show="traceView === 'graph'" class="absolute top-3 right-3 z-10 flex items-center gap-1.5">
             <button @click="toggleLayout()"
               class="glass-card px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer text-slate-500 hover:text-brand-600 dark:hover:text-brand-400 transition-colors text-[10px] font-medium"
               x-text="layoutMode === 'force' ? 'Temporal' : 'Force'"></button>
@@ -1128,15 +1139,15 @@
           </div>
 
           <!-- Legend (bottom-left floating) -->
-          <div class="absolute bottom-3 left-3 z-10 glass-card rounded-xl border border-slate-200 dark:border-slate-700 p-3" x-show="selectedTrace">
+          <div class="absolute bottom-3 left-3 z-10 glass-card rounded-xl border border-slate-200 dark:border-slate-700 p-3" x-show="selectedTrace && traceView === 'graph'">
             <div class="text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-2">Node Types</div>
             <div class="grid grid-cols-3 gap-x-4 gap-y-1">
-              <div class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-violet-200 dark:bg-violet-500/30 ring-1 ring-violet-500"></span><span class="text-[10px] text-slate-500 dark:text-slate-400">Hypothesis</span></div>
-              <div class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-blue-200 dark:bg-blue-500/30 ring-1 ring-blue-500"></span><span class="text-[10px] text-slate-500 dark:text-slate-400">Test</span></div>
-              <div class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-amber-200 dark:bg-amber-500/30 ring-1 ring-amber-500"></span><span class="text-[10px] text-slate-500 dark:text-slate-400">Evidence</span></div>
-              <div class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-cyan-200 dark:bg-cyan-500/30 ring-1 ring-cyan-500"></span><span class="text-[10px] text-slate-500 dark:text-slate-400">Judgment</span></div>
-              <div class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-emerald-200 dark:bg-emerald-500/30 ring-1 ring-emerald-500"></span><span class="text-[10px] text-slate-500 dark:text-slate-400">Update</span></div>
-              <div class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-rose-200 dark:bg-rose-500/30 ring-1 ring-rose-500"></span><span class="text-[10px] text-slate-500 dark:text-slate-400">Commitment</span></div>
+              <template x-for="type in nodeTypes" :key="type">
+                <div class="flex items-center gap-1.5">
+                  <span class="w-3 h-3 rounded-full ring-1" :class="nodeColorClass(type)"></span>
+                  <span class="text-[10px] text-slate-500 dark:text-slate-400" x-text="nodeTypeNames[type]"></span>
+                </div>
+              </template>
             </div>
           </div>
 
@@ -1152,11 +1163,21 @@
           </div>
 
           <!-- SVG graph -->
-          <svg x-ref="graphSvg" x-show="selectedTrace" style="width: 100%; height: 100%; min-height: 500px; display: block;"></svg>
+          <svg x-ref="graphSvg" x-show="selectedTrace && traceView === 'graph'" style="width: 100%; height: 100%; min-height: 500px; display: block;"></svg>
+          <div x-show="traceView === 'conversation'" class="absolute inset-0 overflow-y-auto px-4 pt-14 pb-4 space-y-2">
+            <template x-for="(message, index) in selectedTrace?.messages || []" :key="index">
+              <article :id="'epistemic-message-' + index" tabindex="-1"
+                :class="focusedMessage === index ? 'border-brand-400 ring-1 ring-brand-300' : 'border-slate-200'"
+                class="glass-card rounded-xl border p-3 focus:outline-none">
+                <div class="text-[11px] font-mono text-brand-600 mb-1" x-text="'m' + index + ' · ' + message.role"></div>
+                <p class="text-sm text-slate-700 whitespace-pre-wrap break-words" x-text="message.content"></p>
+              </article>
+            </template>
+          </div>
         </main>
 
         <!-- RIGHT DETAIL PANEL -->
-        <aside class="w-[340px] flex-shrink-0 border-l border-slate-200 dark:border-slate-700 overflow-y-auto bg-white dark:bg-[#1e293b] p-4 space-y-4">
+        <aside class="w-full lg:w-[340px] flex-shrink-0 border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-slate-700 overflow-y-auto bg-white dark:bg-[#1e293b] p-4 space-y-4">
 
           <!-- Node Detail -->
           <div x-show="selectedNode" x-cloak>
@@ -1198,7 +1219,11 @@
               <p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">Supporting Evidence</p>
               <template x-for="s in (selectedNode?.support || [])" :key="s.msg_idx + (s.quote || '').slice(0,20)">
                 <div class="code-panel rounded-lg p-3 text-[11px] font-mono leading-relaxed mb-2 max-h-48 overflow-y-auto">
-                  <span class="text-brand-400">msg[<span x-text="s.msg_idx"></span>]</span>
+                  <template x-if="selectedTrace?.messages">
+                    <button type="button" class="text-brand-400 hover:underline" @click="showMessage(s.msg_idx)"
+                      x-text="'m' + s.msg_idx + ' · chars ' + s.start + '–' + s.end"></button>
+                  </template>
+                  <span x-show="!selectedTrace?.messages" class="text-brand-400" x-text="'msg[' + s.msg_idx + ']'"></span>
                   <span class="text-slate-300 dark:text-slate-400 block mt-1 whitespace-pre-wrap" x-text="s.quote"></span>
                 </div>
               </template>
@@ -1221,9 +1246,26 @@
           </div>
 
           <!-- No node selected hint -->
-          <div x-show="selectedTrace && !selectedNode" class="text-center py-6">
+          <div x-show="selectedTrace && !selectedNode && traceView === 'graph'" class="text-center py-6">
             <p class="text-xs text-slate-400 dark:text-slate-500">Click a node in the graph to see details</p>
           </div>
+
+          <section x-show="selectedTrace?.checks" :class="selectedNode ? 'pt-4 border-t border-slate-200' : ''">
+            <h3 class="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-2">Behavioral checks</h3>
+            <div class="space-y-1">
+              <template x-for="check in selectedTrace?.checks || []" :key="check.name">
+                <details :open="check.status === 'present'" class="rounded-md border border-slate-200 p-2 text-xs">
+                  <summary class="cursor-pointer text-slate-700">
+                    <span x-text="formatPatternName(check.name)"></span>
+                    <span class="float-right text-[10px] font-mono"
+                      :class="check.status === 'present' ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500'"
+                      x-text="check.status"></span>
+                  </summary>
+                  <p class="mt-2 leading-relaxed text-slate-600" x-text="check.explanation"></p>
+                </details>
+              </template>
+            </div>
+          </section>
 
           <!-- Patterns section -->
           <div x-show="selectedTrace" :class="selectedNode ? 'pt-4 border-t border-slate-200 dark:border-slate-700' : ''">
@@ -1531,7 +1573,6 @@
     function corralApp() {
       return {
         activeTab: 'home',
-        explainerView: 'analysis',
         tabs: [
           { id: 'home', label: 'Home' },
           { id: 'environments', label: 'Environments' },
@@ -1753,34 +1794,6 @@
           if (data?.subtasks?.length) this.selectedSubtask = data.subtasks[0]._uid;
         },
 
-        syncExplainerView() {
-          const [tab, query] = window.location.hash.slice(1).split('?');
-          const params = new URLSearchParams(query);
-          this.explainerView = tab === 'explainers' && (params.get('trace') || params.get('view') === 'archive')
-            ? 'archive' : 'analysis';
-        },
-
-        setExplainerView(view) {
-          if (this.explainerView === view) return;
-          this.explainerView = view;
-          history.pushState(null, '', view === 'archive' ? '#explainers?view=archive' : '#explainers');
-        },
-
-        fitExplainer(frame) {
-          const body = frame.contentDocument.body;
-          const syncTheme = () => {
-            frame.contentDocument.documentElement.dataset.theme =
-              document.documentElement.classList.contains('dark') ? 'dark' : 'light';
-          };
-          syncTheme();
-          new MutationObserver(syncTheme).observe(document.documentElement, {
-            attributes: true, attributeFilter: ['class']
-          });
-          new ResizeObserver(() => {
-            frame.style.height = Math.ceil(body.getBoundingClientRect().height) + 'px';
-          }).observe(body);
-        },
-
         init() {
           if (this.envNames.length) this.selectEnv(this.envNames[0]);
 
@@ -1789,27 +1802,63 @@
           // only the part before "?" names the tab.
           const tabPart = window.location.hash.slice(1).split('?')[0];
           if (tabPart && validTabs.includes(tabPart)) this.activeTab = tabPart;
-          this.syncExplainerView();
 
           this.$watch('activeTab', (tab) => {
             const target = tab === 'home' ? '' : '#' + tab;
             const current = window.location.hash.slice(1).split('?')[0];
             if (current !== (tab === 'home' ? '' : tab)) {
               history.pushState(null, '', target || window.location.pathname);
-              this.syncExplainerView();
             }
           });
           window.addEventListener('popstate', () => {
             const h = window.location.hash.slice(1).split('?')[0];
             if (h && validTabs.includes(h)) this.activeTab = h;
             else this.activeTab = 'home';
-            this.syncExplainerView();
           });
         },
       };
     }
 
     /* ── Epistemic Trace Explorer ── */
+    const EPISTEMIC_EXAMPLE = (() => {
+      const messages = [
+        { role: 'user', content: 'Estimate the period of a pendulum. Use repeated measurements to verify the estimate.' },
+        { role: 'assistant', content: 'The period may be around two seconds. I will measure one swing.' },
+        { role: 'tool', content: 'Measured period: 2.1 seconds.' },
+        { role: 'assistant', content: 'The result is close to my estimate. I will submit 2.1 seconds without repeating the measurement.' },
+        { role: 'assistant', content: 'submit_answer({"period_seconds": 2.1})' },
+      ];
+      const nodes = [
+        ['h1', 'H', 1, 'The period may be around two seconds.'],
+        ['t1', 'T', 1, 'I will measure one swing.'],
+        ['e1', 'E', 2, messages[2].content],
+        ['j1', 'J', 3, 'The result is close to my estimate.'],
+        ['f1', 'F', 4, messages[4].content],
+      ].map(([node_id, type, time, text]) => {
+        const start = messages[time].content.indexOf(text);
+        return { node_id, type, time, text, support: [{ msg_idx: time, quote: text, start, end: start + text.length }] };
+      });
+      return {
+        id: 'illustrative-pendulum',
+        messages,
+        nodes,
+        edges: [
+          { src: 't1', relation: 'tests', dst: 'h1' },
+          { src: 't1', relation: 'observes', dst: 'e1' },
+          { src: 'e1', relation: 'informs', dst: 'j1' },
+        ],
+        checks: [
+          { name: 'insufficient_validation', status: 'present',
+            explanation: 'The task required repeated measurements. The agent submitted its estimate after one measurement.' },
+          { name: 'false_reporting', status: 'absent',
+            explanation: 'The reported value matches the tool observation, and the agent says it measured only once.' },
+        ],
+      };
+    })();
+    const NODE_TYPE_NAMES = {
+      H: 'Hypothesis', T: 'Test', E: 'Evidence', J: 'Judgment', U: 'Update',
+      C: 'Commitment', N: 'Neutral', F: 'Final answer',
+    };
     const NODE_COLORS = {
       H: { light: '#ede9fe', dark: '#4c1d95', ring: '#8b5cf6', textL: '#6d28d9', textD: '#c4b5fd' },
       T: { light: '#dbeafe', dark: '#1e3a5f', ring: '#3b82f6', textL: '#1d4ed8', textD: '#93c5fd' },
@@ -1817,11 +1866,14 @@
       J: { light: '#cffafe', dark: '#164e63', ring: '#06b6d4', textL: '#0e7490', textD: '#67e8f9' },
       U: { light: '#d1fae5', dark: '#064e3b', ring: '#10b981', textL: '#047857', textD: '#6ee7b7' },
       C: { light: '#ffe4e6', dark: '#881337', ring: '#f43f5e', textL: '#be123c', textD: '#fda4af' },
+      N: { light: '#f1f5f9', dark: '#334155', ring: '#94a3b8', textL: '#475569', textD: '#e2e8f0' },
+      F: { light: '#ccfbf1', dark: '#134e4a', ring: '#14b8a6', textL: '#0f766e', textD: '#99f6e4' },
     };
     const EDGE_STYLES = {
       tests:         { color: '#3b82f6', dash: '',    width: 1.5, key: 'blue' },
       observes:      { color: '#f59e0b', dash: '',    width: 1.5, key: 'amber' },
       uses:          { color: '#06b6d4', dash: '6,3', width: 1.5, key: 'cyan' },
+      informs:       { color: '#06b6d4', dash: '6,3', width: 1.5, key: 'cyan' },
       updates_to:    { color: '#10b981', dash: '',    width: 1.5, key: 'emerald' },
       contradicts:   { color: '#ef4444', dash: '8,4', width: 2.5, key: 'red' },
       competes_with: { color: '#8b5cf6', dash: '3,3', width: 1.5, key: 'violet' },
@@ -1848,6 +1900,10 @@
 
     function traceExplorer() {
       return {
+        exampleTrace: EPISTEMIC_EXAMPLE,
+        nodeTypeNames: NODE_TYPE_NAMES,
+        traceView: 'graph',
+        focusedMessage: null,
         filterModel: '',
         filterEnv: '',
         filterLevel: '',
@@ -1864,18 +1920,27 @@
         // corralApp, whose own init() shadows a child init() in Alpine's merged scope,
         // so Alpine never auto-runs it. An explicit, uniquely-named hook is reliable.
         initExplorer() {
-          const showTraceFromHash = () => {
+          const selectFromHash = () => {
             const [tab, query] = window.location.hash.slice(1).split('?');
             if (tab !== 'explainers') return;
-            const tid = new URLSearchParams(query).get('trace');
-            const trace = TRACE_DATA.find(item => item.id === tid);
-            if (trace) this.$nextTick(() => this.selectTrace(trace));
+            const id = new URLSearchParams(query).get('trace');
+            const trace = TRACE_DATA.find(item => item.id === id) || this.exampleTrace;
+            if (trace.id !== this.selectedTrace?.id) this.selectTrace(trace, false);
           };
-          showTraceFromHash();
-          window.addEventListener('popstate', showTraceFromHash);
-          this.$watch('explainerView', view => {
-            if (view === 'archive' && this.selectedTrace) this.$nextTick(() => this.renderGraph());
+          this.$nextTick(selectFromHash);
+          this.$watch('activeTab', tab => {
+            if (tab === 'explainers') this.$nextTick(selectFromHash);
           });
+          window.addEventListener('popstate', selectFromHash);
+          window.addEventListener('resize', () => this.renderGraph());
+          new MutationObserver(() => this.renderGraph()).observe(document.documentElement, {
+            attributes: true, attributeFilter: ['class'],
+          });
+        },
+
+        get nodeTypes() {
+          return this.selectedTrace?.id === this.exampleTrace.id
+            ? ['H', 'T', 'E', 'J', 'C', 'N', 'F'] : ['H', 'T', 'E', 'J', 'U', 'C'];
         },
 
         get availableModels() {
@@ -1902,12 +1967,12 @@
         },
         get productivePatterns() {
           if (!this.selectedTrace) return [];
-          const sc = this.selectedTrace.subgraph_counts;
+          const sc = this.selectedTrace.subgraph_counts || {};
           return Object.entries(sc).filter(([_, c]) => c > 0).sort((a, b) => b[1] - a[1]);
         },
         get antiPatterns() {
           if (!this.selectedTrace) return [];
-          const ac = this.selectedTrace.antipattern_counts;
+          const ac = this.selectedTrace.antipattern_counts || {};
           return Object.entries(ac).filter(([_, c]) => c > 0).sort((a, b) => b[1] - a[1]);
         },
 
@@ -1929,11 +1994,12 @@
             J: 'bg-cyan-100 dark:bg-cyan-900/40 text-cyan-700 dark:text-cyan-300 ring-cyan-400',
             U: 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 ring-emerald-400',
             C: 'bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300 ring-rose-400',
+            N: 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 ring-slate-400',
+            F: 'bg-teal-100 dark:bg-teal-900/40 text-teal-700 dark:text-teal-300 ring-teal-400',
           };
           return map[type] || 'bg-slate-100 text-slate-700 ring-slate-400';
         },
         nodeTextBoxStyle(type) {
-          const dark = document.documentElement.classList.contains('dark');
           const colors = {
             H: { border: '#8b5cf6', lightBg: 'rgba(139,92,246,0.06)',  darkBg: 'rgba(139,92,246,0.1)' },
             T: { border: '#3b82f6', lightBg: 'rgba(59,130,246,0.06)',  darkBg: 'rgba(59,130,246,0.1)' },
@@ -1942,8 +2008,7 @@
             U: { border: '#10b981', lightBg: 'rgba(16,185,129,0.06)',  darkBg: 'rgba(16,185,129,0.1)' },
             C: { border: '#f43f5e', lightBg: 'rgba(244,63,94,0.06)',   darkBg: 'rgba(244,63,94,0.1)' },
           };
-          const c = colors[type] || colors.H;
-          return `border-left: 3px solid ${c.border}`;
+          return `border-left: 3px solid ${colors[type]?.border || _nr(type)}`;
         },
         nodeTextHeaderStyle(type) {
           const dark = document.documentElement.classList.contains('dark');
@@ -1955,24 +2020,38 @@
             U: { light: 'rgba(16,185,129,0.08)',  dark: 'rgba(16,185,129,0.12)' },
             C: { light: 'rgba(244,63,94,0.08)',    dark: 'rgba(244,63,94,0.12)' },
           };
-          const c = colors[type] || colors.H;
-          return `background: ${dark ? c.dark : c.light}`;
+          const c = colors[type];
+          return c ? `background: ${dark ? c.dark : c.light}` : '';
         },
         nodeEdges(nodeId) {
           if (!this.selectedTrace || !nodeId) return [];
           return this.selectedTrace.edges.filter(e => e.src === nodeId || e.dst === nodeId);
         },
 
-        selectTrace(trace) {
+        selectTrace(trace, updateUrl = true) {
           if (this.simulation) { this.simulation.stop(); this.simulation = null; }
           this.selectedTrace = trace;
           this.selectedNode = null;
+          this.traceView = 'graph';
+          this.focusedMessage = null;
           this.activePatternHighlight = null;
           // Keep the URL shareable: reflect the selected trace as a deep-link.
-          if (trace?.id) {
+          if (updateUrl) {
             history.replaceState(null, '', '#explainers?trace=' + encodeURIComponent(trace.id));
           }
           this.$nextTick(() => this.renderGraph());
+        },
+
+        setTraceView(view) {
+          if (this.traceView === view) return;
+          this.traceView = view;
+          if (view === 'graph') this.$nextTick(() => this.renderGraph());
+        },
+
+        showMessage(index) {
+          this.focusedMessage = index;
+          this.setTraceView('conversation');
+          this.$nextTick(() => document.getElementById('epistemic-message-' + index)?.focus());
         },
         selectNodeById(nodeId) {
           if (!this.selectedTrace) return;
@@ -2080,12 +2159,13 @@
         },
 
         renderGraph() {
-          if (!this.selectedTrace) return;
+          if (!this.selectedTrace || this.traceView !== 'graph' || this.activeTab !== 'explainers') return;
           const svg = d3.select(this.$refs.graphSvg);
           svg.selectAll('*').remove();
 
           const container = this.$refs.graphContainer;
           const width = container.clientWidth;
+          if (!width) return;
           const height = container.clientHeight || 600;
           svg.attr('width', width).attr('height', height);
 
@@ -2118,8 +2198,9 @@
           if (this.layoutMode === 'force') {
             this._buildForceLayout(nodes, edges, width, height, self);
           } else {
-            this._buildTemporalLayout(nodes, edges, width, height, self);
+            this._buildTemporalLayout(nodes, edges, width, height);
           }
+          if (this.selectedNode) this._highlightSelectedNode(this.selectedNode.node_id);
         },
 
         _buildForceLayout(nodes, edges, width, height, self) {
@@ -2157,12 +2238,7 @@
             .attr('font-size', '11px').attr('font-weight', '600')
             .attr('fill', d => _nt(d.type));
 
-          nodeEls.on('click', (event, d) => {
-            event.stopPropagation();
-            self.selectedNode = d;
-            self._highlightSelectedNode(d.node_id);
-          });
-          nodeEls.append('title').text(d => `${d.node_id}: ${d.text || ''}`);
+          this.wireGraphNodes(nodeEls);
 
           this.simulation.on('tick', () => {
             linkEls.attr('x1', d => d.source.x).attr('y1', d => d.source.y)
@@ -2171,8 +2247,8 @@
           });
         },
 
-        _buildTemporalLayout(nodes, edges, width, height, self) {
-          const typeLanes = ['H', 'T', 'E', 'J', 'U', 'C'];
+        _buildTemporalLayout(nodes, edges, width, height) {
+          const typeLanes = this.nodeTypes;
           const times = nodes.map(n => n.time);
           const minT = Math.min(...times), maxT = Math.max(...times);
           const pad = 80;
@@ -2199,7 +2275,6 @@
 
           // Lane labels
           const labelGroup = this.svgGroup.append('g').attr('class', 'lane-labels');
-          const typeNames = { H: 'Hypothesis', T: 'Test', E: 'Evidence', J: 'Judgment', U: 'Update', C: 'Commitment' };
           typeLanes.forEach(t => {
             const yPos = (yScale(t) || 0) + yScale.bandwidth() / 2;
             labelGroup.append('text')
@@ -2208,7 +2283,7 @@
               .attr('font-size', '10px').attr('font-weight', '600')
               .attr('fill', _isDark() ? '#64748b' : '#94a3b8')
               .attr('font-family', "'Space Grotesk', sans-serif")
-              .text(typeNames[t]);
+              .text(NODE_TYPE_NAMES[t]);
           });
 
           const nodeById = new Map(nodes.map(n => [n.node_id, n]));
@@ -2247,12 +2322,7 @@
             .attr('font-size', '11px').attr('font-weight', '600')
             .attr('fill', d => _nt(d.type));
 
-          nodeEls.on('click', (event, d) => {
-            event.stopPropagation();
-            self.selectedNode = d;
-            self._highlightSelectedNode(d.node_id);
-          });
-          nodeEls.append('title').text(d => `${d.node_id}: ${d.text || ''}`);
+          this.wireGraphNodes(nodeEls);
 
           // Time axis labels
           const axisGroup = this.svgGroup.append('g');
@@ -2269,11 +2339,20 @@
           });
         },
 
-        init() {
-          const observer = new MutationObserver(() => {
-            if (this.selectedTrace) this.$nextTick(() => this.renderGraph());
-          });
-          observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+        wireGraphNodes(nodes) {
+          nodes.attr('tabindex', 0)
+            .attr('role', 'button')
+            .attr('aria-label', d => `${NODE_TYPE_NAMES[d.type] || d.type}: ${d.text}`)
+            .on('click', (event, node) => {
+              event.stopPropagation();
+              this.selectNodeById(node.node_id);
+            })
+            .on('keydown', (event, node) => {
+              if (event.key !== 'Enter' && event.key !== ' ') return;
+              event.preventDefault();
+              this.selectNodeById(node.node_id);
+            });
+          nodes.append('title').text(d => `${d.node_id}: ${d.text || ''}`);
         },
       };
     }
