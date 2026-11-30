@@ -137,3 +137,14 @@ Docker with a 50-iteration budget per trial.
 | 2 | 10/15 | 0.8907 | 0.4427 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
 
 Four Level 2 trials ended in provider refusals.
+
+### GPT-6.1 Sol
+
+GPT-6.1 Sol passed 28 of 30 trials with the tool-calling backbone and medium
+reasoning. All trials submitted and were scored. The watcher recorded zero
+refusals.
+
+| Level | Passed | Pass@5 | Pass^5 | Report |
+|---|---:|---:|---:|---|
+| 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__gpt-6.1-sol/report.json.gz) |
+| 2 | 13/15 | 0.9966 | 0.6926 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |

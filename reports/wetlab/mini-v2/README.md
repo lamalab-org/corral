@@ -73,4 +73,7 @@ scores. Motif annotation used a
 0.5 cutoff and trimmed tool outputs to 6,000 characters. KnowLine-31B-Gen1
 made decisions on GPU 0 and Gemma-4-31B-it supplied explanations on GPU 5.
 
+The [GPT-6.1 Sol neutral-feedback ablation](../../ablations/mini-v2/epistemic-neutral/wetlab/README.md)
+passed 15/15 trials at each level, with explanations disabled.
+
 [Run index](runs.csv) · [Trial index](trials.csv)

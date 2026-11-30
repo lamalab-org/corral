@@ -193,3 +193,14 @@ Simulations and independent scoring ran in local Docker containers.
 The scorer recovered five Level 1 results from saved checkpoints after a
 Docker mount error. The watcher flagged one provider refusal, and that trial
 later submitted and passed. [Level 1 provenance](level_1/epistemic__claude-opus-5-5/provenance.json)
+
+### GPT-6.1 Sol
+
+GPT-6.1 Sol passed 21 of 30 trials with the tool-calling backbone and medium
+reasoning. All trials submitted and were scored. The watcher recorded zero
+refusals.
+
+| Level | Passed | Pass@5 | Pass^5 | Report |
+|---|---:|---:|---:|---|
+| 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__gpt-6.1-sol/report.json.gz) |
+| 2 | 6/15 | 0.5574 | 0.3334 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |

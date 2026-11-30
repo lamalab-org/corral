@@ -12,4 +12,16 @@ The tool-calling backbone used medium reasoning, a 50-iteration budget, and
 a 128,000-token output cap. Both levels shared one Docker schedule with up
 to ten active trials. The watcher recorded zero refusals.
 
+## GPT-6.1 Sol
+
+GPT-6.1 Sol ran the same Level 1 and Level 2 tasks with the Epistemic Agent.
+The Docker schedule used medium reasoning, a 128,000-token output cap, a
+50-iteration budget per trial, and up to ten active trials. The watcher recorded
+zero refusals.
+
+| Level | Passed | Pass@5 | Pass^5 | Report |
+|---|---:|---:|---:|---|
+| 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__gpt-6.1-sol/report.json.gz) |
+| 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
+
 [Run index](runs.csv) · [Trial index](trials.csv)

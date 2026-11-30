@@ -231,7 +231,7 @@ def create_provider(config, **kwargs):
 
 
 class Provider:
-    def __init__(self, config, *, transport=None):
+    def __init__(self, config, *, transport=None, mounts=None):
         self.config = config
         headers = {}
         if config.api_key_env:
@@ -242,7 +242,7 @@ class Provider:
                 )
             headers["Authorization"] = f"Bearer {key}"
         self.client = httpx.AsyncClient(
-            timeout=config.timeout, transport=transport, headers=headers
+            timeout=config.timeout, transport=transport, headers=headers, mounts=mounts
         )
         self.semaphore = asyncio.Semaphore(config.concurrency)
         # CPU tokenization can prepare the next request while the GPU runs the
@@ -922,6 +922,31 @@ class LocalAnnotator:
         self.profile = profile
         self.include_explanations = include_explanations
         self.artifact_root = Path(artifact_dir or self.default_artifact_dir).resolve()
+        self.controller_relay_root: Path | None = None
+
+    def _relay_options(self, config):
+        """Use private host relays for explicitly mounted loopback services."""
+        if self.controller_relay_root is None:
+            return {}
+        mounts = {}
+        for endpoint in (
+            config.endpoint,
+            config.token_endpoint,
+            config.metadata_endpoint,
+        ):
+            url = urlsplit(endpoint)
+            if url.hostname not in {"127.0.0.1", "localhost", "::1"} or not url.port:
+                continue
+            origin = f"{url.scheme}://{url.netloc}"
+            if origin in mounts:
+                continue
+            for socket_path in self.controller_relay_root.glob(
+                f"*/annotation-{url.port}.sock"
+            ):
+                if socket_path.is_socket():
+                    mounts[origin] = httpx.AsyncHTTPTransport(uds=str(socket_path))
+                    break
+        return {"mounts": mounts} if mounts else {}
 
     @cached_property
     def provider_config(self):
@@ -983,7 +1008,8 @@ class LocalAnnotator:
         verified, exchange = {}, None
         if active and self.include_explanations:
             names = [c.name for c in active]
-            provider = OpenAIClient(self.explanation_config)
+            config = self.explanation_config
+            provider = OpenAIClient(config, **self._relay_options(config))
             attempt = 1
             try:
                 await provider.preflight()
@@ -1116,7 +1142,8 @@ class LocalMotifAnnotator(LocalAnnotator):
         trajectory = scientific_messages(messages)
         live_names = {c.name for c in checks}
         patterns = [m for m in MOTIFS if m.name not in live_names] + list(checks)
-        provider = create_provider(self.provider_config)
+        config = self.provider_config
+        provider = create_provider(config, **self._relay_options(config))
         try:
             await provider.preflight()
             questions = GraphQuestionClient(

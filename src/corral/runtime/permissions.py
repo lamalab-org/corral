@@ -465,6 +465,13 @@ def enabled() -> bool:
     return _enabled
 
 
+def controller_directory() -> Path:
+    """Return the checkpoint directory of the active guarded trial."""
+    if not enabled() or _root is None:
+        raise RuntimeError("guarded Docker controller is not configured")
+    return _root.parent
+
+
 def guardrails_disabled() -> bool:
     """Whether the trusted Docker bootstrap selected the unconfined ablation."""
     return _guardrails_disabled

@@ -1,7 +1,9 @@
 """Epistemic defaults and turn and submission reviews in both agent loops."""
 
+import asyncio
 import json
 from copy import deepcopy
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -24,6 +26,7 @@ from corral.epistemic_analysis.schema import (
     MotifAssessment,
 )
 from corral.evaluation import TaskScorer
+from corral.runtime import agent_worker, permissions
 
 pytestmark = pytest.mark.usefixtures("session_stores")
 
@@ -85,6 +88,78 @@ def make_agent(agent_type, **kwargs):
     return agent_type(
         **kwargs, **({"epistemic": True} if agent_type is not EpistemicAgent else {})
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("agent_type", [EpistemicAgent, ToolCallingAgent])
+async def test_guarded_motif_review_uses_controller_only_for_epistemic_agent(
+    monkeypatch, tmp_path, agent_type
+):
+    agent = make_agent(agent_type, model="actor")
+    controller_review = agent_type is EpistemicAgent
+    controller_loop = asyncio.get_running_loop()
+    reviews = []
+    calls = []
+    session = await make_session(calls)
+    session.execution_workspace = str(tmp_path / "scratch")
+
+    async def annotate(self, observed, *, task, checks=(), available_tools=None):
+        assert (asyncio.get_running_loop() is controller_loop) == controller_review
+        if controller_review:
+            assert self.artifact_root == tmp_path / "annotations"
+        assert task == session.prompt
+        assert checks
+        submission = observed[-1].get("name") == "submission_proposal"
+        assert (available_tools is not None) == submission
+        reviews.append(submission)
+        return replace(
+            report(matched=len(reviews) < 3),
+            graph=None,
+            selection_policy={"backend": "motif"},
+        )
+
+    def run_worker(kind, payload, _workspace, **_options):
+        assert kind == "agent"
+        worker_agent, connection = payload
+        assert (worker_agent.annotator is None) == controller_review
+
+        async def run():
+            remote = agent_worker.RemoteSession(*connection)
+            if not controller_review:
+                with pytest.raises(RuntimeError, match="not available to this agent"):
+                    await remote.review_epistemic([], submission=False)
+            return asdict(await worker_agent.run_session(remote))
+
+        return asyncio.run(run())
+
+    actor = AsyncMock(
+        side_effect=[
+            response(call("measure", '{"sample":"a"}', "p1")),
+            response(call("measure", '{"sample":"b"}', "p2")),
+            response(call("submit_answer", '{"answer":"41"}', "s1")),
+            response(call("submit_answer", '{"answer":"42"}', "s2")),
+        ]
+    )
+    monkeypatch.setattr(LocalMotifAnnotator, "annotate", annotate)
+    monkeypatch.setattr("corral.agents.base_agent.llm_call", actor)
+    monkeypatch.setattr(permissions, "controller_directory", lambda: tmp_path)
+    monkeypatch.setattr(permissions, "run_worker", run_worker)
+
+    result = await asyncio.wait_for(agent_worker.run_agent(agent, session), timeout=10)
+    assert result.status == "completed", result.error
+    assert result.answer == session.submission == "42"
+    assert calls == ["a", "b"]
+    assert reviews == [False, True, True]
+    assert agent.annotator is not None
+    assert any(
+        message.get("name") == SUBMISSION_REVIEW_MESSAGE_NAME
+        for message in actor.await_args.kwargs["messages"]
+    )
+    assert [
+        m["metadata"]["agent_visible"]
+        for m in session.messages
+        if m.get("name") == REPORT_MESSAGE_NAME
+    ] == [True, True, False]
 
 
 @pytest.mark.parametrize("agent_type", [EpistemicAgent, ToolCallingAgent, ReActAgent])

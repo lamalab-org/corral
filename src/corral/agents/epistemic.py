@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
 
+from pydantic import TypeAdapter
+
 from corral.agents.tool_calling import ToolCallingAgent
 from corral.core.action import SUBMIT_ANSWER_TOOL_NAME
+from corral.epistemic_analysis.schema import EpistemicReport
 
 if TYPE_CHECKING:
     from corral.agents.session import AgentSession
@@ -110,6 +113,24 @@ class EpistemicAgent(ToolCallingAgent):
             **kwargs,
         )
         self.system_prompt += "\n\n" + _epistemic_prompt(self.epistemic_feedback)
+
+    async def _annotate_report(
+        self,
+        session: AgentSession,
+        observed: list[dict[str, Any]],
+        *,
+        submission: bool,
+    ) -> EpistemicReport:
+        if self.annotator is not None:
+            return await super()._annotate_report(
+                session, observed, submission=submission
+            )
+        from corral.runtime.agent_worker import RemoteSession
+
+        if not isinstance(session, RemoteSession):
+            raise RuntimeError("Epistemic controller review requires a Docker worker")
+        report = await session.review_epistemic(observed, submission=submission)
+        return TypeAdapter(EpistemicReport).validate_python(report)
 
     def _tools(self, session: AgentSession) -> list[dict[str, Any]]:
         tools = super()._tools(session)

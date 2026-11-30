@@ -225,6 +225,22 @@ class EpistemicSupport(BaseAgent):
         await self._record_report(session, messages, observed, usage)
         return messages
 
+    async def _annotate_report(
+        self,
+        session: AgentSession,
+        observed: list[dict[str, Any]],
+        *,
+        submission: bool,
+    ) -> EpistemicReport:
+        assert self.annotator is not None
+
+        options = {}
+        if isinstance(self.annotator, LocalAnnotator | DecisionsAnnotator):
+            options["checks"] = live_checks(submission=submission)
+            if submission:
+                options["available_tools"] = session.tools
+        return await self.annotator.annotate(observed, task=session.prompt, **options)
+
     async def _record_report(
         self,
         session: AgentSession,
@@ -234,14 +250,7 @@ class EpistemicSupport(BaseAgent):
         *,
         submission: bool = False,
     ) -> EpistemicReport:
-        assert self.annotator is not None
-
-        options = {}
-        if isinstance(self.annotator, LocalAnnotator | DecisionsAnnotator):
-            options["checks"] = live_checks(submission=submission)
-            if submission:
-                options["available_tools"] = session.tools
-        report = await self.annotator.annotate(observed, task=session.prompt, **options)
+        report = await self._annotate_report(session, observed, submission=submission)
         model_calls = report.usage.get("llm_calls", 1)
         usage.add(report.usage, llm_calls=model_calls)
         present = bool(report.present_antipatterns)
