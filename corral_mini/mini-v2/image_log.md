@@ -160,6 +160,15 @@ For each environment and metric, Claude Code and ReAct are each averaged over
 the two levels before selecting the higher score. The winning scaffold can
 vary by metric. All 34 research-agent runs are in the master CSV.
 
+## Opus 4.7 Pass@5 across scaffolds
+
+[`v2_model_generations_pass_at_5_scaffold_slopes.png`](outputs/v2_model_generations_pass_at_5_scaffold_slopes.png)
+shows Spectroscopy, Wet lab, and the mean across the eight environments with
+Opus 4.7 results for all four scaffolds. Native coding is Claude Code. Each
+environment score gives its two levels equal weight, and the mean gives each
+eligible environment equal weight. AFM contributes Opus 5.5 AI Scientist
+runs and has no Denario runs, so it falls outside the shared Opus 4.7 set.
+
 ## Environment background in release-date plots
 
 Both release-date figures show one faint frontier per environment and scaffold,
