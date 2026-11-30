@@ -1,14 +1,15 @@
 # CORRAL mini-v2 plots
 
-From the repository root, regenerate the master CSV and all ten plots:
+From the repository root, regenerate the master CSV and all eleven plots:
 
 ```bash
 .venv/bin/snakemake --snakefile corral_mini/mini-v2/Snakefile --cores 1
 ```
 
 Force a complete rebuild with `--forceall`; preview work with `--dry-run`.
-The workflow tracks report `runs.csv` files, scripts, the v2 manifest, and
-dependency definitions. It uses the same Python interpreter as Snakemake.
+The workflow tracks report indexes, the activity plot's compressed trial
+reports, scripts, the v2 manifest, and dependency definitions. It uses the
+same Python interpreter as Snakemake.
 Snakemake is already a project dependency; lama-aesthetics is declared in the
 `irt` extra.
 
@@ -22,7 +23,8 @@ Snakemake is already a project dependency; lama-aesthetics is declared in the
 | `data/model_release_dates.csv` | Vendor-sourced model release dates, labels, and date caveats |
 | `scripts/plot_research_agents.py` | AI Scientist, Denario, and the best Opus 4.7 coding scaffold by environment and metric |
 | `scripts/plot_scaffold_slopes.py` | Opus 4.7 Pass@5 across four scaffolds, with example and all-environment views |
-| `outputs/` | Ten PNGs and one shared CSV of run-level scores |
+| `scripts/plot_activity_steps.py` | Activity shares along normalized trial progress, grouped by model and scaffold |
+| `outputs/` | Eleven PNGs and one shared CSV of run-level scores |
 | `image_log.md` | Figure definitions, agent mappings, weighting, and missing-data notes |
 
 Figures use lama-aesthetics at two-column width, except the release-frontier
@@ -33,8 +35,8 @@ for Native coding and dashed/open marks for ReAct; the release plot fills
 frontier points and leaves other points open. Shared settings live in
 `scripts/common.py`.
 
-Only PNGs are generated. To enable PDF later, uncomment its export line in
-`scripts/common.py`. SVG export is removed.
+Figures are exported as PNG. To enable PDF export, uncomment its export line
+in `scripts/common.py`.
 
 Inputs remain under `reports/<environment>/mini-v2/`; no Hugging Face download
 is required. Legacy subset-selection and full-versus-mini comparison figures
@@ -43,8 +45,9 @@ remain in `corral_mini/figures/` with their existing scripts.
 ## One CSV for every plot
 
 [`outputs/mini_v2_plot_data.csv`](outputs/mini_v2_plot_data.csv) is the shared
-input for all ten plots. Plotting scripts compute aggregates and layout
-from it at render time. It has 358 rows and 5,370 trials across all nine
+input for all eleven plots. Score plots compute aggregates from it at render
+time. The activity plot follows its report paths to read the transcripts.
+The CSV has 358 rows and 5,370 trials across all nine
 environments, with one row per environment × level × agent × model. The
 generation figures use the 324 Native coding and ReAct runs. The research-agent
 figure uses all 18 AI Scientist runs and 16 Denario runs. AFM has AI Scientist
@@ -78,8 +81,8 @@ overall = overall.groupby(keys)[metrics].mean()
 ```
 
 The plotting scripts also accept `--data /path/to/mini_v2_plot_data.csv`.
-Once exported, this CSV is sufficient to regenerate the plots without opening
-the source report indexes. To export only the CSV:
+Once exported, this CSV is sufficient to regenerate the score plots directly.
+To export only the CSV:
 
 ```bash
 .venv/bin/python corral_mini/mini-v2/scripts/export_plot_data.py

@@ -1,5 +1,6 @@
 """Regenerate the Mini v2 plot data and figures."""
 
+import csv
 import sys
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from common import DATA_CSV, ROOT, RELEASE_DATES_CSV, output_path
 
 TRAJECTORY_OUTPUT = str(output_path("pass_at_5_environment_trajectories"))
 RESEARCH_OUTPUT = str(output_path("research_agents"))
+ACTIVITY_OUTPUT = str(output_path("activity_by_step"))
 SCAFFOLD_SLOPES_OUTPUTS = [
     str(output_path(name))
     for name in ("pass_at_5_scaffold_slopes", "pass_at_5_scaffold_slopes_all_environments")
@@ -28,9 +30,17 @@ SHARED = [
 ]
 
 
+def trial_reports(_wildcards):
+    paths = []
+    for index in map(Path, REPORTS):
+        with index.open(newline="") as stream:
+            paths.extend(str(index.parent / row["report_file"]) for row in csv.DictReader(stream))
+    return paths
+
+
 rule all:
     input:
-        [str(DATA_CSV), TRAJECTORY_OUTPUT, RESEARCH_OUTPUT] + SCAFFOLD_SLOPES_OUTPUTS + RELEASE_OUTPUTS + CONNECTED_OUTPUTS + TAXONOMY_OUTPUTS
+        [str(DATA_CSV), TRAJECTORY_OUTPUT, RESEARCH_OUTPUT, ACTIVITY_OUTPUT] + SCAFFOLD_SLOPES_OUTPUTS + RELEASE_OUTPUTS + CONNECTED_OUTPUTS + TAXONOMY_OUTPUTS
 
 
 rule plot_data:
@@ -53,6 +63,20 @@ rule environment_trajectories:
         shared=SHARED
     output:
         TRAJECTORY_OUTPUT
+    params:
+        python=sys.executable
+    shell:
+        "{params.python:q} {input.script:q}"
+
+
+rule activity_by_step:
+    input:
+        script=str(BASE / "scripts/plot_activity_steps.py"),
+        data=str(DATA_CSV),
+        shared=SHARED,
+        reports=trial_reports
+    output:
+        ACTIVITY_OUTPUT
     params:
         python=sys.executable
     shell:

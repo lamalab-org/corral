@@ -210,3 +210,28 @@ release dates; lines end at the last frontier point.
 
 Generate with `.venv/bin/python corral_mini/mini-v2/scripts/plot_release_frontier.py --connected`.
 Snakemake generates both alternatives and the step versions from the master CSV.
+
+## Activity by recorded step
+
+[`v2_model_generations_activity_by_step.png`](outputs/v2_model_generations_activity_by_step.png)
+shows the mix of recorded activity at each point in a trial. Each trial is
+scaled to 0–100% of its recorded steps. Each step occupies an equal interval
+within that trial. At each progress bin, the chart averages the activity
+shares across trials with equal trial weight for each model and scaffold.
+The current plot covers 5,363 trials. Seven trials have no recorded steps.
+
+One recorded tool invocation counts as one step. Tool results, repeated
+prompts, and system events add no steps. A nonempty assistant message with
+no tool call counts as a model-only step. It can contain reasoning, progress
+commentary, or an answer. Explicit planning and workflow tools have their own
+category. Shell and general code tools retain a shared category because their
+names alone do not identify their purpose. Unmapped tools appear as Other.
+
+AI Scientist's internal tool records are merged with its transcript by
+timestamp. Its untimed submission records are already represented in the
+transcript. The chart counts observable activity at each scaffold's recording
+granularity, which can differ between scaffolds.
+
+Run `.venv/bin/python corral_mini/mini-v2/scripts/plot_activity_steps.py` from
+the repository root. The script uses the shared CSV to select reports and reads
+their compressed transcripts to reconstruct the steps.
