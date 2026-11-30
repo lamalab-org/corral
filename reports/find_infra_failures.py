@@ -132,7 +132,8 @@ TERMINAL_PATTERNS = [
     (
         "agent_limit",
         r"maximum (?:number of )?iterations|iteration limit|interaction budget"
-        r"|LLM-call budget|exhausted the model-request budget|error_max_turns"
+        r"|LLM-call budget|exhausted the model-request budget"
+        r"|exhausted its \d+ model-call budget|error_max_turns"
         r"|without calling submit_answer|max_iterations",
     ),
 ]
