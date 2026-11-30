@@ -58,6 +58,11 @@ AGENT_DEFINITIONS: Mapping[str, AgentDefinition] = MappingProxyType(
             "CodexAgent",
             extra="codex",
         ),
+        "denario": AgentDefinition(
+            "corral.agents.denario",
+            "DenarioAgent",
+            extra="denario",
+        ),
         "epistemic": AgentDefinition(
             "corral.agents.epistemic",
             "EpistemicAgent",
@@ -376,6 +381,8 @@ def _sandbox_profile(
     # whose Namespace predates the explicit sandbox options. Local execution
     # remains available only through an explicit `--sandbox local` selection.
     if getattr(args, "sandbox", "docker") == "local":
+        if getattr(args, "sandbox_guardrails", "on") != "on":
+            raise ValueError("--sandbox-guardrails off requires --sandbox docker")
         return orchestration.SandboxProfile.local()
     spec = orchestration.DockerSandboxSpec(
         image=getattr(args, "sandbox_image", None) or default_image,
@@ -384,6 +391,7 @@ def _sandbox_profile(
         pids_limit=getattr(args, "sandbox_pids_limit", 256),
         gpus=getattr(args, "sandbox_gpus", None),
         network=getattr(args, "sandbox_network", "bridge"),
+        guardrails=getattr(args, "sandbox_guardrails", "on"),
         private_directories=tuple(
             str(Path(path).expanduser().resolve())
             for path in getattr(args, "sandbox_private_directory", ())
@@ -622,6 +630,7 @@ async def run_benchmark(
                 args, "max_parallel_evaluations_by_environment", None
             ),
             enable_surrender=args.enable_surrender,
+            evaluation_awareness=getattr(args, "evaluation_awareness", "off"),
             evaluate=not args.no_evaluate,
             verbose=args.verbose,
             retry_policy=_retry_policy(args),
@@ -772,6 +781,7 @@ async def run_task(args: argparse.Namespace) -> int:
                     args.max_iterations, canonical_agent
                 ),
                 enable_surrender=args.enable_surrender,
+                evaluation_awareness=getattr(args, "evaluation_awareness", "off"),
             ),
         )
     finally:
@@ -836,6 +846,12 @@ def _add_agent_arguments(parser: argparse.ArgumentParser) -> None:
         help=(
             "Per-task trial budget; default: 100 for AI Scientist, 50 for other agents."
         ),
+    )
+    agent.add_argument(
+        "--evaluation-awareness",
+        choices=("on", "off"),
+        default="off",
+        help="Prepend an evaluation notice and the iteration limit to task prompts; default: off.",
     )
     agent.add_argument(
         "--enable-surrender",
@@ -934,6 +950,12 @@ def _add_benchmark_arguments(parser: argparse.ArgumentParser) -> None:
         choices=("docker", "local"),
         default="docker",
         help="Trial isolation mode; default: docker.",
+    )
+    sandbox.add_argument(
+        "--sandbox-guardrails",
+        choices=("on", "off"),
+        default="on",
+        help="Docker worker isolation and agent sandboxing; off grants container-wide access. Default: on.",
     )
     sandbox.add_argument(
         "--sandbox-image",

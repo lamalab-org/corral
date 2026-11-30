@@ -6,6 +6,7 @@ import asyncio
 import json
 import shutil
 import tempfile
+import threading
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -58,6 +59,7 @@ from corral.observability import record_commit_safely
 from corral.persistence import CommitConflictError
 from corral.persistence.artifacts import iter_blob_refs
 from corral.runtime import permissions
+from corral.runtime.evaluation_awareness import prepend_evaluation_notice
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -422,6 +424,8 @@ class AgentSession:
             if isinstance(prompt, str | list)
             else self.environment.get_task_prompt(self.state)
         )
+        if self.state.task.scaffold.get("evaluation_awareness", "off") == "on":
+            resolved = prepend_evaluation_notice(resolved, self.iteration_limit)
         handoff = self._context.agent_run.handoff
         if handoff is None:
             return resolved
@@ -479,15 +483,45 @@ class AgentSession:
         return self.execution_workspace
 
     @property
-    def native_tool_workspace(self) -> str | None:
-        """Workspace exposed to native tools inside Corral's enforced sandbox.
+    def native_sandbox_disabled(self) -> bool:
+        """Explicit Docker ablation policy; local execution keeps SDK defaults."""
+        return permissions.guardrails_disabled()
 
-        Local adapters retain their SDK isolation. Only the trusted Docker
-        runtime grants this capability and translates it to the worker mount.
-        """
-        if permissions.enabled() and self.capabilities.native_workspace:
+    @property
+    def native_tool_workspace(self) -> str | None:
+        """Shared task workspace for native tools in either Docker policy."""
+        if (
+            permissions.enabled() or self.native_sandbox_disabled
+        ) and self.capabilities.native_workspace:
             return self.workspace
         return None
+
+    async def execute_denario_code(self, *, arguments: dict) -> dict:
+        """Run the SDK executor under a separate tool identity in the assigned mount."""
+        from corral.agents.denario.agent import DenarioCodeExecutor
+
+        workspace = self.native_tool_workspace
+        if workspace is None:
+            raise PermissionError("Denario code execution requires a native workspace")
+        cancel = threading.Event()
+        worker = asyncio.create_task(
+            asyncio.to_thread(
+                permissions.run_worker,
+                "tool",
+                (DenarioCodeExecutor, arguments),
+                workspace,
+                workspace_access="read_write",
+                share_workspace_outputs=True,
+                cancel=cancel,
+            )
+        )
+        try:
+            return (await asyncio.shield(worker))["content"]
+        except asyncio.CancelledError:
+            cancel.set()
+            with anyio.CancelScope(shield=True):
+                await asyncio.gather(worker, return_exceptions=True)
+            raise
 
     async def _capture_native_workspace(self) -> None:
         """Checkpoint direct SDK writes without scheduling them for replay."""
@@ -1459,12 +1493,34 @@ class AgentSession:
             await branch._refresh(observed_hash=commit.hash)
         return branch
 
+    async def checkpoint_environment(self) -> None:
+        """Commit controller-owned shared resources before saving a checkpoint."""
+        current = await self._refresh()
+        captured = await anyio.to_thread.run_sync(
+            self.environment.capture_environment, current.environment.values
+        )
+        operations = environment_operations(
+            current.environment.values,
+            self.environment.normalize_public_paths(captured),
+        )
+        if operations:
+            commit = await self._append_runtime(
+                TaskConfigured(
+                    status="Environment checkpoint saved",
+                    environment_operations=operations,
+                    expected_environment_revision=current.environment.revision,
+                ),
+                f"environment-checkpoint:{uuid4()}",
+            )
+            await self._refresh(observed_hash=commit.hash)
+
     async def checkpoint_branch(self) -> dict[str, Any]:
         """Save branch state without exposing private environment values to workers.
 
         The opaque blob and public workspace manifest are both retained in agent
         bookkeeping so continuation imports the snapshot and its file bytes.
         """
+        await self.checkpoint_environment()
         state = await self.state_store.materialize(self.branch_id)
         payload = {
             "environment": state.environment.values,

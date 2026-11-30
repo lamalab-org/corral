@@ -72,7 +72,7 @@ The October retrosynthesis reports contained trials that ran against reaction
 database v1, whose only template for `make_1` had the wrong product, and against
 the old buyables and budgets. `make_1`, `make_5`, `make_6`, `make_7` and
 `make_8` were rerun at both levels (351 trials; aggregate passes 315 -> 397/700;
-see [`reports/retrosynthesis/README.md`](../reports/retrosynthesis/README.md)).
+see [`reports/retrosynthesis/README.md`](../reports/retrosynthesis/full/README.md)).
 
 | Level | Before | After |
 |---|---|---|
@@ -117,7 +117,7 @@ Reproduce the manifest with:
 python scripts/build_corral_mini.py --version 2 --output PATH \
   --revision 6d8dc71d6bcc3a3c6c76a28609f4f4a510ea2dd8 \
   --local-reports retrosynthesis --local-reports corral_md \
-  --local-reports psychometrics=reports/psychometrics/archive/october-full \
+  --local-reports psychometrics=reports/psychometrics/full \
   --exclude-task inference_opt/math_number_theory_a \
   --exclude-task inference_opt/math_counting_probability_a \
   --exclude-task inference_opt/math_geometry_a \
@@ -126,13 +126,36 @@ python scripts/build_corral_mini.py --version 2 --output PATH \
 
 ## Psychometrics correction (2026-11-16)
 
-Psychometrics uses the [revised full reports](../reports/psychometrics/archive/october-full/README.md):
+Psychometrics uses the [revised full reports](../reports/psychometrics/full/README.md):
 700 trials across seven agent/model pairs, including corrected AI Scientist runs.
 The manifest records the selected tasks and source hashes. The same v2 method
 selects three unsaturated tasks per level, with Spearman 1.000 (L1) and 0.991
 (L2); cost resolves the L2 rank tie. Only Psychometrics selections change.
 The v2 figures use these reports; the original v1 analysis and saturation
 figures describe the original October data.
+
+## Stargazer Level 1 refresh (2026-11-28)
+
+The v4 task bank replaced all three Level 1 tasks in the original mini. The
+selection uses ten current tasks, combining October reports for the six
+retained tasks with the [four replacement tasks](../reports/stargazer/l1-v4-additions/).
+The AI Scientist column uses Opus 5.5 on retained tasks and Opus 4.7 on
+replacements. Cost uses each trial's actual model, with $5 input and $25 output
+per million tokens for Opus 4.7. [Anthropic pricing](https://platform.claude.com/docs/en/models/opus-4-7/overview)
+
+| Level | Selected tasks | Eligible sets | Best-rank ties | After cost |
+|---|---|---:|---:|---:|
+| 1 | `seed300025_diff1`, `seed611761_diff5`, `seed630238_diff4` | 120 | 4 | 1 |
+| 2 | `seed122_diff10`, `seed176_diff9`, `seed1_diff8` | 120 | 120 | 1 |
+
+Every Level 1 task was solved at least once by each selection column, so all
+three-task sets were eligible. The winning set has Spearman 0.927426. Level 2
+keeps the previous selection. All seven Level 2 columns scored zero on the
+full bank, so the selection comes down to cost.
+
+Run `python scripts/check_stargazer_mini_v2.py` to reproduce both selections
+from the trial indexes recorded in the manifest. The benchmark comparison
+figures and tie CSV below use the original Stargazer Level 1 bank.
 
 ## Methods
 
