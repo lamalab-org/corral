@@ -1,7 +1,8 @@
 # Wetlab reports: corral-mini v2
 
-36 runs (18 agent/model pairs × levels 2 and 3), 3 tasks per level × k = 5,
-540 trials. Layout, names and index columns follow
+The baseline includes 36 runs (18 agent/model pairs × levels 2 and 3),
+with 3 tasks per level and 5 trials per task, for 540 trials.
+Layout, names and index columns follow
 [`../../README.md`](../../README.md). The October full-benchmark runs are in
 [`../`](..).
 
@@ -54,17 +55,21 @@ tool calls rebuilt from each trial's final state, source runs in
 
 ## Epistemic Agent
 
-The epistemic agent with Claude Opus 5.5 passed 28 of 30 trials. It ran
-three tasks per level with five trials per task, using the tool-calling
-backbone, medium reasoning, a 50-iteration limit and ten parallel trials.
+The Epistemic Agent ran three tasks per level with five trials per task
+for each model, using the tool-calling backbone, medium reasoning, a
+50-iteration limit and ten parallel trials. Claude Opus 5.5 passed 28 of
+30 trials. GPT-6.1 Sol passed 29 of 30 trials.
 
-| Level | Passed | Pass@5 | Pass^5 | Report |
-|---|---:|---:|---:|---|
-| 2 | 15/15 | 1.0000 | 1.0000 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
-| 3 | 13/15 | 0.9998 | 0.5518 | [Level 3 report](level_3/epistemic__claude-opus-5-5/report.json.gz) |
+| Model | Level | Passed | Pass@5 | Pass^5 | Report |
+|---|---|---:|---:|---:|---|
+| Claude Opus 5.5 | 2 | 15/15 | 1.0000 | 1.0000 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
+| Claude Opus 5.5 | 3 | 13/15 | 0.9998 | 0.5518 | [Level 3 report](level_3/epistemic__claude-opus-5-5/report.json.gz) |
+| GPT-6.1 Sol | 2 | 14/15 | 0.9999 | 0.7759 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
+| GPT-6.1 Sol | 3 | 15/15 | 1.0000 | 1.0000 | [Level 3 report](level_3/epistemic__gpt-6.1-sol/report.json.gz) |
 
-Both level reports preserve the original execution IDs, conversations, motif
-reviews, tool calls and scores from one Docker run. Motif annotation used a
+Each model ran both levels in one Docker schedule. The level reports preserve
+the original execution IDs, conversations, motif reviews, tool calls and
+scores. Motif annotation used a
 0.5 cutoff and trimmed tool outputs to 6,000 characters. KnowLine-31B-Gen1
 made decisions on GPU 0 and Gemma-4-31B-it supplied explanations on GPU 5.
 

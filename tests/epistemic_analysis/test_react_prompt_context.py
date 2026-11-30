@@ -110,18 +110,21 @@ def test_unknown_tools_and_unsupported_runtime_overrides_fail_closed(contexts):
 
 
 @pytest.mark.parametrize(
-    "name",
+    ("name", "options"),
     [
-        "react",
-        "tool-calling",
-        "epistemic",
-        "llm-planner",
-        "terminus",
-        "codex",
-        "claude-code",
+        ("react", {}),
+        ("tool-calling", {}),
+        ("epistemic", {}),
+        pytest.param("epistemic", {"epistemic_feedback": "neutral"}, id="neutral"),
+        ("llm-planner", {}),
+        ("terminus", {}),
+        ("codex", {}),
+        ("claude-code", {}),
     ],
 )
-def test_recovered_messages_match_actual_agent_prompt_renderers(contexts, name):
+def test_recovered_messages_match_actual_agent_prompt_renderers(
+    contexts, name, options
+):
     from types import SimpleNamespace
 
     from corral.agents.prompt_utils import create_prompt
@@ -129,7 +132,7 @@ def test_recovered_messages_match_actual_agent_prompt_renderers(contexts, name):
 
     context = contexts["retrosynthesis"]
     messages, _, tools = context.recover(
-        {"id": "task"}, "\nTask αβ.\n", [], {}, agent_name=name, max_iterations=7
+        {"id": "task"}, "\nTask αβ.\n", [], options, agent_name=name, max_iterations=7
     )
     session = SimpleNamespace(
         prompt="\nTask αβ.\n",
@@ -148,7 +151,7 @@ def test_recovered_messages_match_actual_agent_prompt_renderers(contexts, name):
             "tool-calling": ToolCallingAgent,
             "epistemic": EpistemicAgent,
         }[name]
-        agent = cls(model="test")
+        agent = cls(model="test", **options)
         expected = agent._initial_messages(session)
     elif name == "llm-planner":
         from corral.agents.llm_planner import LLMPlanner

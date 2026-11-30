@@ -351,7 +351,17 @@ class PinnedAgentContext:
                 agent.system_prompt = Prompt(
                     content=constants["EPISTEMIC_SYSTEM_PROMPT"], version=1
                 ).fill({})
-            agent.system_prompt += "\n\n" + constants["EPISTEMIC_PROMPT"]
+            prompt = constants["EPISTEMIC_PROMPT"]
+            if any(
+                isinstance(node, ast.FunctionDef) and node.name == "_epistemic_prompt"
+                for node in tree.body
+            ):
+                renderer = _definition(tree, "_epistemic_prompt")
+                _execute([renderer], constants, "epistemic.py")
+                prompt = constants["_epistemic_prompt"](
+                    options.get("epistemic_feedback", "detailed")
+                )
+            agent.system_prompt += "\n\n" + prompt
         if name in {"react", "tool-calling", "epistemic"}:
             module = "react" if name == "react" else "tool_calling"
             self._load(f"src/corral/agents/{module}.py", "_initial_messages")

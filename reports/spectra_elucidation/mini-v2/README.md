@@ -1,9 +1,10 @@
 # Spectra elucidation reports: corral-mini v2
 
-36 runs (18 agent/model pairs × levels 1 and 2), 3 tasks per level × k = 5,
-540 trials. These replace the corral-mini v1 batch-1 reports. Layout, names and
-index columns follow [`../../README.md`](../../README.md). The October
-full-benchmark runs are in [`../`](..).
+The baseline includes 36 runs (18 agent/model pairs across levels 1 and 2),
+with three tasks per level and five trials per task, totalling 540 trials.
+These replace the corral-mini v1 batch-1 reports. Layout, names and index
+columns follow [`../../README.md`](../../README.md). The October full-benchmark
+runs are in [`../`](..).
 
 [Run index](runs.csv) · [Trial index with Langfuse links](trials.csv)
 
@@ -123,3 +124,16 @@ ID (`spectra_elucidation-mini-v2-l<L>-<agent>-<model>`, in
   and stargazer pools; wall-clock durations are not comparable with other runs.
 - **Comparison with the October full runs.** The full runs cover all 20 tasks
   per level; compare per task only.
+
+## Epistemic Agent
+
+Claude Opus 5.5 passed 24 of 30 trials with the tool-calling backbone and medium
+reasoning effort. The agent used Motif annotation with a 0.5 cutoff and ran in
+Docker with a 50-iteration budget per trial.
+
+| Level | Passed | Pass@5 | Pass^5 | Report |
+|---|---:|---:|---:|---|
+| 1 | 14/15 | 0.9999 | 0.7759 | [Level 1 report](level_1/epistemic__claude-opus-5-5/report.json.gz) |
+| 2 | 10/15 | 0.8907 | 0.4427 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
+
+Four Level 2 trials ended in provider refusals.

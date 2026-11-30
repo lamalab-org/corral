@@ -1,7 +1,7 @@
 # Wetlab reports
 
-The [Wetlab mini v2 collection](mini-v2/README.md) includes the supplementary
-epistemic agent run.
+The [Wetlab mini v2 collection](mini-v2/README.md) includes supplementary
+Epistemic Agent runs.
 
 [Full benchmark](full/) · [Mini v2](mini-v2/)
 

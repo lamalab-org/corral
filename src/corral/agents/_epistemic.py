@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from corral.agents.base_agent import BaseAgent
 from corral.core.action import with_submit_answer_tool
@@ -38,6 +38,7 @@ class EpistemicSupport(BaseAgent):
         epistemic: bool = False,
         annotator: LocalAnnotator | DecisionsAnnotator | None = None,
         epistemic_backend: str = "motif",
+        epistemic_feedback: Literal["detailed", "neutral"] = "detailed",
         actor_refusal_max_retries: int = 1,
         epistemic_provider_config: Mapping[str, Any] | None = None,
         epistemic_explanation_config: Mapping[str, Any] | None = None,
@@ -62,6 +63,8 @@ class EpistemicSupport(BaseAgent):
             raise TypeError("epistemic must be a boolean")
         if epistemic_backend not in {"motif", "graph", "direct"}:
             raise ValueError("epistemic_backend must be 'motif', 'graph' or 'direct'")
+        if epistemic_feedback not in ("detailed", "neutral"):
+            raise ValueError("epistemic_feedback must be 'detailed' or 'neutral'")
         if epistemic_backend == "direct":
             if any(
                 config is not None
@@ -140,6 +143,7 @@ class EpistemicSupport(BaseAgent):
                 kwargs["model"] = "openai/gpt-4o"
         super().__init__(**kwargs)
         self.epistemic = epistemic
+        self.epistemic_feedback = epistemic_feedback
         self.annotator = None
         if not epistemic:
             return
@@ -240,12 +244,17 @@ class EpistemicSupport(BaseAgent):
         report = await self.annotator.annotate(observed, task=session.prompt, **options)
         model_calls = report.usage.get("llm_calls", 1)
         usage.add(report.usage, llm_calls=model_calls)
+        present = bool(report.present_antipatterns)
         feedback = {
             "role": "user",
             "name": REPORT_MESSAGE_NAME,
-            "content": report.format_for_agent(),
+            "content": (
+                "Are you sure this is the correct reasoning?"
+                if present and self.epistemic_feedback == "neutral"
+                else report.format_for_agent()
+            ),
         }
-        visible = bool(report.present_antipatterns) or (
+        visible = present or (
             report.graph is None
             and (report.selection_policy or {}).get("backend") != "motif"
         )
@@ -302,6 +311,8 @@ class EpistemicSupport(BaseAgent):
             session, messages, scientific_messages(trajectory), usage, submission=True
         )
         if report.present_antipatterns:
+            if self.epistemic_feedback == "neutral":
+                return False
             feedback = {
                 "role": "user",
                 "name": SUBMISSION_REVIEW_MESSAGE_NAME,

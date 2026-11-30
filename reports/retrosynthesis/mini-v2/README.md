@@ -1,11 +1,12 @@
 # Retrosynthesis reports: corral-mini v2
 
-36 runs (18 agent/model pairs × levels 2 and 3), 3 tasks per level × k = 5,
-540 trials. Layout, names and index columns follow
+The baseline covers 36 runs (18 agent/model pairs × levels 2 and 3), with
+three tasks per level and five trials per task. The Epistemic Agent brings
+the collection to 38 runs and 570 trials. Layout, names and index columns follow
 [`../../README.md`](../../README.md). The October full-benchmark runs are in
 [`../`](..).
 
-[Run index](runs.csv) · [Trial index with Langfuse links](trials.csv)
+[Run index](runs.csv) · [Trial index](trials.csv)
 
 ## Tasks
 
@@ -107,3 +108,27 @@ the 80 reused full-rerun trials keep their session
   durations are not comparable with other runs.
 - **Comparison with the October full runs.** The full runs cover all 10
   tasks per level; compare per task only.
+
+## Epistemic Agent (GPT-6.1 Sol)
+
+GPT-6.1 Sol passed 14 of 30 trials on the Mini v2 task selection from
+`origin/main` at `bb109ae171`. The agent used the OpenAI Responses API with
+the tool-calling backbone, medium reasoning, a 128,000-token output cap,
+and a 50-iteration limit per trial. Both levels ran in one Docker schedule
+with up to ten active trials.
+
+| Level | Passed | Pass@5 | Pass^5 | Report |
+|---|---:|---:|---:|---|
+| 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
+| 3 | 14/15 | 0.9999 | 0.7759 | [Level 3 report](level_3/epistemic__gpt-6.1-sol/report.json.gz) |
+
+Motif annotation used a 0.5 cutoff and trimmed tool outputs to 6,000
+characters. KnowLine-31B-Gen1 made decisions on GPU 0, and Gemma-4-31B-it
+supplied explanations on GPU 5. The watcher flagged zero refusals or unusual
+stop reasons across 439 actor responses. One `make_10_lvl2` trial exceeded the
+decision model's context limit and scored zero.
+
+The per-level reports preserve the original execution IDs, conversations,
+motif reviews, tool calls, and scores. The local trace browser can open both
+compressed reports.
+[Level 2 provenance](level_2/epistemic__gpt-6.1-sol/provenance.json) · [Level 3 provenance](level_3/epistemic__gpt-6.1-sol/provenance.json)

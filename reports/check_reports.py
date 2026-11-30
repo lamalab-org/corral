@@ -156,12 +156,15 @@ def check_indexes(env_dir: Path, reports: list[Path], problems: Problems) -> Non
     overrides = {}
     session_overrides = {}
     trial_sessions: dict[str, str] = {}
+    without_links = set()
     for report in reports:
         rel = report.relative_to(env_dir).as_posix()
         ids = {r["execution_id"] for r in trials if r["report_file"] == rel}
-        session_override, report_overrides, report_sessions = (
+        session_override, report_overrides, report_sessions, links_available = (
             build_index.langfuse_overrides(report, ids)
         )
+        if not links_available:
+            without_links.add(rel)
         session_overrides[rel] = session_override
         trial_sessions.update(report_sessions)
         overrides.update(report_overrides)
@@ -190,7 +193,10 @@ def check_indexes(env_dir: Path, reports: list[Path], problems: Problems) -> Non
                 row_where,
                 "langfuse_trace_id must match its recorded override or deterministic ID",
             )
-        if row["langfuse_trace_url"] != build_index.trace_url(trace):
+        trace_url = (
+            "" if row["report_file"] in without_links else build_index.trace_url(trace)
+        )
+        if row["langfuse_trace_url"] != trace_url:
             problems.add(row_where, "langfuse_trace_url does not match the trace ID")
         trials_by_report.setdefault(row["report_file"], []).append(row)
 
@@ -205,7 +211,12 @@ def check_indexes(env_dir: Path, reports: list[Path], problems: Problems) -> Non
                 f"trials; runs.csv says {run['trials']}, trials.csv has {count}",
             )
         session = session_overrides.get(run["report_file"]) or run["run_id"]
-        if run["langfuse_session_url"] != build_index.session_url(session):
+        session_url = (
+            ""
+            if run["report_file"] in without_links
+            else build_index.session_url(session)
+        )
+        if run["langfuse_session_url"] != session_url:
             problems.add(
                 run_where, "langfuse_session_url does not match its override or run_id"
             )

@@ -1,10 +1,12 @@
 # Resistor network reports: corral-mini v2
 
-36 runs (18 agent/model pairs × levels 1 and 2), 3 tasks per level × k = 5,
-540 trials.
+The baseline covers 36 runs (18 agent/model pairs × levels 1 and 2), with
+three tasks per level and five trials per task, totalling 540 trials.
 These replace the corral-mini v1 batch-1 reports. Layout, names and index
 columns follow [`../../README.md`](../../README.md). The full-benchmark v4
 runs (October) are in [`../`](..).
+
+The Epistemic Agent runs bring the collection to 40 runs and 600 trials.
 
 [Run index](runs.csv) · [Trial index with Langfuse links](trials.csv)
 
@@ -118,3 +120,37 @@ their sessions (`build_index.py --verify`).
   wetlab and stargazer pools; wall-clock durations are not comparable with other runs.
 - **Comparison with the October full runs.** The full v4 runs cover all 10
   tasks per level; compare per task only.
+
+## Epistemic Agent
+
+Claude Opus 5.5 passed 28 of 30 trials with the tool-calling backbone and
+medium reasoning effort. Both levels ran in one Docker schedule with up to ten
+active trials, a 50-iteration budget per trial, and a 128,000-token output cap.
+Motif annotation used a 0.5 cutoff and trimmed tool outputs to 6,000 characters.
+KnowLine-31B-Gen1 made decisions on GPU 0, and Gemma-4-31B-it supplied explanations
+on GPU 5.
+
+| Level | Passed | Pass@5 | Pass^5 | Report |
+|---|---:|---:|---:|---|
+| 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__claude-opus-5-5/report.json.gz) |
+| 2 | 13/15 | 0.9998 | 0.5518 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
+
+Level 2 `task_3` trial 1 ended before submission after two consecutive provider
+refusals and scored zero. Corral recorded the terminal error as `content_filter`.
+The reports preserve the original schedule's trial records, execution IDs, and
+scores. [Level 2 provenance](level_2/epistemic__claude-opus-5-5/provenance.json)
+
+### GPT-6.1 Sol
+
+GPT-6.1 Sol passed all 30 trials on the Mini v2 task selection from
+`origin/main` at `bb109ae171`. It used the OpenAI Responses API with the
+same tool-calling backbone, reasoning effort, trial budget, output cap, and
+Motif annotation settings described above.
+
+| Level | Passed | Pass@5 | Pass^5 | Report |
+|---|---:|---:|---:|---|
+| 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__gpt-6.1-sol/report.json.gz) |
+| 2 | 15/15 | 1.0000 | 1.0000 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
+
+The refusal watcher flagged zero responses. The source run used local
+traces, which are included in the compressed reports.

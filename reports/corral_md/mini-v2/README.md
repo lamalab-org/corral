@@ -1,6 +1,7 @@
 # Corral MD reports: corral-mini v2
 
-36 runs (18 agent/model pairs × levels 1 and 2), k = 5, 540 trials: Claude,
+The baseline includes 36 runs (18 agent/model pairs × levels 1 and 2),
+k = 5, and 540 trials with Claude,
 OpenAI and Kimi models, each with its native agent (Claude Code, Codex or
 OpenHands) and ReAct. These replace the corral-mini v1 reports (#469). Layout,
 names and index columns follow [`../../README.md`](../../README.md). The
@@ -178,3 +179,17 @@ traces. All 360 traces were found (`build_index.py --verify`).
   wall-clock durations are not comparable with other runs.
 - **Comparison with the October runs.** The October runs in [`../`](..) cover
   all tasks per level; compare per task only.
+
+## Epistemic Agent
+
+Claude Opus 5.5 passed 21 of 30 trials with the tool-calling backbone.
+Simulations and independent scoring ran in local Docker containers.
+
+| Level | Passed | Pass@5 | Pass^5 | Report |
+|---|---:|---:|---:|---|
+| 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__claude-opus-5-5/report.json.gz) |
+| 2 | 6/15 | 0.6406 | 0.1126 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
+
+The scorer recovered five Level 1 results from saved checkpoints after a
+Docker mount error. The watcher flagged one provider refusal, and that trial
+later submitted and passed. [Level 1 provenance](level_1/epistemic__claude-opus-5-5/provenance.json)

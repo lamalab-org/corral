@@ -1,5 +1,6 @@
 """Epistemic defaults and turn and submission reviews in both agent loops."""
 
+import json
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -18,9 +19,11 @@ from corral.epistemic_analysis.annotators.local import (
 )
 from corral.epistemic_analysis.schema import (
     REPORT_MESSAGE_NAME,
+    SUBMISSION_REVIEW_MESSAGE_NAME,
     EpistemicReport,
     MotifAssessment,
 )
+from corral.evaluation import TaskScorer
 
 pytestmark = pytest.mark.usefixtures("session_stores")
 
@@ -210,6 +213,59 @@ async def test_repeated_graph_matches_hold_submissions_within_budget(
     assert actor.await_count == 2
     assert all(
         "epistemic_report" not in str(c.args[0]) for c in annotate.await_args_list
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("agent_type", [EpistemicAgent, ToolCallingAgent, ReActAgent])
+async def test_neutral_feedback_holds_flagged_submission_until_resubmitted(
+    monkeypatch, agent_type
+):
+    matched = report(matched=True)
+    annotate = AsyncMock(side_effect=[matched, matched, report()])
+    actor = AsyncMock(
+        side_effect=[
+            reply(agent_type, call("measure", '{"sample":"a"}', "p1")),
+            reply(agent_type, call("measure", '{"sample":"b"}', "p2")),
+            reply(agent_type, call("submit_answer", '{"answer":"41"}', "s1")),
+            reply(agent_type, call("submit_answer", '{"answer":"42"}', "s2")),
+        ]
+    )
+    monkeypatch.setattr("corral.agents.base_agent.llm_call", actor)
+    calls = []
+    session = await make_session(calls)
+    result = await make_agent(
+        agent_type,
+        model="actor",
+        epistemic_feedback="neutral",
+        annotator=SimpleNamespace(annotate=annotate),
+    ).run_session(session)
+
+    assert result.status == "completed", result.error
+    assert calls == ["a", "b"]
+    assert result.answer == session.state.submission == "42"
+    assert session.state.tool_statistics["submit_answer"] == 1
+    assert (
+        TaskScorer(session.environment.current_task).evaluate(session.state).score
+        == 1.0
+    )
+    assert actor.await_count == 4
+    assert annotate.await_count == 3
+    assert all(
+        reviewed.args[0][-1]["name"] == "submission_proposal"
+        for reviewed in annotate.await_args_list[1:]
+    )
+    neutral_message = "Are you sure this is the correct reasoning?"
+    feedback_names = {REPORT_MESSAGE_NAME, SUBMISSION_REVIEW_MESSAGE_NAME}
+    sent = actor.await_args.kwargs
+    assert "epistemic_feedback" not in sent
+    assert [
+        m["content"] for m in sent["messages"] if m.get("name") in feedback_names
+    ] == [neutral_message, neutral_message]
+    reports = [m for m in session.messages if m.get("name") in feedback_names]
+    assert [m["metadata"]["agent_visible"] for m in reports] == [True, True, False]
+    assert reports[1]["metadata"]["epistemic_report"] == json.loads(
+        json.dumps(matched.to_dict())
     )
 
 
