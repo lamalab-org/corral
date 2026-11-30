@@ -3,10 +3,8 @@
 [Run index](runs.csv) · [Trial index with Langfuse links](trials.csv) ·
 [Selection protocol and audit](../../../corral_mini/README.md#stargazer-level-1-refresh-2026-11-28)
 
-This snapshot contains 32 complete runs and 480 indexed trials. Claude and
-OpenAI are complete. The four Kimi K2.5 reports are pending. At the last
-server check, 187 of 220 new trials were usable, seven were running, and 26
-needed a retry after OpenRouter credit errors.
+The collection contains all 36 runs and 540 indexed trials. It reuses 320
+trials and adds 220 new trials.
 
 | Level | Tasks |
 |---|---|
@@ -51,3 +49,26 @@ uses Novita with provider-default reasoning. For Kimi K2.5, the original
 Novita route returned HTTP 404 on both harnesses because the endpoint was
 unavailable. The top-up pins the same model to Amazon Bedrock in
 `us-east-2` with medium reasoning. [OpenRouter endpoint listing](https://openrouter.ai/api/v1/models/moonshotai/kimi-k2.5/endpoints)
+
+## Results
+
+| Family | Level 1 passes | Level 2 passes |
+|---|---:|---:|
+| Claude | 84/90 | 0/90 |
+| OpenAI | 61/90 | 0/90 |
+| Kimi | 33/90 | 0/90 |
+
+## Kimi retries and worker interruptions
+
+The benchmark excludes attempts that ended with provider or credit errors.
+Five Kimi K2.5 trials in the first retry batch stalled and were replaced.
+The superseded attempts and their checkpoints were retained separately.
+Two of the five replacements also stalled in `PythonREPL`. The operator sent
+SIGTERM to the two tool workers while keeping the trial controllers running.
+Each agent resumed after the tool error and submitted a scored answer. Both
+scored zero.
+
+| Level | ReAct task | Scheduled trial | Model calls before interruption | Final model calls |
+|---|---|---:|---:|---:|
+| 1 | `seed630238_diff4` | 4 | 34 | 45 |
+| 2 | `seed122_diff10` | 4 | 33 | 39 |
