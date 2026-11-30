@@ -553,7 +553,7 @@ def main() -> int:
             parser.error("--report cannot be combined with environments or --mini-v2")
         for report in sorted({path.resolve() for path in args.report}):
             if not report.is_relative_to(reports_dir) or not re.fullmatch(
-                r"(?:[^/]+/(?:full|mini-v2)|ablations/mini-v2/[^/]+/[^/]+)"
+                r"(?:[^/]+/(?:full|mini-v2|l1-v4-additions)|ablations/mini-v2/[^/]+/[^/]+)"
                 r"/level_\d+/[^/]+/report\.json\.(?:gz|xz)",
                 report.relative_to(reports_dir).as_posix(),
             ):

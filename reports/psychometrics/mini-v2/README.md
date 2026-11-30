@@ -64,3 +64,54 @@ Large requests followed agents reading whole CSV files into context.
 provisional:** the saved error is only “Provider returned error”; its cause
 is unconfirmed. These are included as zero scores, with the original errors
 preserved. No explicit credit/quota rejection appears in the saved trial records.
+
+## AI Scientist (claude-opus-4-7)
+
+`ai-scientist__claude-opus-4-7` in each level folder (k = 5, 30 trials).
+
+| Level | Passes (of 15) |
+|---|---:|
+| 1 | 6 |
+| 2 | 0 |
+
+6 of 30 trials pass. No trial had a refused reply.
+
+Settings: `--max-iterations 100` (the AI Scientist's LLM-call budget), agent
+kwargs `{"config_profile": "default", "config": {"max_tool_calls": 256,
+"max_actions_per_node": 256, "max_search_nodes": 8, "max_validation_nodes": 8},
+"reasoning_effort": "medium"}`, surrender off, Docker sandbox (2 CPUs, 6 GB,
+4096 PIDs; guardrails on, evaluation notice off). Structured output on; env kwarg `repl_timeout_minutes: 15` and agent kwarg `timeout: 180`, as in the other psychometrics runs. Run 2026-11-23/24 from
+`main` 375ba7750 plus a local refusal-retry change (not merged): an empty or
+refused reply (`finish_reason` `refusal`/`content_filter`) is resent after
+10/20/40/60/60 s and the trial ends after the fifth failed retry; refused
+replies are recorded as `<step>_refused_<finish_reason>`. It never triggered
+in these trials. Single-trial runs merged with `scripts/merge_trial_reports.py`.
+
+## Denario (claude-opus-4-7)
+
+`denario__claude-opus-4-7` in each level folder (k = 5, 30 trials). The reports
+are `report.json.xz`: gzip compressed Denario's repetitive sessions about 50
+times worse.
+
+| Level | Passes (of 15) | Hit the 100-request limit |
+|---|---:|---:|
+| 1 | 1 | 4 |
+| 2 | 1 | 3 |
+
+2 of 30 trials pass; 7 ended at the model-request limit before
+submitting.
+
+Settings: `--agent denario --model anthropic/claude-opus-4-7`, agent kwargs
+`{"reasoning_effort": "medium"}`, `--max-iterations 100` (Denario's
+model-request budget, including planning and review), surrender off, Docker
+sandbox (2 CPUs, 6 GB, 4096 PIDs; guardrails on, evaluation notice off). Env kwarg `repl_timeout_minutes: 15`. Two `psy_l1_t01` trials ran with a 1 GiB worker-response limit (their sessions were about 281 MB). The REPL's pandas thread error (#521) is kept, as in the other mini-v2 runs.
+Worker-response limit 256 MiB (`CORRAL_MAX_WORKER_RESPONSE_BYTES`).
+Single-trial runs merged with `scripts/merge_trial_reports.py`.
+
+Code and reruns: trials ran on `main` 9269652a4 merged with PR #482
+(b1a7783b8) on 2026-11-24/25; trials that crashed on infrastructure (a full
+disk, connection loss) were rerun then. 5 of the 30 trials hit Denario
+or image bugs fixed since (broken MoLFormer from an unpinned `transformers`,
+the `record_status_starter` loop, `KeyError: 'name'`, `UnboundLocalError`) and
+were rerun on 2026-11-27/28 at `main` 2bd3114b5 (#482 merged, with #518 and
+#519); their Langfuse sessions end in `-rerun`. The other trials are unchanged.
