@@ -169,6 +169,10 @@ environment score gives its two levels equal weight, and the mean gives each
 eligible environment equal weight. AFM contributes Opus 5.5 AI Scientist
 runs and has no Denario runs, so it falls outside the shared Opus 4.7 set.
 
+The [all-environment slope chart](outputs/v2_model_generations_pass_at_5_scaffold_slopes_all_environments.png)
+shows one line for each of the nine environments. AFM's line ends at ReAct,
+and the dashed mean uses the eight environments with all four Opus 4.7 scores.
+
 ## Environment background in release-date plots
 
 Both release-date figures show one faint frontier per environment and scaffold,

@@ -1,6 +1,6 @@
 # CORRAL mini-v2 plots
 
-From the repository root, regenerate the master CSV and all nine plots:
+From the repository root, regenerate the master CSV and all ten plots:
 
 ```bash
 .venv/bin/snakemake --snakefile corral_mini/mini-v2/Snakefile --cores 1
@@ -21,8 +21,8 @@ Snakemake is already a project dependency; lama-aesthetics is declared in the
 | `scripts/plot_release_frontier.py` | Pass@5 versus public release date: two-panel and single-column versions with faint per-environment frontiers |
 | `data/model_release_dates.csv` | Vendor-sourced model release dates, labels, and date caveats |
 | `scripts/plot_research_agents.py` | AI Scientist, Denario, and the best Opus 4.7 coding scaffold by environment and metric |
-| `scripts/plot_scaffold_slopes.py` | Opus 4.7 Pass@5 across Native coding, ReAct, AI Scientist, and Denario |
-| `outputs/` | Nine PNGs and one shared CSV of run-level scores |
+| `scripts/plot_scaffold_slopes.py` | Opus 4.7 Pass@5 across four scaffolds, with example and all-environment views |
+| `outputs/` | Ten PNGs and one shared CSV of run-level scores |
 | `image_log.md` | Figure definitions, agent mappings, weighting, and missing-data notes |
 
 Figures use lama-aesthetics at two-column width, except the release-frontier
@@ -43,7 +43,7 @@ remain in `corral_mini/figures/` with their existing scripts.
 ## One CSV for every plot
 
 [`outputs/mini_v2_plot_data.csv`](outputs/mini_v2_plot_data.csv) is the shared
-input for all nine plots. Plotting scripts compute aggregates and layout
+input for all ten plots. Plotting scripts compute aggregates and layout
 from it at render time. It has 358 rows and 5,370 trials across all nine
 environments, with one row per environment × level × agent × model. The
 generation figures use the 324 Native coding and ReAct runs. The research-agent

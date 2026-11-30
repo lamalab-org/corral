@@ -4,12 +4,13 @@ import argparse
 import csv
 import logging
 from collections import defaultdict
+from math import isnan
 from pathlib import Path
 from statistics import mean
 
 import lama_aesthetics as lama
 import matplotlib.pyplot as plt
-from common import DATA_CSV, output_path, save
+from common import DATA_CSV, ENVIRONMENTS, output_path, save
 
 SCAFFOLDS = {
     "claude-code": "Native coding",
@@ -19,12 +20,9 @@ SCAFFOLDS = {
 }
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data", type=Path, default=DATA_CSV)
-    args = parser.parse_args()
+def load_scores(data: Path) -> dict[str, list[float]]:
     levels = defaultdict(dict)
-    with args.data.open(newline="") as handle:
+    with data.open(newline="") as handle:
         for row in csv.DictReader(handle):
             if row["model"] == "claude-opus-4-7" and row["agent"] in SCAFFOLDS:
                 levels[row["environment"], row["agent"]][row["level"]] = float(
@@ -32,14 +30,24 @@ def main() -> None:
                 )
 
     scores = {}
-    for environment in sorted({environment for environment, _ in levels}):
+    for environment in ENVIRONMENTS:
         groups = [levels.get((environment, agent), {}) for agent in SCAFFOLDS]
-        if len(groups[0]) == 2 and all(
-            group.keys() == groups[0].keys() for group in groups
+        expected_levels = set().union(*groups)
+        if len(expected_levels) == 2 and any(
+            group.keys() == expected_levels for group in groups
         ):
-            scores[environment] = [100 * mean(group.values()) for group in groups]
+            scores[environment] = [
+                100 * mean(group.values())
+                if group.keys() == expected_levels
+                else float("nan")
+                for group in groups
+            ]
+    return scores
 
-    average = [mean(values) for values in zip(*scores.values(), strict=True)]
+
+def plot_examples(
+    scores: dict[str, list[float]], average: list[float], count: int
+) -> None:
     series = (
         (
             "Spectroscopy",
@@ -52,7 +60,7 @@ def main() -> None:
             9,
         ),
         (
-            f"{len(scores)}-environment mean",
+            f"{count}-environment mean",
             average,
             "#46505B",
             "o",
@@ -63,7 +71,6 @@ def main() -> None:
         ),
         ("Wet lab", scores["wetlab"], "#8A2747", "s", "-", False, 0, -10),
     )
-    lama.get_style("main")
     fig, ax = plt.subplots(figsize=(lama.TWO_COL_WIDTH, 2.85))
     columns = range(len(SCAFFOLDS))
     for column in columns:
@@ -121,6 +128,108 @@ def main() -> None:
     ax.spines[:].set_visible(False)
     fig.subplots_adjust(left=0.13, right=0.75, top=0.83, bottom=0.18)
     save(fig, output_path("pass_at_5_scaffold_slopes"))
+
+
+def plot_all_environments(
+    scores: dict[str, list[float]], average: list[float], count: int
+) -> None:
+    colors = {
+        "afm": "#546E7A",
+        "corral_md": "#006D57",
+        "inference_opt": "#8D5C35",
+        "psychometrics": "#6B4E9C",
+        "resistor_network": "#3D65AA",
+        "retrosynthesis": "#68702C",
+        "spectra_elucidation": "#3F6073",
+        "stargazer": "#AD5C13",
+        "wetlab": "#8A2747",
+    }
+    labels = {"spectra_elucidation": "Spectroscopy", "wetlab": "Wet lab"}
+    fig, ax = plt.subplots(figsize=(lama.TWO_COL_WIDTH, 4.2))
+    columns = range(len(SCAFFOLDS))
+    for column in columns:
+        ax.axvline(column, color="#D6DEE3", lw=0.8, zorder=0)
+
+    endpoints = []
+    for environment, values in scores.items():
+        color = colors[environment]
+        label = labels.get(environment, ENVIRONMENTS[environment])
+        ax.plot(columns, values, color=color, lw=1.35, marker="o", markersize=3.5)
+        end = max(i for i, score in enumerate(values) if not isnan(score))
+        if end == columns[-1]:
+            endpoints.append((values[end], label, color))
+        else:
+            ax.annotate(
+                f"{label} {values[end]:.1f}%",
+                (end, values[end]),
+                xytext=(7, -3),
+                textcoords="offset points",
+                color=color,
+                fontsize=8,
+            )
+
+    mean_color = "#303944"
+    ax.plot(
+        columns,
+        average,
+        color=mean_color,
+        linestyle="--",
+        lw=1.6,
+        marker="o",
+        markersize=4,
+        markerfacecolor="white",
+        zorder=4,
+    )
+    endpoints.append((average[-1], f"{count}-environment mean", mean_color))
+    label_y = 0.0
+    for score, label, color in sorted(endpoints):
+        label_y = max(score, label_y + 6.5)
+        ax.plot(
+            [columns[-1], columns[-1] + 0.18],
+            [score, label_y],
+            color=color,
+            lw=0.6,
+            alpha=0.65,
+            clip_on=False,
+        )
+        ax.text(
+            columns[-1] + 0.21,
+            label_y,
+            f"{label}  {score:.1f}%",
+            ha="left",
+            va="center",
+            color=color,
+            fontsize=8,
+            clip_on=False,
+        )
+
+    ax.set_title("Pass@5 · Claude Opus 4.7", loc="left", fontsize=11, pad=10)
+    ax.set_xticks(columns, SCAFFOLDS.values(), fontsize=9, fontweight="bold")
+    ax.tick_params(axis="x", length=0, pad=9)
+    ax.set_xlim(-0.15, 3.08)
+    ax.set_ylim(0, 105)
+    ax.set_yticks([0, 25, 50, 75, 100], ["0%", "25%", "50%", "75%", "100%"])
+    ax.tick_params(axis="y", length=0, labelsize=8, pad=6)
+    ax.grid(axis="y", color="#ECEFF1", linewidth=0.6)
+    ax.set_axisbelow(True)
+    ax.spines[:].set_visible(False)
+    fig.subplots_adjust(left=0.10, right=0.72, top=0.87, bottom=0.17)
+    fig.text(
+        0.10, 0.035, "AFM has Opus 4.7 results for Native coding and ReAct.", fontsize=8
+    )
+    save(fig, output_path("pass_at_5_scaffold_slopes_all_environments"))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data", type=Path, default=DATA_CSV)
+    args = parser.parse_args()
+    scores = load_scores(args.data)
+    complete = [values for values in scores.values() if not any(map(isnan, values))]
+    average = [mean(values) for values in zip(*complete, strict=True)]
+    lama.get_style("main")
+    plot_examples(scores, average, len(complete))
+    plot_all_environments(scores, average, len(complete))
 
 
 if __name__ == "__main__":
