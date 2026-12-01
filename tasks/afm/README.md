@@ -13,6 +13,21 @@ Keep `--sandbox local` for access to Nanosurf/COM. AFM enforces one task at a ti
 
 Change `--agent`, `--model`, or `--trials` as needed. To run a specific task, add its full ID, such as `--task afm_experiment_level_1_task_1`, with the matching level.
 
+### Denario on Windows
+
+From the repository root, install the Denario extra into the active Python 3.12
+or 3.13 AFM virtual environment and run a single trial from the same Windows
+session as Nanosurf.
+
+```bat
+uv sync --active --inexact --no-dev --extra denario
+corral bench --agent denario --environment afm --task afm_experiment_level_1_task_1 --model openai/gpt-4o --env-kwargs "{\"level\": 1}" --sandbox local --trials 1 --max-parallel 1 --max-attempts 1 --output-dir .corral\afm-runs
+```
+
+The AFM tools continue to control Nanosurf through the managed COM owner.
+Denario's native code runs under the workstation account and can analyze files
+in the trial workspace.
+
 ## Setup
 
 ### Managed acquisition
