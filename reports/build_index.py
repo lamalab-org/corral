@@ -58,6 +58,7 @@ AGENTS = {
     "ai_scientist": "ai-scientist",
     "aiscientist": "ai-scientist",
     "denario": "denario",
+    "epistemic": "epistemic",
 }
 MODELS = {
     "claude-opus-5-5": ("claude-opus-5-5", "anthropic/claude-opus-5-5"),

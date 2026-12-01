@@ -115,3 +115,35 @@ or image bugs fixed since (broken MoLFormer from an unpinned `transformers`,
 the `record_status_starter` loop, `KeyError: 'name'`, `UnboundLocalError`) and
 were rerun on 2026-11-27/28 at `main` 2bd3114b5 (#482 merged, with #518 and
 #519); their Langfuse sessions end in `-rerun`. The other trials are unchanged.
+
+## Epistemic Agent (claude-opus-5-5)
+
+The Epistemic Agent (#502) ran three tasks per level with five trials per task,
+with the default detailed epistemic feedback. Claude Opus 5.5 passed 16 of 30
+trials.
+
+| Level | Passed | Pass@5 | Pass^5 | Reviews | Feedback shown | Held submissions | Report |
+|---|---:|---:|---:|---:|---:|---:|---|
+| 1 | 10/15 | 0.6667 | 0.6667 | 116 | 4 | 0 | [Level 1 report](level_1/epistemic__claude-opus-5-5/report.json.gz) |
+| 2 | 6/15 | 0.5574 | 0.3334 | 81 | 2 | 0 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
+
+Reviews are motif annotations; feedback reached the actor only when a pattern
+was selected and Gemma's explanation confirmed it. The watcher flagged no
+trial. The [neutral-feedback ablation](../../ablations/mini-v2/epistemic-neutral/psychometrics/README.md)
+used the same settings. GPT-6.1 Sol follows after the reruns of the trials
+that failed when its OpenAI key was revoked on 2026-12-01.
+
+Settings: `--agent epistemic` (tool-calling backbone, #502), agent kwargs
+`{"reasoning_effort": "medium", "max_tokens": 128000, "epistemic_feedback": "detailed"}`
+(128,000 is the model's output limit), `--max-iterations 50`, surrender off,
+verbose, evaluation notice off, env kwarg `repl_timeout_minutes: 15`. Docker
+sandbox (2 CPUs, 6 GB, 4096 PIDs; guardrails on, bridge network). Motif
+annotation with the defaults: 0.5 cutoff, tool output trimmed to 6,000
+characters, KnowLine-31B-Gen1 decisions on GPU 0, Gemma-4-31B-it explanations
+on GPU 5. The annotator ran in the trusted controller and reached both servers
+through `scripts/annotations/relay_docker_annotation.py`. Code: #502 at
+c13f82614 with `main` merged locally (a234916b7; task code and the mini-v2
+subset identical to `main`), image `corral-psychometrics:epi-a234916b7`
+(`docker/benchmark.Dockerfile`, Langfuse included). Run 2026-11-30/12-01, up to
+15 trials at a time. The REPL's pandas thread error (#521) is kept, as in the
+other mini-v2 runs. Single-trial runs merged with `scripts/merge_trial_reports.py`.
