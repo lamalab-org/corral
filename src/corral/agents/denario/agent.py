@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import contextlib
 import json
 import os
-import signal
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,6 +16,7 @@ import httpx
 
 from corral.agents._transcript import event_clock
 from corral.agents.base_agent import BaseAgent, _UsageAccumulator
+from corral.agents.denario._executor import stop_worker
 from corral.agents.denario._workflow import completed_context
 from corral.agents.schema import AgentOutcome
 from corral.agents.session import AgentSessionCapabilities
@@ -39,53 +38,18 @@ _WORKER_FILES = {
 }
 
 
-class DenarioCodeExecutor:
-    """Run a batch of Denario code blocks inside Corral's restricted tool worker."""
-
-    @staticmethod
-    def execute(*, blocks, work_dir, timeout, execution_policies):
-        from autogen.coding import CodeBlock, LocalCommandLineCodeExecutor
-        from autogen.coding.utils import _get_file_name_from_content
-
-        root = Path.cwd()
-        directory = (root / work_dir).resolve()
-        if not directory.is_relative_to(root):
-            raise ValueError("Denario execution directory must be inside the workspace")
-        executor = LocalCommandLineCodeExecutor(
-            work_dir=directory, timeout=timeout, execution_policies=execution_policies
-        )
-        try:
-            # The SDK executor saves each block to the path in its
-            # `# filename:` comment without creating parent directories, so a
-            # name like `scripts/run.py` fails before the code can run, and
-            # the failure ends the Denario run. Create them here, as a file
-            # write tool would. The parser rejects paths outside `directory`;
-            # the executor reports those itself.
-            directory.mkdir(parents=True, exist_ok=True)
-            for block in blocks:
-                try:
-                    name = _get_file_name_from_content(block["code"], directory)
-                except ValueError:
-                    continue
-                if name is not None:
-                    (directory / name).parent.mkdir(parents=True, exist_ok=True)
-            result = executor.execute_code_blocks(
-                [CodeBlock(**block) for block in blocks]
-            )
-        except Exception as exc:
-            return {"error": f"{type(exc).__name__}: {exc}"}
-        return result.model_dump()
-
-
 class DenarioAgent(BaseAgent):
     """Use Denario idea/method generation and its CMBagent experiment loop.
 
     Corral supplies tools, durable observations, and a request budget. Denario
-    owns planning, handoffs, code execution, review, and retries. Its local code
-    executor requires Corral's Docker sandbox; it is never run on the host.
+    owns planning, handoffs, code execution, review, and retries. With Docker
+    guardrails enabled, code executes under a separate restricted identity.
+    Local runs use a subprocess under the host account.
     """
 
-    session_capabilities = AgentSessionCapabilities(native_workspace=True)
+    session_capabilities = AgentSessionCapabilities(
+        native_workspace=True, local_native_workspace=True
+    )
 
     def __init__(
         self,
@@ -242,7 +206,7 @@ class DenarioAgent(BaseAgent):
         if workspace is None:
             return outcome(
                 "harness_failure",
-                "Native Denario requires Corral's Docker sandbox. Use corral bench --sandbox docker --build-sandbox-image.",
+                "Native Denario requires a trial workspace.",
             )
         if session.get_agent_state("denario"):
             return outcome(
@@ -258,7 +222,8 @@ class DenarioAgent(BaseAgent):
                 "harness_failure",
                 "Native Denario requires a text task description; multimodal task prompts are not supported.",
             )
-        project = Path(workspace) / f"denario-{uuid4().hex}"
+        workspace = Path(workspace).resolve()
+        project = workspace / f"denario-{uuid4().hex}"
         project.mkdir(parents=True)
         metadata["project_dir"] = str(project)
         config = {
@@ -525,11 +490,15 @@ class DenarioAgent(BaseAgent):
             process = await asyncio.create_subprocess_exec(
                 *self._worker_command(),
                 cwd=workspace,
-                env={**public_worker_environment(), "PYTHONPATH": runtime.name},
+                env={
+                    **public_worker_environment(),
+                    "PYTHONPATH": runtime.name,
+                    "PYTHONUTF8": "1",
+                },
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
+                start_new_session=os.name == "posix",
                 limit=64 * 1024 * 1024,
             )
             drain = asyncio.create_task(drain_logs())
@@ -544,9 +513,7 @@ class DenarioAgent(BaseAgent):
             return outcome("agent_failure", concise_error_message(exc))
         finally:
             if process is not None:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-                await process.wait()
+                await stop_worker(process)
             if drain is not None:
                 await drain
             runtime.cleanup()

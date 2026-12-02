@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -37,7 +38,8 @@ async def start_session(
             branch_id="main",
             based_on_hash=None,
             author=runtime,
-            event=environment.initial_event(
+            event=await asyncio.to_thread(
+                environment.initial_event,
                 execution_id=execution_id,
                 actor_id=actor_id,
                 started_at=datetime.now(timezone.utc),
@@ -54,7 +56,9 @@ async def start_session(
             branch_id="main",
             based_on_hash=root.hash,
             author=runtime,
-            event=environment.configure(await store.materialize("main")),
+            event=await asyncio.to_thread(
+                environment.configure, await store.materialize("main")
+            ),
         )
     )
     await store.append(

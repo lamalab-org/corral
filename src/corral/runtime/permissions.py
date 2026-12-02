@@ -579,6 +579,18 @@ def public_worker_environment() -> dict[str, str]:
             "CORRAL_REPL_ADDRESS_SPACE_BYTES",
             "PATH",
             "PYTHONPATH",
+            # Windows needs the system root for side-by-side DLL loading and
+            # the command interpreter and profile paths for local SDKs.
+            "SYSTEMROOT",
+            "WINDIR",
+            "SYSTEMDRIVE",
+            "COMSPEC",
+            "PATHEXT",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
             "REQUESTS_CA_BUNDLE",
             "SSL_CERT_FILE",
         )
