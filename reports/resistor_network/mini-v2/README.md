@@ -154,3 +154,7 @@ Motif annotation settings described above.
 
 The refusal watcher flagged zero responses. The source run used local
 traces, which are included in the compressed reports.
+
+## Epistemic Agent with neutral feedback
+
+The [neutral-feedback ablation](../../ablations/mini-v2/epistemic-neutral/resistor_network/README.md) includes GPT-6.1 Sol (30/30 passed) and Claude Opus 5.5 (26/30 passed). The collection README records refusal counts by model and level.

@@ -132,3 +132,7 @@ The per-level reports preserve the original execution IDs, conversations,
 motif reviews, tool calls, and scores. The local trace browser can open both
 compressed reports.
 [Level 2 provenance](level_2/epistemic__gpt-6.1-sol/provenance.json) · [Level 3 provenance](level_3/epistemic__gpt-6.1-sol/provenance.json)
+
+## Epistemic Agent with neutral feedback
+
+The [neutral-feedback ablation](../../ablations/mini-v2/epistemic-neutral/retrosynthesis/README.md) includes GPT-6.1 Sol (17/30 passed) and Claude Opus 5.5 (0/30 passed). The collection README records refusal counts by model and level.

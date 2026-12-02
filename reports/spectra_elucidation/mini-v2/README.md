@@ -148,3 +148,7 @@ refusals.
 |---|---:|---:|---:|---|
 | 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__gpt-6.1-sol/report.json.gz) |
 | 2 | 13/15 | 0.9966 | 0.6926 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
+
+## Epistemic Agent with neutral feedback
+
+The [neutral-feedback ablation](../../ablations/mini-v2/epistemic-neutral/spectra_elucidation/README.md) includes GPT-6.1 Sol (29/30 passed) and Claude Opus 5.5 (16/30 passed). The collection README records refusal counts by model and level.

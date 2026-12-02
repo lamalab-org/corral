@@ -39,6 +39,7 @@ from corral.epistemic_analysis.explanations import (
     parse_explanations,
 )
 from corral.epistemic_analysis.live_checks import live_selection_policy
+from corral.epistemic_analysis.live_window import WINDOW_GUIDANCE, fit_live_window
 from corral.epistemic_analysis.scheduling import rolling_map
 from corral.epistemic_analysis.schema import content_hash
 from corral.epistemic_analysis.storage import atomic_save, read_record, save_record
@@ -50,6 +51,14 @@ DEFAULT_PROFILE = Path("reports/trace_checks/infrastructure/profile.json")
 DEFAULT_ANNOTATION_MODEL = "PelaAI/KnowLine-31B-Gen1"
 ACTIVE_PROBABILITY_CUTOFF = 0.5
 DEFAULT_CHAT_MODEL = "google/gemma-4-31B-it"
+
+
+def _live_questions(checks, windowed):
+    questions = {check.name: check.question() for check in checks}
+    if windowed:
+        for question in questions.values():
+            question["instructions"] += "\n\n" + WINDOW_GUIDANCE
+    return questions
 
 
 @dataclass(frozen=True)
@@ -974,7 +983,7 @@ class LocalAnnotator:
         return AnnotationConfig(self.model, **self._graph_options)
 
     async def _assess_patterns(
-        self, questions, checks, trajectory, task, available_tools
+        self, questions, checks, trajectory, task, available_tools, *, window=None
     ):
         from corral.epistemic_analysis.live_checks import GROUNDED_LIVE_VERIFICATION
         from corral.epistemic_analysis.patterns import DESCRIPTIVE_ANTIPATTERNS
@@ -986,7 +995,7 @@ class LocalAnnotator:
         answers = await questions.evaluate(
             self.model,
             state,
-            {c.name: c.question() for c in checks},
+            _live_questions(checks, window is not None),
             max_request_tokens=self.config.max_request_tokens,
         )
         # KnowLine supplies the full choice distribution. The compatible chat
@@ -1014,7 +1023,8 @@ class LocalAnnotator:
             try:
                 await provider.preflight()
                 body = provider.chat_body(
-                    GROUNDED_LIVE_VERIFICATION,
+                    GROUNDED_LIVE_VERIFICATION
+                    + ("\n\n" + WINDOW_GUIDANCE if window is not None else ""),
                     {
                         **state,
                         "messages": [
@@ -1061,6 +1071,13 @@ class LocalAnnotator:
                     names,
                     source_messages=trajectory,
                 )
+                if window is not None:
+                    indices = window["retained_message_indices"]
+                    for item in verified.values():
+                        if item["supported"]:
+                            for key in ("assistant_message_id", "tool_message_id"):
+                                if key in item and item[key] >= 0:
+                                    item[key] = indices[item[key]]
             except Exception as exc:
                 _save_verifier_failure(
                     questions.output, attempt, exchange, type(exc).__name__
@@ -1133,6 +1150,28 @@ class LocalMotifAnnotator(LocalAnnotator):
 
     default_artifact_dir = ".corral/online-motif"
 
+    async def _fit_window(self, client, patterns, trajectory, available_tools):
+        provider = client.provider
+        selected = _live_questions(patterns, windowed=True)
+        context = current_context()
+        limit = (
+            context.config.max_request_tokens
+            if context is not None
+            else self.config.max_request_tokens
+        )
+
+        async def fits(messages):
+            state = {"messages": messages}
+            if available_tools is not None:
+                state["available_tools"] = available_tools
+            state["trace_context"] = client.public_context
+            body = provider.question_body(self.model, state, selected)
+            return (
+                not limit or await provider.count(body) <= limit
+            ) and await provider.fits(body)
+
+        return await fit_live_window(trajectory, self.review_cap, fits)
+
     async def annotate(self, messages, *, task="", checks=(), available_tools=None):
         from corral.epistemic_analysis.annotation_transcript import scientific_messages
         from corral.epistemic_analysis.motifs import MOTIFS
@@ -1144,18 +1183,30 @@ class LocalMotifAnnotator(LocalAnnotator):
         patterns = [m for m in MOTIFS if m.name not in live_names] + list(checks)
         config = self.provider_config
         provider = create_provider(config, **self._relay_options(config))
+        window = None
         try:
             await provider.preflight()
             questions = GraphQuestionClient(
                 provider, self.artifact_root / uuid4().hex, {"task": task}, reuse=False
             )
-            assessments, verification = await self._assess_patterns(
-                questions,
-                patterns,
-                review_messages(trajectory, self.review_cap),
-                task,
-                available_tools,
-            )
+            try:
+                assessments, verification = await self._assess_patterns(
+                    questions,
+                    patterns,
+                    review_messages(trajectory, self.review_cap),
+                    task,
+                    available_tools,
+                )
+            except RequestBudgetExceeded:
+                fitted = await self._fit_window(
+                    questions, patterns, trajectory, available_tools
+                )
+                if fitted is None:
+                    raise
+                excerpt, window = fitted
+                assessments, verification = await self._assess_patterns(
+                    questions, patterns, excerpt, task, available_tools, window=window
+                )
         finally:
             await provider.close()
         return EpistemicReport(
@@ -1165,7 +1216,11 @@ class LocalMotifAnnotator(LocalAnnotator):
             trajectory_sha256=content_hash(trajectory),
             assessments=assessments,
             usage=self._usage(questions, verification),
-            raw_response={"backend": "motif", "requests": questions.exchanges},
+            raw_response={
+                "backend": "motif",
+                "requests": questions.exchanges,
+                **({"review_window": window} if window is not None else {}),
+            },
             raw_explanation_response=verification,
             selection_policy={
                 "backend": "motif",

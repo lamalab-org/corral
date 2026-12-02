@@ -495,6 +495,72 @@ async def test_local_motif_reviews_tool_excerpts_without_extracting_graph(
     assert trajectory[1]["content"] == output
 
 
+@pytest.mark.anyio
+async def test_live_motif_fits_recent_turns_after_context_overflow(
+    monkeypatch, tmp_path
+):
+    from corral.epistemic_analysis.annotators.local import (
+        GraphQuestionClient,
+        LocalMotifAnnotator,
+    )
+    from corral.epistemic_analysis.budget import RequestBudgetExceeded
+    from corral.epistemic_analysis.live_window import WINDOW_GUIDANCE
+
+    def turn(text, call_id, result):
+        return [
+            {"role": "assistant", "content": text, "tool_calls": [{"id": call_id}]},
+            {"role": "tool", "content": result, "tool_call_id": call_id},
+        ]
+
+    messages = [
+        *turn("Initial hypothesis", "call_1", "baseline"),
+        *turn(None, "call_2", "reference value"),
+        *turn("Unrelated measurement", "call_3", "x" * 10000),
+        *turn("Repeat measurement", "call_4", "second result"),
+        {
+            "role": "assistant",
+            "name": "submission_proposal",
+            "content": "The result agrees with `reference value`.",
+        },
+    ]
+
+    def fits(state):
+        return (
+            state["trace_context"] == {"task": "Measure length"}
+            and state["available_tools"] == ["measure"]
+            and sum(len(m["content"] or "") for m in state["messages"]) < 400
+        )
+
+    async def provider_fits(self, body):
+        assert all(
+            WINDOW_GUIDANCE in q["instructions"] for q in body["questions"].values()
+        )
+        return fits(body["state"])
+
+    async def evaluate(self, model, state, questions, **kwargs):
+        if not fits({**state, "trace_context": self.public_context}):
+            raise RequestBudgetExceeded({"backend": "graph"})
+        return {name: {"choice": "absent", "confidence": 1.0} for name in questions}
+
+    monkeypatch.setattr(KnowLineClient, "preflight", AsyncMock())
+    monkeypatch.setattr(KnowLineClient, "fits", provider_fits)
+    monkeypatch.setattr(GraphQuestionClient, "evaluate", evaluate)
+    reviewer = LocalMotifAnnotator(
+        artifact_dir=tmp_path,
+        provider_config=asdict(config()),
+        include_explanations=False,
+    )
+    report = await reviewer.annotate(
+        messages, task="Measure length", available_tools=["measure"]
+    )
+    assert report.message_count == 9
+    assert report.raw_response["review_window"] == {
+        "retained_message_indices": [0, 1, 2, 3, 6, 7, 8],
+        "omitted_message_count": 2,
+        "tool_output_max_chars": 6000,
+    }
+
+
 def test_live_findings_require_the_assistants_own_claim_and_an_opportunity_to_respond():
     from corral.epistemic_analysis.explanations import parse_explanations
 

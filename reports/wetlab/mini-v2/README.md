@@ -73,7 +73,10 @@ scores. Motif annotation used a
 0.5 cutoff and trimmed tool outputs to 6,000 characters. KnowLine-31B-Gen1
 made decisions on GPU 0 and Gemma-4-31B-it supplied explanations on GPU 5.
 
-The [GPT-6.1 Sol neutral-feedback ablation](../../ablations/mini-v2/epistemic-neutral/wetlab/README.md)
-passed 15/15 trials at each level, with explanations disabled.
+The [neutral-feedback ablation](../../ablations/mini-v2/epistemic-neutral/wetlab/README.md)
+includes both models. GPT-6.1 Sol passed 15/15 trials at each level with
+explanations disabled. Claude Opus 5.5 passed 13/15 at Level 2 and 12/15 at
+Level 3 with GPU 5 explanations enabled. Provider refusals affected only
+one Claude trial per level, including the default retry on each trial.
 
 [Run index](runs.csv) · [Trial index](trials.csv)
