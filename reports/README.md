@@ -25,9 +25,8 @@ Mini versions identify subset releases, separate from the full benchmark:
 inference optimization, Psychometrics, resistor network, retrosynthesis,
 spectra elucidation and wetlab. AFM additionally includes two supplementary
 AI Scientist runs (30 trials), bringing its mini-v2 collection to 38 runs /
-570 trials. [Stargazer Mini v2](stargazer/mini-v2/) includes Epistemic Agent
-runs with Claude Opus 5.5 and GPT-6.1 Sol on the refreshed task selection from
-#523. Supplementary runs are documented in their collection READMEs.
+570 trials. The [Stargazer mini-v2 collection](stargazer/mini-v2/) uses the
+refreshed Level 1 bank and includes supplementary Epistemic Agent runs.
 Run dates and source commits belong in metadata and provenance, not collection names.
 
 Each mini version has its own Hugging Face datasets, not the October ones:
