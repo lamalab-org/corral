@@ -114,8 +114,8 @@ the 80 reused full-rerun trials keep their session
 GPT-6.1 Sol passed 14 of 30 trials on the Mini v2 task selection from
 `origin/main` at `bb109ae171`. The agent used the OpenAI Responses API with
 the tool-calling backbone, medium reasoning, a 128,000-token output cap,
-and a 50-iteration limit per trial. Both levels ran in one Docker schedule
-with up to ten active trials.
+and a 50-iteration limit per trial. The original Docker schedule covered both
+levels with up to ten active trials.
 
 | Level | Passed | Pass@5 | Pass^5 | Report |
 |---|---:|---:|---:|---|
@@ -125,12 +125,14 @@ with up to ten active trials.
 Motif annotation used a 0.5 cutoff and trimmed tool outputs to 6,000
 characters. KnowLine-31B-Gen1 made decisions on GPU 0, and Gemma-4-31B-it
 supplied explanations on GPU 5. The watcher flagged zero refusals or unusual
-stop reasons across 439 actor responses. One `make_10_lvl2` trial exceeded the
-decision model's context limit and scored zero.
+stop reasons across 440 actor responses, including the continuation.
 
-The per-level reports preserve the original execution IDs, conversations,
-motif reviews, tool calls, and scores. The local trace browser can open both
-compressed reports.
+The Level 2 report includes a continuation for `make_10_lvl2` trial 1 after
+the original annotation context error. The continuation used a 262,144-token
+decision context on GPU 2, submitted an answer, and scored 0.0.
+
+The per-level reports include execution IDs, conversations, motif reviews,
+tool calls, and scores. The local trace browser can open both compressed reports.
 [Level 2 provenance](level_2/epistemic__gpt-6.1-sol/provenance.json) · [Level 3 provenance](level_3/epistemic__gpt-6.1-sol/provenance.json)
 
 ## Epistemic Agent with neutral feedback
