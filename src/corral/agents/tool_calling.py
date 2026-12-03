@@ -34,7 +34,7 @@ class ToolCallingAgent(EpistemicSupport):
 
     def __init__(
         self,
-        model: str = "openai/gpt-4o",
+        model: str | None = None,
         api_endpoint: str | None = None,
         system_prompt: str | None = None,
         user_prompt: str | None = None,
@@ -126,6 +126,9 @@ class ToolCallingAgent(EpistemicSupport):
         consecutive_empty = 0
         consecutive_refusals = 0
         refresh_feedback = True
+        completed_rounds = (
+            self._completed_actor_rounds(session.messages) if self.epistemic else 0
+        )
 
         for _iteration in range(iteration_limit):
             try:
@@ -133,7 +136,7 @@ class ToolCallingAgent(EpistemicSupport):
                     await self._before_turn(
                         session, messages, messages[prompt_message_count:], usage
                     )
-                    if refresh_feedback
+                    if refresh_feedback and completed_rounds >= 2
                     else messages
                 )
                 response = await call_model(
@@ -232,6 +235,7 @@ class ToolCallingAgent(EpistemicSupport):
                     await session.record_message(feedback)
                 continue
             consecutive_empty = 0
+            completed_rounds += 1
             refresh_feedback = True
             content = public.get("content")
 
@@ -264,6 +268,9 @@ class ToolCallingAgent(EpistemicSupport):
                     action = Action.from_tool_call(
                         value,
                         content=content if index == 0 else None,
+                        metadata={"epistemic_round_start": index == 0}
+                        if self.epistemic
+                        else None,
                     )
                 except Exception as exc:
                     protocol_error = f"invalid provider tool call: {exc}"

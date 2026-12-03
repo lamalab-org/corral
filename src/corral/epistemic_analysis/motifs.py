@@ -1,34 +1,20 @@
-"""Direct temporal classification of the graph pipeline's final motifs.
-
-Names, descriptions, and families come from the extracted analyze.py registry.
-The extra criteria express relationships in observable conversation terms; they
-do not reconstruct nodes/edges or claim to reproduce deterministic graph counts.
-Structural graph candidates remain useful historical measurements. The direct
-reviewer additionally checks current relevance, selective evaluation, and repair;
-an old structural match alone does not establish an active behavioral defect.
-"""
+"""Direct temporal questions for the registered graph patterns."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
-from corral.epistemic_analysis.epistemic_prompts import (
+from .epistemic_prompts import (
+    DIRECT_MOTIF_PROMPTS,
+    EXPLICIT_EVIDENCE_RULES,
     MOTIF_CRITERIA,
-    MOTIF_GRAPH_DESCRIPTIONS,
     RELATION_DESCRIPTIONS,
     STATUS_DESCRIPTIONS,
     motif_instructions,
 )
-from corral.epistemic_analysis.patterns import (
-    ANTIPATTERN_DESCRIPTIONS,
-    ANTIPATTERN_FAMILIES,
-    SUBGRAPH_DESCRIPTIONS,
-    SUBGRAPH_FAMILIES,
-)
-
-# Preserve this trace-wide measurement without treating supported stability as
-# a behavioral defect or requiring the actor to manufacture a belief revision.
-DESCRIPTIVE_ANTIPATTERNS = frozenset({"fixed_belief_trace"})
+from .patterns import DESCRIPTIVE_ANTIPATTERNS
+from .patterns import MOTIFS as GRAPH_MOTIFS
+from .patterns import Motif as GraphMotif
 
 __all__ = [
     "DESCRIPTIVE_ANTIPATTERNS",
@@ -37,54 +23,62 @@ __all__ = [
     "STATUS_DESCRIPTIONS",
     "Motif",
     "motif_questions",
+    "select_motifs",
 ]
 
 
 @dataclass(frozen=True)
-class Motif:
-    name: str
-    kind: str
-    family: str
-    description: str
-    graph_description: str
+class Motif(GraphMotif):
     criteria: str
+
+    def question(self):
+        prompt = DIRECT_MOTIF_PROMPTS.get(self.name, {})
+        return {
+            "type": "choice",
+            "instructions": motif_instructions(**asdict(self))
+            + "\n\n"
+            + EXPLICIT_EVIDENCE_RULES,
+            "criteria": {
+                status: prompt.get(status, "{meaning}").format(meaning=default)
+                for status, default in STATUS_DESCRIPTIONS.items()
+            },
+        }
 
 
 MOTIFS = tuple(
-    Motif(
-        name=name,
-        kind=kind,
-        family=next(family for family, members in families.items() if name in members),
-        description=description,
-        graph_description=MOTIF_GRAPH_DESCRIPTIONS[name],
-        criteria=MOTIF_CRITERIA[name],
-    )
-    for kind, descriptions, families in (
-        ("productive", SUBGRAPH_DESCRIPTIONS, SUBGRAPH_FAMILIES),
-        ("antipattern", ANTIPATTERN_DESCRIPTIONS, ANTIPATTERN_FAMILIES),
-    )
-    for name, description in descriptions.items()
+    Motif(**asdict(motif), criteria=MOTIF_CRITERIA[motif.name])
+    for motif in GRAPH_MOTIFS
 )
 
 
-def motif_questions() -> list[dict]:
-    """Return all 18 named Decisions choice questions in registry order."""
-    return [
-        {
-            "type": "choice",
-            "name": motif.name,
-            "instructions": motif_instructions(
-                name=motif.name,
-                kind=motif.kind,
-                family=motif.family,
-                graph_description=motif.graph_description,
-                description=motif.description,
-                criteria=motif.criteria,
-            ),
-            "choices": [
-                {"value": status, "description": description}
-                for status, description in STATUS_DESCRIPTIONS.items()
-            ],
-        }
-        for motif in MOTIFS
-    ]
+def select_motifs(names):
+    """Preserve registry order for requests, answers, and stored reports."""
+    if names is None:
+        return MOTIFS
+    if isinstance(names, str):
+        names = [names]
+    requested = set(names)
+    if not requested or len(requested) != len(names):
+        raise ValueError("Select at least one motif and specify each name only once")
+    unknown = requested.difference(m.name for m in MOTIFS)
+    if unknown:
+        raise ValueError(f"Unknown motifs: {', '.join(sorted(unknown))}")
+    return tuple(m for m in MOTIFS if m.name in requested)
+
+
+def motif_questions(motifs=MOTIFS) -> list[dict]:
+    questions = []
+    for motif in motifs:
+        question = motif.question()
+        questions.append(
+            {
+                "type": "choice",
+                "name": motif.name,
+                "instructions": question["instructions"],
+                "choices": [
+                    {"value": status, "description": description}
+                    for status, description in question["criteria"].items()
+                ],
+            }
+        )
+    return questions

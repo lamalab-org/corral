@@ -629,6 +629,13 @@ uv run corral bench \
   --agent-kwargs '{"epistemic_model":"gpt-6-luna"}'
 ```
 
+For the neutral feedback ablation, pass `epistemic_feedback="neutral"` or include
+`"epistemic_feedback":"neutral"` in `--agent-kwargs`. Annotation and submission
+review still run and store their full results. When a report finds an actionable
+pattern, the only feedback is “Are you sure this is the correct reasoning?”
+Both modes hold flagged submissions for review and resubmission.
+Detailed feedback is the default.
+
 Set `OPENAI_API_KEY` for the classifier. Its connection can be configured with
 `epistemic_api_key` and `epistemic_base_url`, independently of the actor's
 `api_endpoint`. The [Decisions API](https://developers.openai.com/api/reference/python/resources/decisions/methods/create)

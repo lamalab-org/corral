@@ -256,3 +256,43 @@ target. Without it, the first L1 smoke trial crashed when the agent wrote
 `corral-inference_opt:denario-6cb3563bb` (`docker/benchmark.Dockerfile`,
 `CORRAL_EXTRAS=denario`). Run 2026-11-29/30, three trials per level at a time.
 Single-trial runs merged with `scripts/merge_trial_reports.py`.
+
+## Epistemic Agent (claude-opus-5-5, gpt-6.1-sol)
+
+The Epistemic Agent (#502) ran three tasks per level with five trials per task and
+model, with the default detailed epistemic feedback. Claude Opus 5.5 passed 12 of 30 trials, GPT-6.1 Sol passed 12 of 30 trials.
+
+| Model | Level | Passed | Pass@5 | Pass^5 | Reviews | Feedback shown | Held submissions | Report |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| Claude Opus 5.5 | 1 | 12/15 | 0.9997 | 0.3277 | 170 | 2 | 0 | [Level 1 report](level_1/epistemic__claude-opus-5-5/report.json.gz) |
+| Claude Opus 5.5 | 2 | 0/15 | 0.0000 | 0.0000 | 239 | 2 | 0 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
+| GPT-6.1 Sol | 1 | 12/15 | 0.9965 | 0.4685 | 311 | 0 | 0 | [Level 1 report](level_1/epistemic__gpt-6.1-sol/report.json.gz) |
+| GPT-6.1 Sol | 2 | 0/15 | 0.0000 | 0.0000 | 353 | 0 | 0 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
+
+Reviews are motif annotations; feedback reached the actor only when a pattern was
+selected and Gemma's explanation confirmed it, and no submission was held. The
+watcher flagged no refusal, empty response or unusual stop reason in the final trials.
+The [neutral-feedback ablation](../../ablations/mini-v2/epistemic-neutral/inference_opt/README.md)
+used the same settings.
+
+Technical reruns (2026-12-01): 61 GPT-6.1 Sol trials across both feedback arms first failed when the
+OpenAI key was revoked at about 01:15 UTC ("Your API key has been invalidated", or "a terminal agent
+run cannot record turns" for trials in flight), and two Claude Opus 5.5 inference_opt Level 2 trials
+were stopped by Anthropic's content filter (`finish_reason='content_filter'`, after the agent's one
+retry). All 63 were rerun with the same code, images and settings and completed without errors; the
+failed attempts are kept outside the repository.
+
+Settings: `--agent epistemic` (tool-calling backbone, #502), agent kwargs
+`{"reasoning_effort": "medium", "max_tokens": 128000, "epistemic_feedback": "detailed"}`
+(128,000 is both models' output limit), `--max-iterations 50`, surrender off,
+verbose, evaluation notice off, `--sandbox-env OPENROUTER_API_KEY` (students on OpenRouter). Docker sandbox (2 CPUs, 6 GB,
+4096 PIDs; guardrails on, bridge network). Motif annotation with the defaults:
+0.5 cutoff, tool output trimmed to 6,000 characters, KnowLine-31B-Gen1 decisions
+on GPU 0, Gemma-4-31B-it explanations on GPU 5. The annotator ran in the trusted
+controller and reached both servers through
+`scripts/annotations/relay_docker_annotation.py`. Code: #502 at c13f82614 with
+`main` merged locally (a234916b7; task code and the mini-v2 subset identical to
+`main`), image `corral-inference_opt:epi-a234916b7` (`docker/benchmark.Dockerfile`,
+Langfuse included). Run 2026-11-30/12-01, 10–15 trials at a time. Langfuse
+sessions `inference_opt-mini-v2-epistemic-detailed-l<L>-<model>`. Single-trial runs merged
+with `scripts/merge_trial_reports.py`.

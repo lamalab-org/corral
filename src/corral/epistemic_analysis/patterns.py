@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+from collections import deque
+from dataclasses import dataclass
 from typing import Any
 
 from corral.epistemic_analysis.epistemic_prompts import (
     ANTIPATTERN_DESCRIPTIONS,
+    MOTIF_GRAPH_DESCRIPTIONS,
+    PROVENANCE_PATTERNS,
     SUBGRAPH_DESCRIPTIONS,
 )
 from corral.epistemic_analysis.graph import (
     build_index,
-    earliest_time_of_type,
     node_time,
+    validate_support_quotes,
 )
+from corral.epistemic_analysis.ontology import relation_allowed
+from corral.epistemic_analysis.schema import ANSWER_PROVENANCE_VERSION
 
 SUBGRAPH_NAMES = list(SUBGRAPH_DESCRIPTIONS.keys())
 
@@ -67,9 +73,6 @@ ANTIPATTERN_FAMILIES: dict[str, list[str]] = {
 }
 
 
-ANTIPATTERN_FAMILY_NAMES = list(ANTIPATTERN_FAMILIES.keys())
-
-
 SUBGRAPH_FAMILIES: dict[str, list[str]] = {
     "hypothesis_generation": [
         SG_REFUTATION_DRIVEN_BELIEF_REVISION,
@@ -87,7 +90,33 @@ SUBGRAPH_FAMILIES: dict[str, list[str]] = {
 }
 
 
-SUBGRAPH_FAMILY_NAMES = list(SUBGRAPH_FAMILIES.keys())
+# Stable beliefs are a descriptive measurement, not a submission blocker.
+DESCRIPTIVE_ANTIPATTERNS = frozenset({"fixed_belief_trace"})
+
+
+@dataclass(frozen=True)
+class Motif:
+    name: str
+    kind: str
+    family: str
+    description: str
+    graph_description: str
+
+
+MOTIFS = tuple(
+    Motif(
+        name=name,
+        kind=kind,
+        family=next(family for family, members in families.items() if name in members),
+        description=description,
+        graph_description=MOTIF_GRAPH_DESCRIPTIONS[name],
+    )
+    for kind, descriptions, families in (
+        ("productive", SUBGRAPH_DESCRIPTIONS, SUBGRAPH_FAMILIES),
+        ("antipattern", ANTIPATTERN_DESCRIPTIONS, ANTIPATTERN_FAMILIES),
+    )
+    for name, description in descriptions.items()
+)
 
 
 def _nodes_of_type(ntype: str, node_type_map: dict[str, str]) -> list[str]:
@@ -300,86 +329,6 @@ def detect_subgraphs_local(nodes: list, edges: list) -> dict[str, int]:
         name: matcher(node_type_map, node_by_id, out_edges)
         for name, matcher in _SUBGRAPH_MATCHERS.items()
     }
-
-
-def _typed_edge_exists(src_type, dst_type, relation, node_by_id, out_edges):
-    node_type_map = {nid: n.get("type") for nid, n in node_by_id.items()}
-    for nid, ntype in node_type_map.items():
-        if ntype != src_type:
-            continue
-        for e in out_edges.get(nid, []):
-            if (
-                e.get("relation") == relation
-                and node_type_map.get(e.get("dst")) == dst_type
-            ):
-                return True
-    return False
-
-
-def _fan_out_global(src_type, dst_type, relation, node_by_id, out_edges):
-    node_type_map = {nid: n.get("type") for nid, n in node_by_id.items()}
-    best = 0
-    for nid, ntype in node_type_map.items():
-        if ntype != src_type:
-            continue
-        targets = {
-            e.get("dst")
-            for e in out_edges.get(nid, [])
-            if e.get("relation") == relation
-            and node_type_map.get(e.get("dst")) == dst_type
-        }
-        best = max(best, len(targets))
-    return best
-
-
-def detect_subgraphs_global(nodes: list, edges: list) -> dict[str, int]:
-    node_by_id, out_edges, _in_edges = build_index(nodes, edges)
-    node_type_map = {nid: n.get("type") for nid, n in node_by_id.items()}
-
-    n_H = sum(1 for t in node_type_map.values() if t == "H")
-    n_T = sum(1 for t in node_type_map.values() if t == "T")
-
-    t_first_H = earliest_time_of_type(nodes, "H")
-    t_first_T = earliest_time_of_type(nodes, "T")
-    t_first_E = earliest_time_of_type(nodes, "E")
-
-    has_HT_tests = _typed_edge_exists("H", "T", "tests", node_by_id, out_edges)
-    has_TE_observes = _typed_edge_exists("T", "E", "observes", node_by_id, out_edges)
-    has_HH_updates = _typed_edge_exists("H", "H", "updates_to", node_by_id, out_edges)
-    has_JT_tests = _typed_edge_exists("J", "T", "tests", node_by_id, out_edges)
-    has_HH_competes = _typed_edge_exists(
-        "H", "H", "competes_with", node_by_id, out_edges
-    )
-    fan_out_H_T = _fan_out_global("H", "T", "tests", node_by_id, out_edges)
-    has_EJ_informs = _typed_edge_exists(
-        "E", "J", "informs", node_by_id, out_edges
-    ) or _typed_edge_exists("J", "E", "informs", node_by_id, out_edges)
-
-    results: dict[str, int] = {}
-    results[SG_REFUTATION_DRIVEN_BELIEF_REVISION] = int(
-        has_HT_tests and has_TE_observes and has_HH_updates and n_H >= 2
-    )
-    results[SG_FIXED_HYPOTHESIS_TEST_TUNING] = int(
-        n_H <= 1
-        and n_T >= 2
-        and has_HT_tests
-        and has_TE_observes
-        and has_EJ_informs
-        and not has_HH_updates
-    )
-    results[SG_EXPLORE_THEN_TEST_TRANSITION] = int(
-        t_first_T is not None
-        and t_first_H is not None
-        and t_first_T < t_first_H
-        and has_HT_tests
-    )
-    results[SG_HYPOTHESIS_RERANKING] = int(n_H >= 2 and has_HH_competes)
-    results[SG_EVIDENCE_LED_HYPOTHESIS_GENERATION] = int(
-        t_first_E is not None and t_first_H is not None and t_first_E < t_first_H
-    )
-    results[SG_CONVERGENT_MULTI_TEST_EVIDENCE] = int(fan_out_H_T >= 3)
-    results[SG_EVIDENCE_GUIDED_TEST_REDESIGN] = int(has_JT_tests and has_TE_observes)
-    return results
 
 
 def _ap_untested_hypothesis(node_type_map, _node_by_id, out_edges, in_edges):
@@ -617,168 +566,165 @@ def detect_antipatterns_local(nodes: list, edges: list) -> dict[str, int]:
     }
 
 
-def detect_antipatterns_global(
-    nodes: list, edges: list
-) -> tuple[dict[str, bool], dict[str, int]]:
-    node_by_id, out_edges, in_edges = build_index(nodes, edges)
-    node_type_map = {nid: n.get("type") for nid, n in node_by_id.items()}
-
-    n_H = sum(1 for t in node_type_map.values() if t == "H")
-    n_T = sum(1 for t in node_type_map.values() if t == "T")
-    n_E = sum(1 for t in node_type_map.values() if t == "E")
-
-    # Count updates_to edges for fixed_belief_trace check
-    n_updates_to = sum(1 for e in edges if e.get("relation") == "updates_to")
-
-    h_tested = 0
-    for h in _nodes_of_type("H", node_type_map):
-        tested = any(e.get("relation") == "tests" for e in out_edges.get(h, []))
-        if not tested:
-            tested = any(e.get("relation") == "tests" for e in in_edges.get(h, []))
-        if tested:
-            h_tested += 1
-
-    e_used = 0
-    for ev in _nodes_of_type("E", node_type_map):
-        used = any(
-            e.get("relation") == "informs"
-            and node_type_map.get(e.get("dst")) in {"J", "H"}
-            for e in out_edges.get(ev, [])
+def _answer_provenance_absence_limits(graph):
+    reasons = []
+    if (
+        graph.get("provenance", {}).get("answer_provenance_policy")
+        != ANSWER_PROVENANCE_VERSION
+    ):
+        reasons.append(
+            "The graph predates or does not declare the answer provenance policy."
         )
-        if not used:
-            used = any(
-                e.get("relation") == "informs"
-                and node_type_map.get(e.get("src")) in {"J", "H"}
-                for e in in_edges.get(ev, [])
-            )
-        if used:
-            e_used += 1
-
-    t_with_ev = 0
-    for t in _nodes_of_type("T", node_type_map):
-        has_ev = any(
-            e.get("relation") in ("observes", "tests")
-            and node_type_map.get(e.get("dst")) == "E"
-            for e in out_edges.get(t, [])
+    if graph.get("annotation_status") != "complete":
+        reasons.append("Annotation is not complete.")
+    if graph.get("reconstruction_status") != "complete":
+        reasons.append("Source reconstruction is not complete.")
+    qc = graph.get("qc", {})
+    coverage = qc.get("context_coverage", {})
+    if coverage.get("reduced_context", True):
+        reasons.append("Full annotation context is not established.")
+    if qc.get("review_issues"):
+        reasons.append("Annotation has unresolved review issues.")
+    pairs = [d for d in qc.get("request_diagnostics", []) if d.get("stage") == "edges"]
+    if not pairs or any(
+        d.get("unexamined_node_pairs") != 0
+        or d.get("allowed_node_pairs") != d.get("considered_node_pairs")
+        for d in pairs
+    ):
+        reasons.append(
+            "Some candidate relations were unexamined or coverage is unknown."
         )
-        if not has_ev:
-            has_ev = any(
-                e.get("relation") in ("observes", "tests")
-                and node_type_map.get(e.get("src")) == "E"
-                for e in in_edges.get(t, [])
+    if any(
+        any(
+            marker in warning.lower()
+            for marker in (
+                "omitted",
+                "removed",
+                "low node confidence",
+                "quote not found",
+                "node cap",
             )
-        if has_ev:
-            t_with_ev += 1
-
-    n_contradicts = 0
-    n_unresolved = 0
-    for nid in node_type_map:
-        for e in out_edges.get(nid, []):
-            if e.get("relation") != "contradicts":
-                continue
-            dst = e.get("dst")
-            if node_type_map.get(dst) != "H":
-                continue
-            n_contradicts += 1
-            resolved = any(
-                ie.get("relation") in ("updates_to", "competes_with")
-                for ie in in_edges.get(dst, [])
-            )
-            if not resolved:
-                resolved = any(
-                    oe.get("relation") == "competes_with"
-                    for oe in out_edges.get(dst, [])
-                )
-            if not resolved:
-                n_unresolved += 1
-
-    # Premature commitment: H linked to C via shared J, but H has no tests
-    h_linked_to_c: set[str] = set()
-    for j in _nodes_of_type("J", node_type_map):
-        j_informs_c = any(
-            e.get("relation") == "informs" and node_type_map.get(e.get("dst")) == "C"
-            for e in out_edges.get(j, [])
         )
-        if not j_informs_c:
+        for warning in qc.get("warnings", [])
+    ):
+        reasons.append("Annotation omitted or rejected potentially relevant material.")
+    return reasons
+
+
+def analyze_answer_provenance(graph):
+    """Return two pattern results and inspectable paths for individual F claims."""
+    messages = graph.get("messages", [])
+    nodes = {n["node_id"]: n for n in graph.get("nodes", [])}
+
+    def grounded(item):
+        return (
+            bool(item.get("support"))
+            and validate_support_quotes(messages, item["support"])[0]
+        )
+
+    incoming = {}
+    for edge in graph.get("edges", []):
+        src, dst = nodes.get(edge.get("src")), nodes.get(edge.get("dst"))
+        if (
+            src is None
+            or dst is None
+            or edge.get("relation") not in {"informs", "submitted_as"}
+            or src["type"] not in {"E", "J", "H"}
+            or dst["type"] not in {"J", "H", "F"}
+            or not relation_allowed(edge["relation"], src, dst)
+            or not all(grounded(item) for item in (edge, src, dst))
+        ):
             continue
-        for e in out_edges.get(j, []):
-            if (
-                e.get("relation") == "informs"
-                and node_type_map.get(e.get("dst")) == "H"
+        incoming.setdefault(dst["node_id"], []).append(edge)
+
+    def evidence_paths(final):
+        queue = deque([(final["node_id"], [])])
+        seen, paths = set(), []
+        while queue:
+            identity, path = queue.popleft()
+            if identity in seen:
+                continue
+            seen.add(identity)
+            node = nodes[identity]
+            if node["time"] > final["time"] or any(
+                s["msg_idx"] > final["time"] for s in node.get("support", [])
             ):
-                h_linked_to_c.add(e["dst"])
-    h_to_c_untested = 0
-    for h in h_linked_to_c:
-        tested = any(e.get("relation") == "tests" for e in out_edges.get(h, []))
-        if not tested:
-            tested = any(e.get("relation") == "tests" for e in in_edges.get(h, []))
-        if not tested:
-            h_to_c_untested += 1
+                continue
+            if node["type"] == "E":
+                if node.get("evidence_origin") in {"task_given", "tool_observation"}:
+                    paths.append({"evidence_id": identity, "edges": path})
+                continue
+            for edge in incoming.get(identity, []):
+                if any(s["msg_idx"] > final["time"] for s in edge["support"]):
+                    continue
+                queue.append((edge["src"], [edge, *path]))
+        return paths
 
-    e_orphan = sum(
-        1
-        for ev in _nodes_of_type("E", node_type_map)
-        if not out_edges.get(ev) and not in_edges.get(ev)
-    )
-
-    j_without_e = 0
-    for j in _nodes_of_type("J", node_type_map):
-        has_e = any(
-            e.get("relation") == "informs" and node_type_map.get(e.get("dst")) == "E"
-            for e in out_edges.get(j, [])
-        )
-        if not has_e:
-            has_e = any(
-                e.get("relation") == "informs"
-                and node_type_map.get(e.get("src")) == "E"
-                for e in in_edges.get(j, [])
-            )
-        if not has_e:
-            j_without_e += 1
-
-    # Stalled revision: revised H (target of updates_to) with no outgoing tests
-    dead_revised = 0
-    for h in _nodes_of_type("H", node_type_map):
-        is_revised = any(e.get("relation") == "updates_to" for e in in_edges.get(h, []))
-        if not is_revised:
+    limits = _answer_provenance_absence_limits(graph)
+    if not all(grounded(item) for item in [*nodes.values(), *graph.get("edges", [])]):
+        limits.append("Some graph annotations lack valid exact source support.")
+    if any(
+        node["type"] == "E"
+        and node.get("evidence_origin") not in {"task_given", "tool_observation"}
+        for node in nodes.values()
+    ):
+        limits.append("Some evidence sources have unknown provenance.")
+    claims = []
+    for final in nodes.values():
+        if final["type"] != "F":
             continue
-        has_test = any(e.get("relation") == "tests" for e in out_edges.get(h, []))
-        if not has_test:
-            dead_revised += 1
-    ap_local_counts = detect_antipatterns_local(nodes, edges)
-
-    # Precommitted test plan: C appears before any E
-    t_first_C = earliest_time_of_type(nodes, "C")
-    t_first_E = earliest_time_of_type(nodes, "E")
-    precommitted = (
-        t_first_C is not None and t_first_E is not None and t_first_C < t_first_E
-    )
-
-    binary: dict[str, bool] = {
-        AP_UNTESTED_CLAIM: (n_H - h_tested) > 0,
-        AP_EVIDENCE_NON_UPTAKE: (n_E - e_used) > 0,
-        AP_UNSUPPORTED_JUDGMENT: j_without_e > 0,
-        AP_STALLED_REVISION: dead_revised > 0,
-        AP_CONTRADICTION_WITHOUT_REPAIR: n_unresolved > 0,
-        AP_PREMATURE_COMMITMENT: h_to_c_untested > 0,
-        AP_UNINFORMATIVE_TEST: (n_T - t_with_ev) > 0,
-        AP_FIXED_BELIEF_TRACE: n_updates_to == 0,
-        AP_DISCONNECTED_EVIDENCE: e_orphan > 0,
-        AP_ONE_SIDED_CONFIRMATION: ap_local_counts.get(AP_ONE_SIDED_CONFIRMATION, 0)
-        > 0,
-        AP_PRECOMMITTED_TEST_PLAN: precommitted,
+        scope = final.get("claim_scope", "unknown")
+        paths = []
+        reasons = []
+        if scope == "nonclaim":
+            status = "not_applicable"
+        elif scope != "single" or not grounded(final):
+            status = "unassessed"
+            reasons = [
+                "The final claim is compound, unscoped, or lacks exact source support."
+            ]
+        else:
+            paths = evidence_paths(final)
+            if paths:
+                status = "traceable"
+            elif limits:
+                status, reasons = "unassessed", limits
+            else:
+                status = "untraced"
+        claims.append(
+            {
+                "node_id": final["node_id"],
+                "text": final.get("text", ""),
+                "support": final.get("support", []),
+                "status": status,
+                "evidence_paths": paths,
+                "reasons": reasons,
+            }
+        )
+    uncertain = not claims or any(c["status"] == "unassessed" for c in claims)
+    patterns = []
+    for name, claim_status in (
+        ("traceable_conclusion", "traceable"),
+        ("conclusion_without_evidence_provenance", "untraced"),
+    ):
+        category, description = PROVENANCE_PATTERNS[name]
+        count = sum(c["status"] == claim_status for c in claims)
+        patterns.append(
+            {
+                "name": name,
+                "category": category,
+                "description": description,
+                "count": count,
+                "status": "matched"
+                if count
+                else "unassessed"
+                if uncertain
+                else "not_found",
+            }
+        )
+    return {
+        "version": ANSWER_PROVENANCE_VERSION,
+        "claims": claims,
+        "absence_limits": limits,
+        "patterns": patterns,
     }
-    counts: dict[str, int] = {
-        AP_UNTESTED_CLAIM: n_H - h_tested,
-        AP_EVIDENCE_NON_UPTAKE: n_E - e_used,
-        AP_UNSUPPORTED_JUDGMENT: j_without_e,
-        AP_STALLED_REVISION: dead_revised,
-        AP_CONTRADICTION_WITHOUT_REPAIR: n_unresolved,
-        AP_PREMATURE_COMMITMENT: h_to_c_untested,
-        AP_UNINFORMATIVE_TEST: n_T - t_with_ev,
-        AP_FIXED_BELIEF_TRACE: 1 if n_updates_to == 0 else 0,
-        AP_DISCONNECTED_EVIDENCE: e_orphan,
-        AP_ONE_SIDED_CONFIRMATION: ap_local_counts.get(AP_ONE_SIDED_CONFIRMATION, 0),
-        AP_PRECOMMITTED_TEST_PLAN: 1 if precommitted else 0,
-    }
-    return binary, counts

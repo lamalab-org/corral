@@ -102,3 +102,31 @@ or image bugs fixed since (broken MoLFormer from an unpinned `transformers`,
 the `record_status_starter` loop, `KeyError: 'name'`, `UnboundLocalError`) and
 were rerun on 2026-11-27/28 at `main` 2bd3114b5 (#482 merged, with #518 and
 #519); their Langfuse sessions end in `-rerun`. The other trials are unchanged.
+
+## Epistemic Agent
+
+The Epistemic Agent ran three tasks per level with five trials per task
+for each model, using the tool-calling backbone, medium reasoning, a
+50-iteration limit and ten parallel trials. Claude Opus 5.5 passed 28 of
+30 trials. GPT-6.1 Sol passed 29 of 30 trials.
+
+| Model | Level | Passed | Pass@5 | Pass^5 | Report |
+|---|---|---:|---:|---:|---|
+| Claude Opus 5.5 | 2 | 15/15 | 1.0000 | 1.0000 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
+| Claude Opus 5.5 | 3 | 13/15 | 0.9998 | 0.5518 | [Level 3 report](level_3/epistemic__claude-opus-5-5/report.json.gz) |
+| GPT-6.1 Sol | 2 | 14/15 | 0.9999 | 0.7759 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
+| GPT-6.1 Sol | 3 | 15/15 | 1.0000 | 1.0000 | [Level 3 report](level_3/epistemic__gpt-6.1-sol/report.json.gz) |
+
+Each model ran both levels in one Docker schedule. The level reports preserve
+the original execution IDs, conversations, motif reviews, tool calls and
+scores. Motif annotation used a
+0.5 cutoff and trimmed tool outputs to 6,000 characters. KnowLine-31B-Gen1
+made decisions on GPU 0 and Gemma-4-31B-it supplied explanations on GPU 5.
+
+The [neutral-feedback ablation](../../ablations/mini-v2/epistemic-neutral/wetlab/README.md)
+includes both models with Gemma verification enabled. GPT-6.1 Sol passed
+14/15 trials at Level 2 and 15/15 at Level 3 in the verified rerun. Claude
+Opus 5.5 passed 13/15 at Level 2 and 12/15 at Level 3. Provider refusals
+affected one Claude trial per level, including the default retry on each trial.
+
+[Run index](runs.csv) · [Trial index](trials.csv)

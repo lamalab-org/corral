@@ -1,4 +1,4 @@
-"""Compose source adapters, in-memory annotation, and report writers."""
+"""Compose source adapters, graph annotation, and artifact storage."""
 
 from __future__ import annotations
 
@@ -9,16 +9,14 @@ from pathlib import Path
 
 from loguru import logger
 
-from .aggregation import aggregate
-from .analysis import analyze_graph
 from .budget import RequestBudgetExceeded
 from .context import AnnotationView
 from .pipeline import annotate_trace, annotation_fingerprint, can_reuse
 from .schema import AnnotatedGraph, content_hash, read_graph
-from .sources.files import load_annotations, load_path
+from .sources.files import load_path
 from .sources.inputs import resolve_inputs
 from .sources.langfuse import download_locator, traces_from_observations
-from .storage import safe_write_json, save_annotation_artifacts
+from .storage import atomic_save, save_annotation_artifacts
 
 
 def _save_trace(trace, output):
@@ -34,10 +32,10 @@ def _save_trace(trace, output):
     if isinstance(trace.snapshot, bytes):
         snapshot.write_bytes(trace.snapshot)
     else:
-        safe_write_json(snapshot, trace.snapshot)
+        atomic_save(snapshot, trace.snapshot)
     normalized = output / "traces" / f"{key}.json"
     trace.source = replace(trace.source, snapshots=(str(snapshot), str(normalized)))
-    safe_write_json(
+    atomic_save(
         normalized,
         {
             "format": "corral-epistemic-trace-v1",
@@ -54,24 +52,17 @@ def _save_trace(trace, output):
 
 async def run(args, config) -> int:
     from .cli import create_backend
-    from .reporting import write_reports
 
     entries = resolve_inputs(args.input, args.input_list, args.source)
-    output = Path(args.output).expanduser().resolve()
-    if args.skip_annotate and any(entry.kind != "path" for entry in entries):
-        raise ValueError(
-            "--skip-annotate requires local saved annotations; no Langfuse download is performed"
-        )
+    output = await asyncio.to_thread(lambda: Path(args.output).expanduser().resolve())
     if args.dry_run:
         logger.info(
             "Dry run: reads remote Langfuse data for URL inputs; no annotation requests or output writes."
         )
-    graphs, traces, errors = [], [], []
+    traces, errors = [], []
     for entry in entries:
         try:
-            if args.skip_annotate:
-                graphs.extend(load_annotations(entry, args.configuration))
-            elif entry.kind == "path":
+            if entry.kind == "path":
                 traces.extend(load_path(entry))
             else:
                 rows = await asyncio.to_thread(
@@ -79,7 +70,7 @@ async def run(args, config) -> int:
                 )
                 # Retain evidence even if reconstruction rejects a branch or incomplete history.
                 if not args.dry_run:
-                    safe_write_json(
+                    atomic_save(
                         output / "snapshots" / f"langfuse-{content_hash(rows)}.json",
                         rows,
                     )
@@ -122,6 +113,11 @@ async def run(args, config) -> int:
         else:
             unique[key] = trace
     traces = list(unique.values())
+    if not args.download_only:
+        from .annotation_transcript import initial_instructions
+
+        for trace in traces:
+            initial_instructions(trace.messages, required=True)
     versions = {}
     for trace in traces:
         version = (trace.source.content_hash, trace.source.normalization_version)
@@ -133,26 +129,22 @@ async def run(args, config) -> int:
                 f"Multiple snapshots selected for {trace.source.identity}; select one snapshot explicitly"
             )
         versions[trace.source.identity] = version
-    if graphs:
-        # Validate snapshot selection before writing any reanalysis outputs.
-        aggregate([analyze_graph(graph) for graph in graphs], tuple(args.group_by))
     if args.dry_run:
-        logger.info(
-            f"Validated {len(graphs) if args.skip_annotate else len(traces)} selected trace(s)."
-        )
+        logger.info(f"Validated {len(traces)} selected trace(s).")
         return 0
     normalized_files = [_save_trace(trace, output) for trace in traces]
     if args.download_only:
-        safe_write_json(
+        atomic_save(
             output / "manifest.json",
             {"format": "corral-epistemic-download-v1", "traces": normalized_files},
         )
         logger.info(f"Saved {len(traces)} trace(s) to {output}")
         return 0
-    annotations = []
     failed = 0
-    if not args.skip_annotate:
-        backend = create_backend(args)
+    backend = create_backend(args)
+    try:
+        if backend.prepare:
+            await backend.prepare()
         semaphore = asyncio.Semaphore(args.concurrency)
 
         async def process(trace):
@@ -230,42 +222,27 @@ async def run(args, config) -> int:
                 if graph.annotation_status == "incomplete":
                     failed += 1
                 save_annotation_artifacts(graph, output)
-                safe_write_json(path, graph.to_dict())
+                atomic_save(path, graph.to_dict())
                 if graph.annotation_status == "complete":
-                    safe_write_json(
+                    atomic_save(
                         cache_index, {"annotation": str(path.relative_to(output))}
                     )
             return graph, str(path.relative_to(output))
 
         completed = await asyncio.gather(*(process(trace) for trace in traces))
-        graphs = [graph for graph, _ in completed]
         annotations = [name for _, name in completed]
-    else:
-        # Copy the explicit selection to a portable local result set. Reanalysis
-        # has no dependency on source paths, credentials, or a provider client.
-        for graph in graphs:
-            save_annotation_artifacts(graph, output)
-            path = (
-                output
-                / "annotations"
-                / f"{content_hash(graph.to_dict())}.annotated.json"
-            )
-            safe_write_json(path, graph.to_dict())
-            annotations.append(str(path.relative_to(output)))
-    summary = aggregate(
-        [analyze_graph(graph) for graph in graphs], tuple(args.group_by)
-    )
-    safe_write_json(
-        output / "manifest.json",
-        {
-            "format": "corral-epistemic-selection-v1",
-            "annotations": annotations,
-            "traces": normalized_files,
-        },
-    )
-    if not args.annotate_only:
-        write_reports(summary, output / "analysis")
-    logger.info(
-        f"Analyzed {summary.n_selected} trace(s); {failed} annotation failure(s). Outputs: {output}"
-    )
-    return 1 if failed else 0
+        atomic_save(
+            output / "manifest.json",
+            {
+                "format": "corral-epistemic-selection-v1",
+                "annotations": annotations,
+                "traces": normalized_files,
+            },
+        )
+        logger.info(
+            f"Annotated {len(traces)} trace(s); {failed} annotation failure(s). Outputs: {output}"
+        )
+        return 1 if failed else 0
+    finally:
+        if backend.close:
+            await backend.close()

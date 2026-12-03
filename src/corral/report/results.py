@@ -15,6 +15,20 @@ from corral.report.metrics.base import Metric, TaskMetric
 DEFAULT_TOOL_VERBOSITY = "brief"
 
 
+def _mask_credential(value: Any, credential: str) -> Any:
+    """Mask a credential in report text, including nested tool output."""
+    if isinstance(value, str):
+        return value.replace(credential, "********")
+    if isinstance(value, dict):
+        return {
+            _mask_credential(key, credential): _mask_credential(item, credential)
+            for key, item in value.items()
+        }
+    if isinstance(value, list | tuple):
+        return [_mask_credential(item, credential) for item in value]
+    return value
+
+
 @dataclass
 class TaskTrialResult:
     """Result of a single trail in a task"""
@@ -333,6 +347,9 @@ class BenchmarkResult:
 
             report_data["task_results"][task_id] = task_result_data
 
+        for name in ("MP_API_KEY", "PMG_MAPI_KEY"):
+            if credential := os.getenv(name):
+                report_data = _mask_credential(report_data, credential)
         return report_data
 
     def _build_summary_string(self, calculated_metrics: dict[str, Any]) -> str:

@@ -37,6 +37,7 @@ EDGE_RELATIONS = [
     "updates_to",
     "competes_with",
     "contradicts",
+    "submitted_as",
 ]
 
 
@@ -65,4 +66,28 @@ ALLOWED_EDGE_TYPE_COMBOS: set[tuple[str, str, str]] = {
     ("informs", "J", "C"),
     ("informs", "J", "H"),
     ("informs", "J", "J"),
+    ("informs", "E", "F"),
+    ("informs", "J", "F"),
+    ("submitted_as", "H", "F"),
 }
+
+
+def relation_allowed(relation, source, target):
+    if (
+        relation,
+        source.get("type"),
+        target.get("type"),
+    ) not in ALLOWED_EDGE_TYPE_COMBOS:
+        return False
+    if relation == "observes" and target.get("evidence_origin") == "task_given":
+        return False
+    if target.get("type") == "F" and source.get("time", 0) > target.get("time", 0):
+        return False  # Post-submission feedback cannot supply answer provenance.
+    # Two labels on one passage do not establish successive reasoning steps.
+    return not (
+        relation == "informs"
+        and source.get("type") == "J"
+        and target.get("type") == "H"
+        and source.get("shared_support_id")
+        and source.get("shared_support_id") == target.get("shared_support_id")
+    )

@@ -9,7 +9,9 @@ import secrets
 import socket
 import struct
 import threading
+from copy import copy
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -41,6 +43,7 @@ _METHODS = frozenset(
         "execute_denario_code",
         "record_message",
         "record_messages",
+        "review_epistemic",
         "get_agent_state",
         "set_agent_state",
         "run_delegate",
@@ -234,12 +237,8 @@ class RemoteSession:
             response = json.loads(self._read(stream, length))
         return self._result(method, response)
 
-    async def execute_denario_code(self, *, arguments: dict) -> dict:
-        # A native block may still be running when the SDK run times out.
-        # Keep the socket cancellable so the agent can exit and the controller
-        # can reap the tool worker before releasing the workspace.
-        method = "execute_denario_code"
-        request = self._request(method, {"arguments": arguments})
+    async def _async_call(self, method: str, arguments: dict[str, Any]) -> Any:
+        request = self._request(method, arguments)
         reader, writer = await asyncio.open_connection(*self._endpoint)
         try:
             writer.write(request)
@@ -251,6 +250,15 @@ class RemoteSession:
         finally:
             writer.close()
             await writer.wait_closed()
+
+    async def execute_denario_code(self, *, arguments: dict) -> dict:
+        # Keep the remote call cancellable while the native block runs.
+        return await self._async_call("execute_denario_code", {"arguments": arguments})
+
+    async def review_epistemic(self, observed: list[dict], *, submission: bool) -> dict:
+        return await self._async_call(
+            "review_epistemic", {"observed": observed, "submission": submission}
+        )
 
     def _result(self, method: str, response: dict) -> Any:
         if not response["ok"]:
@@ -283,9 +291,23 @@ class RemoteSession:
 
 async def run_agent(agent: Any, session: AgentSession) -> AgentOutcome:
     """Keep implementations unchanged while moving their process off root."""
+    from corral.agents.epistemic import EpistemicAgent
+    from corral.epistemic_analysis.annotators.local import LocalMotifAnnotator
+    from corral.epistemic_analysis.live_checks import live_checks
+
     workspace = session.workspace
     if not workspace:
         raise RuntimeError("Docker agents require an assigned workspace")
+    controller_annotator = None
+    if type(agent) is EpistemicAgent and type(agent.annotator) is LocalMotifAnnotator:
+        controller_annotator = copy(agent.annotator)
+        controller_annotator.artifact_root = (
+            permissions.controller_directory() / "annotations"
+        )
+        controller_annotator.controller_relay_root = Path("/corral-private")
+        # Keep provider configuration and controller paths out of the worker payload.
+        agent = copy(agent)
+        agent.annotator = None
     snapshot = _snapshot(session)
     token = secrets.token_hex(32)
     handle = secrets.token_hex(16)
@@ -364,6 +386,22 @@ async def run_agent(agent: Any, session: AgentSession) -> AgentOutcome:
                 )
             if method == "get_agent_state":
                 result = selected.get_agent_state(**arguments)
+            elif method == "review_epistemic":
+                if controller_annotator is None or selected is not session:
+                    raise PermissionError(
+                        "epistemic review is not available to this agent"
+                    )
+                observed = arguments["observed"]
+                submission = arguments["submission"]
+                if not isinstance(observed, list) or type(submission) is not bool:
+                    raise ValueError("invalid epistemic review request")
+                report = await controller_annotator.annotate(
+                    observed,
+                    task=session.prompt,
+                    checks=live_checks(submission=submission),
+                    available_tools=session.tools if submission else None,
+                )
+                result = report.to_dict()
             elif method == "shutdown_jobs":
                 await anyio.to_thread.run_sync(selected.environment.shutdown_jobs)
                 result = None

@@ -1,36 +1,26 @@
 import asyncio
 import json
 import sys
-from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from corral.cli import build_parser
 from corral.epistemic_analysis import (
-    AnnotatedGraph,
     AnnotationBackend,
-    AnnotationConfig,
     cli,
     workflow,
 )
-from corral.epistemic_analysis.annotators import llm
-from corral.epistemic_analysis.annotators.jev import (
-    DEFAULT_ENDPOINT,
-    MAX_WINDOW,
-    JevClient,
-)
-from corral.epistemic_analysis.decisions import DEFAULT_DECISIONS_MODEL
-from corral.epistemic_analysis.sources.files import load_annotations, load_path
+from corral.epistemic_analysis.sources.files import load_path
 from corral.epistemic_analysis.sources.inputs import resolve_inputs
 from corral.epistemic_analysis.sources.langfuse import (
     download_locator,
     parse_langfuse_url,
 )
-from corral.epistemic_analysis.trace_checks import TRACE_CHECK_NAMES
 
 URL = "https://cloud.langfuse.com/project/project/sessions/session#observation=one"
 MESSAGES = [
+    {"role": "system", "content": "Solve the supplied task."},
     {"role": "user", "content": "Find X"},
     {"role": "assistant", "content": "I think X."},
 ]
@@ -59,8 +49,8 @@ def rows():
             "parentObservationId": "root",
             "type": "GENERATION",
             "model": "agent-model",
-            "input": MESSAGES[:1],
-            "output": MESSAGES[1:],
+            "input": MESSAGES[:2],
+            "output": MESSAGES[2:],
         },
     ]
 
@@ -74,87 +64,6 @@ def write_trace(path):
 def invoke(*options):
     args = build_parser().parse_args(["analyze", *map(str, options)])
     return asyncio.run(args._handler(args))
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        [],
-        [
-            "--window",
-            "15",
-            "--overlap",
-            "3",
-            "--max-nodes-per-window",
-            "80",
-            "--tool-output-max-chars",
-            "8000",
-            "--max-request-tokens",
-            "64000",
-            "--no-strict-support",
-        ],
-    ],
-)
-def test_decisions_graph_shares_llm_graph_configuration(overrides):
-    parser = build_parser()
-    llm_args = parser.parse_args(
-        ["analyze", "--input", "trace.json", "--annotator", "llm", *overrides]
-    )
-    jev_args = parser.parse_args(
-        ["analyze", "--input", "trace.json", "--annotator", "jev", *overrides]
-    )
-    llm_config = cli.validate_options(llm_args)
-    jev_config = cli.validate_options(jev_args)
-    assert jev_config.model == DEFAULT_DECISIONS_MODEL
-    assert llm_config.model == "anthropic/claude-sonnet-4-6"
-    assert replace(jev_config, model=llm_config.model) == llm_config
-    if not overrides:
-        assert jev_config == AnnotationConfig(DEFAULT_DECISIONS_MODEL)
-    for name in ("concurrency", "timeout", "max_retries"):
-        assert getattr(jev_args, name) == getattr(llm_args, name)
-    assert jev_args.jev_endpoint == DEFAULT_ENDPOINT
-    assert cli.create_backend(jev_args).provenance["api"] == "openai-decisions"
-
-
-@pytest.mark.parametrize("endpoint_flag", ["--decisions-endpoint", "--jev-endpoint"])
-def test_decisions_graph_connection_and_model_can_be_overridden(endpoint_flag):
-    args = build_parser().parse_args(
-        [
-            "analyze",
-            "--input",
-            "trace.json",
-            "--annotator",
-            "jev",
-            "--model",
-            "pinned-decisions-model",
-            endpoint_flag,
-            "https://example.test/v1/decisions",
-        ]
-    )
-    assert cli.validate_options(args).model == "pinned-decisions-model"
-    assert (
-        cli.create_backend(args).provenance["endpoint"]
-        == "https://example.test/v1/decisions"
-    )
-
-
-def test_decisions_window_limit_leaves_room_for_none_support_choice():
-    parser = build_parser()
-    args = parser.parse_args(
-        [
-            "analyze",
-            "--input",
-            "trace.json",
-            "--annotator",
-            "jev",
-            "--window",
-            str(MAX_WINDOW),
-        ]
-    )
-    assert cli.validate_options(args).window == 254
-    args.window += 1
-    with pytest.raises(ValueError, match="window <= 254"):
-        cli.validate_options(args)
 
 
 def test_relative_mixed_lists_comments_spaces_fragments_and_diagnostics(
@@ -173,7 +82,7 @@ def test_relative_mixed_lists_comments_spaces_fragments_and_diagnostics(
     normalized = load_path(entries[0])[0]
     assert normalized.source.line_number == 3
     assert normalized.source.locator == "a trace.json"
-    assert normalized.message_sources == [{"index": 0}, {"index": 1}]
+    assert normalized.message_sources == [{"index": i} for i in range(3)]
     listing.write_text(
         "a trace.json\nmissing.json\nhttps://example.org/not-supported\n"
     )
@@ -256,126 +165,6 @@ def test_url_project_and_host_validation(monkeypatch):
         download_locator(locator)
 
 
-@pytest.mark.parametrize("source_kind", ["path", "langfuse"])
-@pytest.mark.parametrize("annotator", ["llm", "jev"])
-def test_all_four_source_backend_combinations(
-    tmp_path, monkeypatch, source_kind, annotator
-):
-    origin = str(write_trace(tmp_path / "trace.json")) if source_kind == "path" else URL
-    monkeypatch.setattr(workflow, "download_locator", lambda *args: rows())
-    requests = []
-
-    async def llm_call(model, system, user, **kwargs):
-        requests.append(system)
-        if system not in {llm.PASS_A_SYSTEM, llm.PASS_B_SYSTEM}:
-            assert system == llm.trace_check_system(json.loads(user)["check"]["name"])
-            return {
-                "trace_check": {
-                    "name": json.loads(user)["check"]["name"],
-                    "status": "absent",
-                    "explanation": "No supported incident.",
-                    "support": [],
-                }
-            }
-        return (
-            {
-                "nodes": [
-                    {
-                        "type": "H",
-                        "time": 1,
-                        "text": "I think X.",
-                        "support": [{"msg_idx": 1, "quote": "I think X."}],
-                    }
-                ]
-            }
-            if system == llm.PASS_A_SYSTEM
-            else {"edges": []}
-        )
-
-    async def decisions(self, model, state, questions, *, single_shot=False):
-        requests.append(state)
-        if single_shot:
-            assert state["scope"] == "full_trace"
-            assert list(questions) == [state["check"]["name"]]
-            assert state["check"]["name"] in TRACE_CHECK_NAMES
-            return {name: {"choice": "absent", "confidence": 1.0} for name in questions}
-        answers = {}
-        for key in questions:
-            if key.startswith("edge_"):
-                choice = "unrelated"
-            elif key.startswith("same_"):
-                choice = "distinct"
-            else:
-                span_key, node_type = key.rsplit("_", 1)
-                kind = state["candidates"][span_key]["kind"]
-                expected = {
-                    "prose": "H",
-                    "final": "F",
-                    "action": "T",
-                    "observation": "E",
-                    "task": "E",
-                }[kind]
-                choice = "present" if node_type == expected else "absent"
-            answers[key] = {"choice": choice, "confidence": 1.0}
-        return answers
-
-    monkeypatch.setattr(llm, "llm_json_call_async", llm_call)
-    monkeypatch.setattr(JevClient, "evaluate", decisions)
-    output = tmp_path / "out"
-    assert invoke("--input", origin, "--annotator", annotator, "--output", output) == 0
-    assert requests
-    graph = json.loads(next((output / "annotations").glob("*.json")).read_text())
-    assert graph["nodes"]
-    assert graph["trace_checks_status"] == "complete"
-    assert len(graph["trace_checks"]) == 11
-    assert graph["source"]["locator"] == origin
-    assert len(graph["message_sources"]) == len(graph["messages"])
-    summary = json.loads((output / "analysis" / "annotation_summary.json").read_text())
-    assert summary["n_selected"] == 1
-    assert origin in (output / "analysis" / "annotation_summary.md").read_text()
-    assert (output / "analysis" / "tables" / "productive_motifs.tex").exists()
-    count = len(requests)
-    assert invoke("--input", origin, "--annotator", annotator, "--output", output) == 0
-    assert len(requests) == count  # exact fingerprint reuse
-    assert (
-        invoke(
-            "--input",
-            origin,
-            "--annotator",
-            annotator,
-            "--model",
-            "changed",
-            "--output",
-            output,
-        )
-        == 0
-    )
-    assert len(requests) > count
-    assert len(list((output / "annotations").glob("*.json"))) == 2
-    # The manifest selects only the most recent invocation; no old config leaks.
-    summary = json.loads((output / "analysis" / "annotation_summary.json").read_text())
-    assert summary["n_selected"] == 1
-    assert len(summary["configurations"]) == 1
-    assert (
-        next(iter(summary["configurations"].values()))["annotation_configuration"][
-            "model"
-        ]
-        == "changed"
-    )
-
-    def forbidden(*args):
-        pytest.fail("analysis-only must not initialize clients or download")
-
-    monkeypatch.setattr(cli, "create_backend", forbidden)
-    monkeypatch.setattr(workflow, "download_locator", forbidden)
-    assert (
-        invoke(
-            "--input", output, "--skip-annotate", "--output", tmp_path / "reanalysis"
-        )
-        == 0
-    )
-
-
 def test_deduplication_dry_run_download_only_and_invalid_preflight(
     tmp_path, monkeypatch
 ):
@@ -399,7 +188,7 @@ def test_deduplication_dry_run_download_only_and_invalid_preflight(
     assert not (tmp_path / "bad-output").exists()
 
 
-def test_failed_annotation_is_excluded_but_recorded(tmp_path, monkeypatch):
+def test_failed_annotation_is_recorded_without_caching(tmp_path, monkeypatch):
     local = write_trace(tmp_path / "trace.json")
 
     async def failure(**kwargs):
@@ -412,26 +201,13 @@ def test_failed_annotation_is_excluded_but_recorded(tmp_path, monkeypatch):
     )
     output = tmp_path / "out"
     assert invoke("--input", local, "--output", output) == 1
-    summary = json.loads((output / "analysis" / "annotation_summary.json").read_text())
-    stats = next(iter(summary["configurations"].values()))["overall"]
-    assert stats["n_traces"] == 0
-    assert stats["status_counts"] == {"failed": 1}
-    assert stats["n_excluded"] == 1
-
-
-def test_multiple_saved_configurations_require_explicit_selection(tmp_path):
-    for i in range(2):
-        (tmp_path / f"{i}.annotated.json").write_text(
-            json.dumps(
-                AnnotatedGraph(
-                    [], [], provenance={"configuration_id": str(i)}
-                ).to_dict()
-            )
-        )
-    entry = resolve_inputs([str(tmp_path)])[0]
-    with pytest.raises(ValueError, match="Multiple annotation configurations"):
-        load_annotations(entry)
-    assert len(load_annotations(entry, configuration="0")) == 1
+    manifest = json.loads((output / "manifest.json").read_text())
+    assert len(manifest["annotations"]) == 1
+    graph = json.loads((output / manifest["annotations"][0]).read_text())
+    assert graph["annotation_status"] == "failed"
+    assert graph["qc"]["error"] == "model unavailable"
+    assert graph["messages"] == MESSAGES
+    assert not (output / "cache").exists()
 
 
 def test_provider_and_cli_dependencies_are_not_imported_by_library():
@@ -464,11 +240,8 @@ def test_downloaded_traces_preserve_origin_and_mapping_when_loaded_locally(
     assert trace.snapshot
 
 
-def test_resolved_versions_are_preserved_and_pattern_changes_need_no_annotation(
-    tmp_path, monkeypatch
-):
-    from corral.epistemic_analysis import schema
-    from corral.epistemic_analysis.annotators.base import record_model
+def test_resolved_versions_are_preserved(tmp_path, monkeypatch):
+    from corral.epistemic_analysis.annotators.graph import record_model
 
     local = write_trace(tmp_path / "trace.json")
     version = "provider-v1"
@@ -506,21 +279,9 @@ def test_resolved_versions_are_preserved_and_pattern_changes_need_no_annotation(
         ("provider-v1",),
         ("provider-v2",),
     }
-    monkeypatch.setattr(schema, "PATTERN_VERSION", "future-patterns")
-    monkeypatch.setattr(
-        cli,
-        "create_backend",
-        lambda args: pytest.fail("no annotation for changed patterns"),
-    )
-    reanalysis = tmp_path / "reanalysis"
-    assert invoke("--input", output, "--skip-annotate", "--output", reanalysis) == 0
-    summary = json.loads(
-        (reanalysis / "analysis" / "annotation_summary.json").read_text()
-    )
-    assert summary["pattern_version"] == "future-patterns"
-    assert next(iter(summary["configurations"].values()))["annotation_configuration"][
-        "resolved_models"
-    ] == ["provider-v2"]
+    manifest = json.loads((output / "manifest.json").read_text())
+    selected = json.loads((output / manifest["annotations"][0]).read_text())
+    assert selected["provenance"]["resolved_models"] == ["provider-v2"]
 
 
 def test_branch_reconstruction_failure_retains_raw_snapshot(tmp_path, monkeypatch):
@@ -546,11 +307,10 @@ def test_branch_reconstruction_failure_retains_raw_snapshot(tmp_path, monkeypatc
     assert not (output / "annotations").exists()
 
 
-def test_analysis_only_cli_never_imports_provider_libraries(tmp_path):
+def test_download_only_cli_never_imports_provider_libraries(tmp_path):
     import subprocess
 
-    saved = tmp_path / "saved.annotated.json"
-    saved.write_text(json.dumps(AnnotatedGraph([], []).to_dict()))
+    saved = write_trace(tmp_path / "trace.json")
     script = """
 import sys
 class BlockProviders:
@@ -559,7 +319,7 @@ class BlockProviders:
             raise AssertionError("Unexpected provider import: " + fullname)
 sys.meta_path.insert(0, BlockProviders())
 from corral.cli import main
-assert main(["analyze", "--input", sys.argv[1], "--skip-annotate", "--output", sys.argv[2]]) == 0
+assert main(["analyze", "--input", sys.argv[1], "--download-only", "--output", sys.argv[2]]) == 0
 """
     subprocess.run(
         [sys.executable, "-c", script, str(saved), str(tmp_path / "output")], check=True
@@ -571,11 +331,11 @@ assert main(["analyze", "--input", sys.argv[1], "--skip-annotate", "--output", s
     [
         ("--concurrency", "0"),
         ("--batch-size", "0"),
-        ("--overlap", "20"),
+        ("--overlap", "254"),
         ("--window", "255"),
         ("--min-confidence", "1.1"),
         ("--timeout", "inf"),
-        ("--max-retries", "0"),
+        ("--max-retries", "-1"),
         ("--window", "2.5"),
         ("--overlap", "0.5"),
     ],
@@ -583,7 +343,7 @@ assert main(["analyze", "--input", sys.argv[1], "--skip-annotate", "--output", s
 def test_invalid_cli_settings_fail_before_processing(tmp_path, option, value):
     trace = write_trace(tmp_path / "trace.json")
     with pytest.raises((ValueError, SystemExit)):
-        invoke("--input", trace, "--annotator", "jev", "--dry-run", option, value)
+        invoke("--input", trace, "--dry-run", option, value)
 
 
 def test_directory_names_do_not_supply_grouping_metadata(tmp_path):
@@ -592,3 +352,57 @@ def test_directory_names_do_not_supply_grouping_metadata(tmp_path):
     assert trace.grouping.agent_model is None
     assert trace.grouping.environment is None
     assert trace.grouping.level is None
+
+
+def test_cli_and_live_agent_share_local_defaults():
+    from corral.epistemic_analysis.annotators.local import GraphAnnotator
+
+    args = build_parser().parse_args(["analyze", "--input", "trace.json"])
+    live = GraphAnnotator()
+    assert cli.validate_options(args) == live.config
+    assert cli.resolve_provider(args) == live.provider_config
+
+
+def test_chat_cli_model_endpoint_and_credentials_are_configurable():
+    args = build_parser().parse_args(
+        [
+            "analyze",
+            "--input",
+            "trace.json",
+            "--provider",
+            "openai",
+            "--model",
+            "replacement",
+            "--base-url",
+            "https://endpoint.test/v1",
+            "--api-key-env",
+            "MODEL_KEY",
+            "--max-retries",
+            "0",
+            "--output-tokens",
+            "512",
+        ]
+    )
+    assert cli.validate_options(args).model == "replacement"
+    config = cli.resolve_provider(args)
+    assert config.endpoint == "https://endpoint.test/v1/chat/completions"
+    assert config.api_key_env == "MODEL_KEY"
+    assert config.retries == 0
+    assert config.output_tokens == 512
+    assert config.token_endpoint == ""
+
+
+def test_workflow_closes_provider_when_preflight_fails(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    trace = write_trace(tmp_path / "trace.json")
+    prepare = AsyncMock(side_effect=RuntimeError("server unavailable"))
+    close = AsyncMock()
+    backend = AnnotationBackend(
+        AsyncMock(), AsyncMock(), {}, prepare=prepare, close=close
+    )
+    monkeypatch.setattr(cli, "create_backend", lambda args: backend)
+    with pytest.raises(RuntimeError, match="server unavailable"):
+        invoke("--input", trace, "--output", tmp_path / "out")
+    close.assert_awaited_once()
+    backend.extract_nodes.assert_not_awaited()
