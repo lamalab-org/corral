@@ -599,7 +599,7 @@ async def test_cli_rejects_overlapping_source_and_output_before_writing(
     monkeypatch.setattr(
         cli,
         "_configured_agent",
-        lambda *_args, **_kwargs: ("tool-calling", agent, "test"),
+        lambda *_args, **_kwargs: (agent, "test"),
     )
     with pytest.raises(ValueError, match="separate output run directory"):
         await cli.run_benchmark(args)

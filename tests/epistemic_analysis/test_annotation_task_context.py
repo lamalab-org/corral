@@ -229,7 +229,7 @@ def test_rendered_prompt_reaches_current_checks_and_source_fragments(
     prompt, refs = task_prompt(source, row, ROOT / "tasks", CORE_ENVIRONMENT)
     assert "HIDDEN_" not in prompt
     assert "`holdout.csv`" in prompt
-    assert "Before you answer" in prompt
+    assert "Submit JSON." in prompt
     document = CheckInput.from_document(
         {"messages": [{"role": "assistant", "content": "I inspect the supplied data."}]}
     ).snapshot()
@@ -316,7 +316,10 @@ def test_renderers_follow_visible_task_fields_without_loading_hidden_answers(
         tmp_path, row, tmp_path, root / "src/corral/core/environment.py"
     )
     assert "HIDDEN_" not in prompt
-    assert "holdout.csv" in prompt
+    if environment == "spectra_elucidation":
+        assert "holdout.csv" not in prompt
+    else:
+        assert "holdout.csv" in prompt
     assert "Return model_syntax." in prompt
     if environment in {"wetlab", "spectra_elucidation"}:
         assert "VISIBLE_INPUT_PROMPT" in prompt
