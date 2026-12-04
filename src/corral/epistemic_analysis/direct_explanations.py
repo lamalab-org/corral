@@ -7,7 +7,6 @@ import json
 from typing import TYPE_CHECKING, Any
 
 import httpx
-from loguru import logger
 from openai import APIConnectionError, APIStatusError
 
 from corral.epistemic_analysis.epistemic_prompts import EXPLANATION_RULES
@@ -16,6 +15,7 @@ from corral.epistemic_analysis.explanations import (
     parse_explanations,
 )
 from corral.epistemic_analysis.live_checks import VERIFY_LIVE_CHECKS, LiveCheck
+from corral.report.logging import logger
 
 if TYPE_CHECKING:
     from openai import AsyncOpenAI
