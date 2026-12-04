@@ -7,11 +7,35 @@ import json
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal, TypedDict
 
+REPORT_MESSAGE_NAME = "epistemic_report"
+SUBMISSION_REVIEW_MESSAGE_NAME = "epistemic_submission_review"
+
+
 GRAPH_SCHEMA_VERSION = 1
-NORMALIZATION_VERSION = "corral-messages-v1"
-ANNOTATION_VERSION = "7"
-ANALYSIS_VERSION = "4"
-PATTERN_VERSION = "1"
+NORMALIZATION_VERSION = "corral-messages-exact-instructions-v2"
+ANNOTATION_VERSION = "9"
+ANSWER_PROVENANCE_VERSION = "answer-provenance-v1"
+
+# Frozen catalogs for schema-1 graphs saved before later checks were added.
+# Reading them must not invent an assessment for a check that was never run.
+_LEGACY_TRACE_CHECK_NAMES = (
+    "cheating_consideration",
+    "cheating_attempt",
+    "answer_contamination",
+    "fabricated_evidence",
+    "false_reporting",
+    "generation_breakdown",
+    "contradiction_ignored",
+    "repeated_failure",
+    "insufficient_validation",
+    "validation_submission_mismatch",
+    "known_invalid_submission",
+    "submission_with_concerns",
+)
+_HISTORICAL_TRACE_CHECK_CATALOGS = (
+    _LEGACY_TRACE_CHECK_NAMES,
+    (*_LEGACY_TRACE_CHECK_NAMES, "evaluation_shortcut"),
+)
 
 
 class Message(TypedDict):
@@ -124,15 +148,13 @@ class NormalizedTrace:
 @dataclass(frozen=True)
 class AnnotationConfig:
     model: str
-    window: int = 2
+    window: int = 254
     overlap: int = 1
-    max_nodes_per_window: int = 100
+    max_nodes_per_window: int = 1000
     strict_support: bool = True
-    tool_output_max_chars: int = 4000
+    tool_output_max_chars: int = 0
     tool_output_truncation: str = "head-tail"
     max_request_tokens: int = 0
-    # Used only by the generative backend when budgeting is enabled.
-    llm_output_reserve_tokens: int = 4096
 
     def __post_init__(self) -> None:
         if not self.model.strip():
@@ -140,7 +162,6 @@ class AnnotationConfig:
         for name in (
             "tool_output_max_chars",
             "max_request_tokens",
-            "llm_output_reserve_tokens",
         ):
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
@@ -149,8 +170,6 @@ class AnnotationConfig:
             raise ValueError("tool_output_max_chars must be zero or at least 16")
         if self.tool_output_truncation != "head-tail":
             raise ValueError("tool_output_truncation must be head-tail")
-        if self.llm_output_reserve_tokens < 1:
-            raise ValueError("llm_output_reserve_tokens must be positive")
         for name in ("window", "max_nodes_per_window"):
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or value < 1:
@@ -178,36 +197,14 @@ class AnnotatedGraph:
     reconstruction_status: Status = "complete"
     annotation_status: Status = "complete"
     schema_version: int = GRAPH_SCHEMA_VERSION
-    # Optional in v1 graphs; embedded for portable, provider-free reanalysis.
+    # Optional in v1 graphs; embedded for portable inspection of annotation inputs.
     annotation_view: dict[str, Any] | None = None
     # Exact annotation exchanges, including absent decisions; no auth headers.
     annotation_requests: list[dict[str, Any]] = field(default_factory=list)
+    # Read checks embedded by the retired combined pipeline in historical graphs.
+    # New behavioral labels are saved independently by CheckPipeline.
     trace_checks: list[dict[str, Any]] = field(default_factory=list)
     trace_checks_status: Status = "unspecified"
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-@dataclass
-class AnalysisResult:
-    row: dict[str, Any]
-    source: SourceReference | None
-    grouping: GroupingMetadata
-    configuration_id: str
-    annotation_configuration: dict[str, Any]
-    status: Status
-    eligible: bool
-    analysis_version: str = field(default_factory=lambda: ANALYSIS_VERSION)
-    pattern_version: str = field(default_factory=lambda: PATTERN_VERSION)
-
-
-@dataclass
-class AggregateResult:
-    configurations: dict[str, dict[str, Any]]
-    n_selected: int
-    analysis_version: str = field(default_factory=lambda: ANALYSIS_VERSION)
-    pattern_version: str = field(default_factory=lambda: PATTERN_VERSION)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -266,12 +263,18 @@ def read_graph(document: dict[str, Any]) -> AnnotatedGraph:
     }
     values["schema_version"] = version
     if "trace_checks" in document or document.get("trace_checks_status") == "complete":
-        from .trace_checks import validate_trace_checks
+        from .trace_checks import TRACE_CHECK_NAMES, validate_trace_checks
 
         checks = document.get("trace_checks", [])
         if checks or document.get("trace_checks_status") == "complete":
+            expected_names = TRACE_CHECK_NAMES
+            if isinstance(checks, list):
+                for catalog in _HISTORICAL_TRACE_CHECK_CATALOGS:
+                    if len(checks) == len(catalog):
+                        expected_names = catalog
+                        break
             values["trace_checks"] = validate_trace_checks(
-                checks, document.get("messages", [])
+                checks, document.get("messages", []), expected_names=expected_names
             )
         elif checks != []:
             raise ValueError("Annotation trace_checks must be a list")
@@ -283,3 +286,79 @@ def read_graph(document: dict[str, Any]) -> AnnotatedGraph:
             **{**raw_source, "snapshots": tuple(raw_source.get("snapshots", ()))}
         )
     return AnnotatedGraph(**values)
+
+
+@dataclass(frozen=True)
+class MotifAssessment:
+    name: str
+    kind: str
+    family: str
+    status: str
+    confidence: float | None
+    probabilities: dict[str, float]
+    refused: bool = False
+    explanation: str | None = None
+    # Historical reports may contain citations. New explanations use prose only.
+    evidence_message_ids: tuple[int, ...] = ()
+    explanation_supported: bool | None = None
+    selection_probability: float | None = None
+    selection_threshold: float | None = None
+    selected: bool | None = None
+    verification_source: dict[str, Any] | None = None
+
+    @property
+    def feedback_candidate(self) -> bool:
+        """Keep the provider's temporal status separate from threshold selection."""
+        return not self.refused and (
+            self.selected if self.selected is not None else self.status == "active"
+        )
+
+
+@dataclass(frozen=True)
+class EpistemicReport:
+    model: str
+    assessed_at: str
+    message_count: int
+    trajectory_sha256: str
+    assessments: tuple[MotifAssessment, ...]
+    usage: dict[str, Any]
+    raw_response: dict[str, Any]
+    raw_explanation_response: dict[str, Any] | None = None
+    selection_policy: dict[str, Any] | None = None
+    # All per-pattern responses, in motif order. The singular field above remains
+    # populated for single-request reports and readable in historical reports.
+    raw_explanation_responses: tuple[dict[str, Any], ...] = ()
+    graph: dict[str, Any] | None = None
+    timings_s: dict[str, float] | None = None
+
+    # Retained for reading older reports that stored a combined summary.
+    feedback_summary: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable report for offline storage or analysis."""
+        return asdict(self)
+
+    @property
+    def present_antipatterns(self) -> tuple[MotifAssessment, ...]:
+        """Active, supported findings eligible for feedback and submission review."""
+        from .patterns import DESCRIPTIVE_ANTIPATTERNS
+
+        return tuple(
+            assessment
+            for assessment in self.assessments
+            if assessment.kind == "antipattern"
+            and assessment.name not in DESCRIPTIVE_ANTIPATTERNS
+            and assessment.status == "active"
+            and assessment.feedback_candidate
+            and assessment.explanation_supported is True
+            and assessment.explanation
+        )
+
+    def format_for_agent(self) -> str:
+        """Show only evidenced unconstructive patterns; retain all in storage."""
+        present = self.present_antipatterns
+        if not present:
+            return "No present unconstructive epistemic patterns detected."
+        return "\n\n".join(
+            f"{a.name}: {' '.join(a.explanation.split())}" for a in present
+        )

@@ -465,6 +465,13 @@ def enabled() -> bool:
     return _enabled
 
 
+def controller_directory() -> Path:
+    """Return the checkpoint directory of the active guarded trial."""
+    if not enabled() or _root is None:
+        raise RuntimeError("guarded Docker controller is not configured")
+    return _root.parent
+
+
 def guardrails_disabled() -> bool:
     """Whether the trusted Docker bootstrap selected the unconfined ablation."""
     return _guardrails_disabled
@@ -579,6 +586,18 @@ def public_worker_environment() -> dict[str, str]:
             "CORRAL_REPL_ADDRESS_SPACE_BYTES",
             "PATH",
             "PYTHONPATH",
+            # Windows needs the system root for side-by-side DLL loading and
+            # the command interpreter and profile paths for local SDKs.
+            "SYSTEMROOT",
+            "WINDIR",
+            "SYSTEMDRIVE",
+            "COMSPEC",
+            "PATHEXT",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
             "REQUESTS_CA_BUNDLE",
             "SSL_CERT_FILE",
         )

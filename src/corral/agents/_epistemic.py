@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from corral.agents.base_agent import BaseAgent
 from corral.core.action import with_submit_answer_tool
-from corral.epistemic_analysis.decision_thresholds import CALIBRATED_THRESHOLD_POLICY
-from corral.epistemic_analysis.decisions import (
-    DEFAULT_DECISIONS_MODEL,
-    DEFAULT_EXPLANATION_CONCURRENCY,
+from corral.epistemic_analysis.annotation_transcript import scientific_messages
+from corral.epistemic_analysis.annotators.local import (
+    GraphAnnotator,
+    LocalAnnotator,
+    LocalMotifAnnotator,
+    provider_config,
+)
+from corral.epistemic_analysis.decisions import DecisionsAnnotator
+from corral.epistemic_analysis.live_checks import live_checks
+from corral.epistemic_analysis.schema import (
     REPORT_MESSAGE_NAME,
     SUBMISSION_REVIEW_MESSAGE_NAME,
-    DecisionsAnnotator,
     EpistemicReport,
-    scientific_messages,
 )
 
 if TYPE_CHECKING:
@@ -32,19 +36,21 @@ class EpistemicSupport(BaseAgent):
         self,
         *,
         epistemic: bool = False,
-        annotator: DecisionsAnnotator | None = None,
+        annotator: LocalAnnotator | DecisionsAnnotator | None = None,
+        epistemic_backend: str = "motif",
+        epistemic_feedback: Literal["detailed", "neutral"] = "detailed",
         actor_refusal_max_retries: int = 1,
-        epistemic_model: str = DEFAULT_DECISIONS_MODEL,
-        epistemic_explanation_model: str | None = None,
-        epistemic_api_key: str | None = None,
+        epistemic_provider_config: Mapping[str, Any] | None = None,
+        epistemic_explanation_config: Mapping[str, Any] | None = None,
+        epistemic_graph_config: Mapping[str, Any] | None = None,
+        epistemic_profile: str | None = None,
+        epistemic_tool_output_max_chars: int | None = None,
+        epistemic_model: str | None = None,
         epistemic_base_url: str | None = None,
-        epistemic_timeout_s: float = 120,
-        epistemic_max_retries: int = 2,
-        epistemic_stream_explanations: bool = False,
-        epistemic_explanation_concurrency: int = DEFAULT_EXPLANATION_CONCURRENCY,
-        epistemic_pattern_thresholds: str | Mapping[str, float] | None = (
-            CALIBRATED_THRESHOLD_POLICY
-        ),
+        epistemic_explanation_model: str | None = None,
+        epistemic_explanation_base_url: str | None = None,
+        epistemic_timeout_s: float | None = None,
+        epistemic_max_retries: int | None = None,
         **kwargs: Any,
     ) -> None:
         if (
@@ -55,27 +61,138 @@ class EpistemicSupport(BaseAgent):
             raise ValueError("actor_refusal_max_retries must be a non-negative integer")
         if not isinstance(epistemic, bool):
             raise TypeError("epistemic must be a boolean")
+        if epistemic_backend not in {"motif", "graph", "direct"}:
+            raise ValueError("epistemic_backend must be 'motif', 'graph' or 'direct'")
+        if epistemic_feedback not in ("detailed", "neutral"):
+            raise ValueError("epistemic_feedback must be 'detailed' or 'neutral'")
+        if epistemic_backend == "direct":
+            if any(
+                config is not None
+                for config in (
+                    epistemic_provider_config,
+                    epistemic_explanation_config,
+                    epistemic_graph_config,
+                    epistemic_explanation_base_url,
+                )
+            ):
+                raise ValueError(
+                    "The direct backend uses epistemic_base_url for Decisions and explanations"
+                )
+            from corral.epistemic_analysis.decision_thresholds import (
+                CALIBRATED_THRESHOLD_POLICY,
+            )
+
+            direct_options = {
+                name: kwargs.pop(f"epistemic_{name}")
+                for name in (
+                    "api_key",
+                    "pattern_thresholds",
+                    "stream_explanations",
+                    "explanation_concurrency",
+                    "motif_names",
+                    "include_explanations",
+                )
+                if f"epistemic_{name}" in kwargs
+            }
+            if epistemic_tool_output_max_chars is not None:
+                direct_options["tool_output_max_chars"] = (
+                    epistemic_tool_output_max_chars
+                )
+            direct_options.setdefault("pattern_thresholds", CALIBRATED_THRESHOLD_POLICY)
+            if epistemic_model is not None:
+                direct_options["model"] = epistemic_model
+            if epistemic_timeout_s is not None:
+                direct_options["timeout_s"] = epistemic_timeout_s
+            if epistemic_max_retries is not None:
+                direct_options["max_retries"] = epistemic_max_retries
+            if epistemic and annotator is None:
+                annotator = DecisionsAnnotator(
+                    base_url=epistemic_base_url,
+                    explanation_model=epistemic_explanation_model,
+                    **direct_options,
+                )
+        obsolete = [key for key in kwargs if key.startswith("epistemic_")]
+        if obsolete:
+            raise TypeError(
+                f"Unsupported options for the {epistemic_backend} backend: {', '.join(obsolete)}"
+            )
+        if kwargs.get("model") is None:
+            if epistemic:
+                import os
+
+                config = provider_config("actor", profile=epistemic_profile)
+                if config.provider != "openai":
+                    raise ValueError(
+                        "The actor requires an OpenAI-compatible chat model"
+                    )
+                kwargs["model"] = "openai/" + config.model
+                kwargs["api_endpoint"] = kwargs.get(
+                    "api_endpoint"
+                ) or config.endpoint.removesuffix("/chat/completions")
+                if "api_key" not in kwargs:
+                    if config.api_key_env and not os.environ.get(config.api_key_env):
+                        raise ValueError(
+                            f"Set {config.api_key_env} for the configured actor"
+                        )
+                    kwargs["api_key"] = (
+                        os.environ[config.api_key_env]
+                        if config.api_key_env
+                        else "local"
+                    )
+            else:
+                kwargs["model"] = "openai/gpt-4o"
         super().__init__(**kwargs)
         self.epistemic = epistemic
+        self.epistemic_feedback = epistemic_feedback
         self.annotator = None
         if not epistemic:
             return
         self.actor_refusal_max_retries = actor_refusal_max_retries
+        options = dict(epistemic_provider_config or {})
+        explanations = dict(epistemic_explanation_config or {})
+        if epistemic_base_url is not None:
+            options["base_url"] = epistemic_base_url
+        if epistemic_explanation_model is not None:
+            explanations["model"] = epistemic_explanation_model
+        if epistemic_explanation_base_url is not None:
+            explanations["base_url"] = epistemic_explanation_base_url
+        local_backend = (
+            GraphAnnotator if epistemic_backend == "graph" else LocalMotifAnnotator
+        )
         self.annotator = (
             annotator
             if annotator is not None
-            else DecisionsAnnotator(
+            else local_backend(
+                provider_config=options,
+                explanation_config=explanations,
+                graph_config=epistemic_graph_config,
+                tool_output_max_chars=epistemic_tool_output_max_chars,
+                profile=epistemic_profile,
                 model=epistemic_model,
-                explanation_model=epistemic_explanation_model,
-                api_key=epistemic_api_key,
-                base_url=epistemic_base_url,
                 timeout_s=epistemic_timeout_s,
                 max_retries=epistemic_max_retries,
-                stream_explanations=epistemic_stream_explanations,
-                explanation_concurrency=epistemic_explanation_concurrency,
-                pattern_thresholds=epistemic_pattern_thresholds,
             )
         )
+
+    @staticmethod
+    def _completed_actor_rounds(messages):
+        """Count actor responses in persisted history, including multi-tool rounds."""
+        rounds = 0
+        for message in messages:
+            if message.get("role") != "assistant":
+                continue
+            starts = (message.get("metadata") or {}).get("epistemic_round_start")
+            if starts is None:
+                # Older checkpoints split a batch into individual calls, with
+                # prose only on its first call. Ambiguous continuations do not
+                # establish a second round.
+                starts = (
+                    not rounds
+                    or bool(message.get("content"))
+                    or not message.get("tool_calls")
+                )
+            rounds += int(starts)
+        return rounds
 
     def _should_retry_refusal(self, consecutive_refusals: int) -> bool:
         return self.epistemic and consecutive_refusals <= self.actor_refusal_max_retries
@@ -102,13 +219,27 @@ class EpistemicSupport(BaseAgent):
         # The loop supplies canonical history plus local provider calls/results,
         # excluding initial prompts and few-shot demonstrations.
         observed = scientific_messages(trajectory)
-        # Task facts and scaffolding alone are not prior agent behavior. Use the
-        # trajectory rather than a local iteration counter so resumed runs still
-        # receive feedback before their next turn.
+        # The initial prompt and a retry reminder contain no scientific turn.
         if not any(message.get("role") == "assistant" for message in observed):
             return messages
         await self._record_report(session, messages, observed, usage)
         return messages
+
+    async def _annotate_report(
+        self,
+        session: AgentSession,
+        observed: list[dict[str, Any]],
+        *,
+        submission: bool,
+    ) -> EpistemicReport:
+        assert self.annotator is not None
+
+        options = {}
+        if isinstance(self.annotator, LocalAnnotator | DecisionsAnnotator):
+            options["checks"] = live_checks(submission=submission)
+            if submission:
+                options["available_tools"] = session.tools
+        return await self.annotator.annotate(observed, task=session.prompt, **options)
 
     async def _record_report(
         self,
@@ -116,22 +247,39 @@ class EpistemicSupport(BaseAgent):
         messages: list[dict[str, Any]],
         observed: list[dict[str, Any]],
         usage: _UsageAccumulator,
+        *,
+        submission: bool = False,
     ) -> EpistemicReport:
-        assert self.annotator is not None
-        report = await self.annotator.annotate(observed, task=session.prompt)
+        report = await self._annotate_report(session, observed, submission=submission)
         model_calls = report.usage.get("llm_calls", 1)
         usage.add(report.usage, llm_calls=model_calls)
+        present = bool(report.present_antipatterns)
         feedback = {
             "role": "user",
             "name": REPORT_MESSAGE_NAME,
-            "content": report.format_for_agent(),
+            "content": (
+                "Are you sure this is the correct reasoning?"
+                if present and self.epistemic_feedback == "neutral"
+                else report.format_for_agent()
+            ),
         }
+        visible = present or (
+            report.graph is None
+            and (report.selection_policy or {}).get("backend") != "motif"
+        )
         await session.record_message(
-            {**feedback, "metadata": {"epistemic_report": report.to_dict()}},
+            {
+                **feedback,
+                "metadata": {
+                    "epistemic_report": report.to_dict(),
+                    "agent_visible": visible,
+                },
+            },
             usage=report.usage,
             llm_calls=model_calls,
         )
-        messages.append(feedback)
+        if visible:
+            messages.append(feedback)
         return report
 
     async def _review_submission(
@@ -159,16 +307,21 @@ class EpistemicSupport(BaseAgent):
         await session.record_message(
             {
                 **proposal,
-                "metadata": {"submission_proposal": action.to_tool_call()},
+                "metadata": {
+                    **action.metadata,
+                    "submission_proposal": action.to_tool_call(),
+                },
             },
             usage=turn_usage,
         )
         messages.append(proposal)
         trajectory.append(proposal)
         report = await self._record_report(
-            session, messages, scientific_messages(trajectory), usage
+            session, messages, scientific_messages(trajectory), usage, submission=True
         )
         if report.present_antipatterns:
+            if self.epistemic_feedback == "neutral":
+                return False
             feedback = {
                 "role": "user",
                 "name": SUBMISSION_REVIEW_MESSAGE_NAME,

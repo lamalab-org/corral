@@ -26,7 +26,7 @@ inference optimization, Psychometrics, resistor network, retrosynthesis,
 spectra elucidation and wetlab. AFM additionally includes two supplementary
 AI Scientist runs (30 trials), bringing its mini-v2 collection to 38 runs /
 570 trials. The [Stargazer mini-v2 collection](stargazer/mini-v2/) uses the
-refreshed Level 1 bank.
+refreshed Level 1 bank and includes supplementary Epistemic Agent runs.
 Run dates and source commits belong in metadata and provenance, not collection names.
 
 Each mini version has its own Hugging Face datasets, not the October ones:
@@ -146,7 +146,7 @@ final trials. Superseded attempts are not kept here.
 
 | Field | Values |
 |---|---|
-| `agent` | `react`, `claude-code`, `codex`, `openhands`, `ai-scientist` |
+| `agent` | `react`, `claude-code`, `codex`, `openhands`, `ai-scientist`, `epistemic` |
 | `model` | `claude-opus-5-5`, `gpt-5.6-sol`, `kimi-k3` |
 | `model_id` | `anthropic/claude-opus-5-5`, `openai/gpt-5.6-sol`, `openrouter/moonshotai/kimi-k3` |
 | `level` | `1`, `2`; retrosynthesis and wetlab use `2`, `3` |

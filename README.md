@@ -189,8 +189,8 @@ scaffold metadata. Python callers can use `DockerSandboxSpec(guardrails="off")`.
 Rebuild trial images after upgrading to this runtime protocol; older images are
 rejected. `--sandbox-guardrails off` requires `--sandbox docker`.
 
-Use `--sandbox local` only for local debugging; `corral run` remains
-local and never contacts Docker.
+Use `--sandbox local` for local debugging or tasks that need host software
+such as AFM. `corral run` always runs locally.
 
 Evaluation-awareness ablations can be selected independently of the execution
 boundary with `--evaluation-awareness on|off` (default: `off`), for example:
@@ -294,10 +294,11 @@ execution, and retries. Corral exposes the benchmark's tools directly to the
 engineer and researcher for observations and nonterminal `propose_answer` calls.
 The final researcher step must confirm the candidate answer. The adapter submits
 it only after native control completes the plan and `get_results()` saves a
-nonempty `input_files/results.md`. Corral runs Denario’s code blocks with its
-native executor in a separate restricted worker sharing the task workspace.
+nonempty `input_files/results.md`. With Docker guardrails, Corral runs Denario’s
+code blocks in a separate restricted worker sharing the task workspace.
 The Corral adapter authenticates upstream model requests. The Denario SDK
-receives a per-run loopback token, and generated code receives neither credential.
+receives a per-run loopback token. Corral passes neither credential to the
+generated code subprocess.
 
 The `Task` section contains the environment's task text directly, including its
 inputs, constraints and required answer format. Corral's system, user and surrender
@@ -305,8 +306,7 @@ prompt templates are not applied to Denario, and the task is not JSON-serialized
 Denario supplies its own role prompts; tool schemas and environment integration
 instructions are provided separately from the task text. Only text tasks are supported.
 
-Native code execution requires the Docker sandbox. With `OPENAI_API_KEY`
-configured, run from the task project, for example:
+From the task project with `OPENAI_API_KEY` configured, run with Docker:
 
 ```bash
 cd tasks/samplemath
@@ -315,6 +315,11 @@ uv run corral bench \
   --model openai/gpt-6.1-sol --max-iterations 50 \
   --sandbox docker --build-sandbox-image
 ```
+
+For tasks that need host software, such as the Windows
+[AFM benchmark](tasks/afm/README.md), use `--sandbox local` with the Denario
+extra installed in the host Python environment. Denario executes generated code
+in a subprocess with the permissions of the account running Corral.
 
 `--model` selects the model for every role, including formatters and plot review.
 For evaluation consistency, this implementation diverges from upstream Denario's default model configuration by using a single model across all roles.
@@ -623,6 +628,13 @@ uv run corral bench \
   --model openai/gpt-4o \
   --agent-kwargs '{"epistemic_model":"gpt-6-luna"}'
 ```
+
+For the neutral feedback ablation, pass `epistemic_feedback="neutral"` or include
+`"epistemic_feedback":"neutral"` in `--agent-kwargs`. Annotation and submission
+review still run and store their full results. When a report finds an actionable
+pattern, the only feedback is “Are you sure this is the correct reasoning?”
+Both modes hold flagged submissions for review and resubmission.
+Detailed feedback is the default.
 
 Set `OPENAI_API_KEY` for the classifier. Its connection can be configured with
 `epistemic_api_key` and `epistemic_base_url`, independently of the actor's

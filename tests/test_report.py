@@ -237,6 +237,33 @@ def test_generate_report_json_output(tmp_path):
     )
 
 
+def test_generate_report_masks_materials_project_key(tmp_path, monkeypatch):
+    credential = "testMaterialsProjectCredential"
+    monkeypatch.setenv("MP_API_KEY", credential)
+    trial = TaskTrialResult(
+        "task",
+        "trial",
+        0.0,
+        {},
+        {},
+        error_message=f"failed with {credential}",
+        messages=[{"role": "tool", "content": f"X-API-KEY: {credential}"}],
+    )
+    benchmark = BenchmarkResult(
+        task_results={"task": TaskTrialResults("task", [trial])}, k=[1], verbose=True
+    )
+    path = tmp_path / "report.json"
+
+    benchmark.generate_report(report_path=str(path))
+
+    text = path.read_text()
+    assert credential not in text
+    saved = json.loads(text)["task_results"]["task"]["trials"][0]
+    assert saved["error_message"] == "failed with ********"
+    assert saved["messages"][0]["content"] == "X-API-KEY: ********"
+    assert trial.error_message == f"failed with {credential}"
+
+
 def test_generate_report_console_output():
     """Test that generate_report console output works without crashing."""
     task_results = create_dummy_results()

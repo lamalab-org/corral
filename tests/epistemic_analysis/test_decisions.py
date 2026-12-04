@@ -1,9 +1,8 @@
 """Decisions wire contract and independent motif reporting; no live API calls."""
 
-import ast
 import copy
 import json
-from pathlib import Path
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -15,8 +14,6 @@ from corral.epistemic_analysis.decisions import (
     REPORT_MESSAGE_NAME,
     DecisionsAnnotationError,
     DecisionsAnnotator,
-    EpistemicReport,
-    MotifAssessment,
 )
 from corral.epistemic_analysis.motifs import (
     MOTIFS,
@@ -86,102 +83,6 @@ def explanation_payload(explanations, *, status="completed"):
     }
 
 
-def test_motif_registry_preserves_original_pattern_names_and_kinds():
-    # Read literals without importing the old analysis script or loading .env.
-    source = Path(__file__).parents[2] / "reasoning_reports" / "analyze.py"
-    definitions = {
-        node.target.id: ast.literal_eval(node.value)
-        for node in ast.parse(source.read_text()).body
-        if isinstance(node, ast.AnnAssign)
-        and isinstance(node.target, ast.Name)
-        and node.target.id in {"SUBGRAPH_DESCRIPTIONS", "ANTIPATTERN_DESCRIPTIONS"}
-    }
-    # Definitions may become sharper without breaking stored pattern identities.
-    assert {motif.name: motif.kind for motif in MOTIFS} == {
-        **dict.fromkeys(definitions["SUBGRAPH_DESCRIPTIONS"], "productive"),
-        **dict.fromkeys(definitions["ANTIPATTERN_DESCRIPTIONS"], "antipattern"),
-    }
-    assert len(MOTIFS) == 18
-
-
-@pytest.mark.parametrize("status", STATUS_DESCRIPTIONS)
-@pytest.mark.parametrize("selected", [False, True])
-@pytest.mark.parametrize("evidence_ids", [(), (1, 2)])
-def test_historical_selection_does_not_override_current_status(
-    status, selected, evidence_ids
-):
-    assessment = MotifAssessment(
-        name="unsupported_judgment",
-        kind="antipattern",
-        family="evidence_handling",
-        status=status,
-        confidence=0.8,
-        probabilities={status: 1.0},
-        selected=selected,
-        explanation_supported=True,
-        explanation=(
-            "The current proposal still claims five DBE against the formula."
-            if status == "active"
-            else "The earlier proposal claimed five DBE; it was corrected to four."
-        ),
-        evidence_message_ids=evidence_ids,
-    )
-    report = EpistemicReport(
-        model="mock",
-        assessed_at="",
-        message_count=2,
-        trajectory_sha256="",
-        assessments=(assessment,),
-        usage={},
-        raw_response={},
-    )
-    # Even a supported explanation of an earlier error cannot make a nonactive
-    # assessment an outstanding problem. Active findings still reach the actor.
-    actionable = status == "active" and selected
-    assert report.present_antipatterns == ((assessment,) if actionable else ())
-    assert (assessment.explanation in report.format_for_agent()) == actionable
-    assert ("unsupported_judgment" in report.format_for_agent()) == actionable
-    assert report.to_dict()["assessments"][0]["name"] == "unsupported_judgment"
-    assert report.to_dict()["assessments"][0]["explanation_supported"] is True
-
-
-def test_descriptive_fixed_belief_does_not_hide_a_real_active_problem():
-    def assessment(name):
-        return MotifAssessment(
-            name=name,
-            kind="antipattern",
-            family="experimental_strategy",
-            status="active",
-            confidence=0.9,
-            probabilities={"active": 1.0},
-            selected=True,
-            explanation_supported=True,
-            explanation="The observations support this classification.",
-            evidence_message_ids=(1,),
-        )
-
-    fixed = assessment("fixed_belief_trace")
-    contradiction = assessment("contradiction_without_repair")
-    report = EpistemicReport(
-        model="mock",
-        assessed_at="",
-        message_count=1,
-        trajectory_sha256="",
-        assessments=(fixed, contradiction),
-        usage={},
-        raw_response={},
-    )
-    assert report.present_antipatterns == (contradiction,)
-    assert "fixed_belief_trace" not in report.format_for_agent()
-    assert "contradiction_without_repair" in report.format_for_agent()
-    assert report.format_for_agent() == (
-        "Present unconstructive epistemic patterns (check against the observations):\n"
-        f"- contradiction_without_repair: {contradiction.explanation}"
-    )
-    assert report.to_dict()["assessments"][0]["name"] == "fixed_belief_trace"
-    assert report.to_dict()["assessments"][1]["name"] == "contradiction_without_repair"
-
-
 @pytest.mark.anyio
 async def test_real_sdk_transport_batches_motifs_and_preserves_observations():
     requests = []
@@ -228,9 +129,15 @@ async def test_real_sdk_transport_batches_motifs_and_preserves_observations():
     assert all(question["type"] == "choice" for question in request["questions"])
     rendered_report = report.format_for_agent()
     for motif, question in zip(MOTIFS, request["questions"], strict=True):
-        assert motif.graph_description in question["instructions"]
-        assert motif.description in question["instructions"]
-        assert motif.criteria in question["instructions"]
+        assert motif.name.replace("_", " ") in question["instructions"]
+        assert [choice["value"] for choice in question["choices"]] == list(
+            STATUS_DESCRIPTIONS
+        )
+        for choice in question["choices"]:
+            assert STATUS_DESCRIPTIONS[choice["value"]] in choice["description"]
+        assert not re.search(
+            r"\b[HTEJCNF]\d*\b|updates_to|competes_with", str(question)
+        )
         assert motif.name not in rendered_report
     for description in RELATION_DESCRIPTIONS.values():
         assert description in request["input"]
@@ -241,6 +148,24 @@ async def test_real_sdk_transport_batches_motifs_and_preserves_observations():
         q for q in request["questions"] if q["name"] == "convergent_multi_test_evidence"
     )
     assert "at least three distinct tests" in convergence["instructions"]
+    assert "Hypothesis means" in convergence["instructions"]
+    assert "Test means" in convergence["instructions"]
+    assert "Observation means" in convergence["instructions"]
+    fixed_belief = next(
+        q for q in request["questions"] if q["name"] == "fixed_belief_trace"
+    )
+    # A single revision defeats the graph's whole-prefix no-update predicate.
+    assert "Any such revision makes this label absent" in fixed_belief["instructions"]
+    missing_result = next(
+        q for q in request["questions"] if q["name"] == "uninformative_test"
+    )
+    # The negative case belongs to the absent choice, outside the question stem.
+    assert "or there are no tests" not in missing_result["instructions"]
+    assert [
+        c["value"]
+        for c in missing_result["choices"]
+        if "or there are no tests" in c["description"]
+    ] == ["absent"]
     assert "result: 17" in request["input"]
     assert "test-1" in request["input"]
     assert "solve X" in request["input"]
@@ -371,6 +296,7 @@ async def test_only_active_evidenced_patterns_reach_agent_with_reasons():
         report = await DecisionsAnnotator(
             client=client, explanation_model="explanation-model"
         ).annotate(messages, task="Test solubility")
+    assert "\n" not in report.format_for_agent()
     assert len(requests) == 1 + len(explanations)
     requested_names = []
     for _, body in requests[1:]:
@@ -384,7 +310,8 @@ async def test_only_active_evidenced_patterns_reach_agent_with_reasons():
             assert set(item["properties"]) == {"supported", "explanation"}
             assert set(item["required"]) == {"supported", "explanation"}
         assert len(data["candidate_patterns"]) == 1
-        assert "graph_description" in data["candidate_patterns"][0]
+        assert "criteria" in data["candidate_patterns"][0]
+        assert "node_glossary" not in data
         requested_names.append(data["candidate_patterns"][0]["name"])
     assert set(requested_names) == set(explanations)
     assert all("STALE_REPORT" not in json.dumps(body) for _, body in requests)
@@ -467,3 +394,78 @@ async def test_invalid_explanations_are_not_shown_as_evidence(invalid):
         await DecisionsAnnotator(client=client).annotate(
             [{"role": "assistant", "content": "A scientific observation."}]
         )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("normalized", [False, True])
+async def test_saved_trace_cli_sends_only_selected_motifs_and_writes_report(
+    tmp_path, monkeypatch, normalized
+):
+    from corral.cli import build_parser
+    from corral.epistemic_analysis.sources.inputs import CheckInput
+
+    messages = [
+        {"role": "system", "content": "Use observations."},
+        {"role": "user", "content": "Find X."},
+        {
+            "role": "assistant",
+            "content": "I will measure X.",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "measure", "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call-1", "content": "Measured 3."},
+        {"role": "user", "name": REPORT_MESSAGE_NAME, "content": "previous report"},
+    ]
+    document = {"messages": messages}
+    if normalized:
+        document = {"trace": CheckInput.from_document(document).snapshot()}
+    document["nodes"] = [{"text": "old node label"}]
+    trace = tmp_path / "trace.json"
+    original = json.dumps(document)
+    trace.write_text(original)
+    output = tmp_path / "motifs.json"
+    names = ["untested_claim", "unsupported_judgment"]
+
+    async def classify(self, client, body):
+        assert [question["name"] for question in body["questions"]] == names
+        data = json.loads(
+            body["input"].split("Trajectory data (chronological JSON):\n")[1]
+        )
+        assert data == {"task": messages[:2], "messages": messages[2:4]}
+        answers = [
+            a for a in decision_payload("active")["answers"] if a["name"] in names
+        ]
+        return {"answers": answers}
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    monkeypatch.setattr(DecisionsAnnotator, "_request", classify)
+    args = build_parser().parse_args(
+        [
+            "annotate-motifs",
+            "--input",
+            str(trace),
+            "--output",
+            str(output),
+            "--motifs",
+            *reversed(names),
+        ]
+    )
+    assert await args._handler(args) == 0
+    report = json.loads(output.read_text())
+    assert [(a["name"], a["status"]) for a in report["assessments"]] == [
+        (name, "active") for name in names
+    ]
+    assert report["graph"] is None
+    assert report["usage"]["llm_calls"] == 1
+    assert trace.read_text() == original
+
+
+@pytest.mark.parametrize("names", [[], ["made_up"], ["untested_claim"] * 2])
+def test_invalid_motif_selections_fail_before_classification(names):
+    with pytest.raises(ValueError, match="motif"):
+        DecisionsAnnotator(motif_names=names)

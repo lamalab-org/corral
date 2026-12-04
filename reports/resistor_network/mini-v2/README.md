@@ -169,3 +169,41 @@ or image bugs fixed since (broken MoLFormer from an unpinned `transformers`,
 the `record_status_starter` loop, `KeyError: 'name'`, `UnboundLocalError`) and
 were rerun on 2026-11-27/28 at `main` 2bd3114b5 (#482 merged, with #518 and
 #519); their Langfuse sessions end in `-rerun`. The other trials are unchanged.
+
+## Epistemic Agent
+
+Claude Opus 5.5 passed 28 of 30 trials with the tool-calling backbone and
+medium reasoning effort. Both levels ran in one Docker schedule with up to ten
+active trials, a 50-iteration budget per trial, and a 128,000-token output cap.
+Motif annotation used a 0.5 cutoff and trimmed tool outputs to 6,000 characters.
+KnowLine-31B-Gen1 made decisions on GPU 0, and Gemma-4-31B-it supplied explanations
+on GPU 5.
+
+| Level | Passed | Pass@5 | Pass^5 | Report |
+|---|---:|---:|---:|---|
+| 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__claude-opus-5-5/report.json.gz) |
+| 2 | 13/15 | 0.9998 | 0.5518 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
+
+Level 2 `task_3` trial 1 ended before submission after two consecutive provider
+refusals and scored zero. Corral recorded the terminal error as `content_filter`.
+The reports preserve the original schedule's trial records, execution IDs, and
+scores. [Level 2 provenance](level_2/epistemic__claude-opus-5-5/provenance.json)
+
+### GPT-6.1 Sol
+
+GPT-6.1 Sol passed all 30 trials on the Mini v2 task selection from
+`origin/main` at `bb109ae171`. It used the OpenAI Responses API with the
+same tool-calling backbone, reasoning effort, trial budget, output cap, and
+Motif annotation settings described above.
+
+| Level | Passed | Pass@5 | Pass^5 | Report |
+|---|---:|---:|---:|---|
+| 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__gpt-6.1-sol/report.json.gz) |
+| 2 | 15/15 | 1.0000 | 1.0000 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
+
+The refusal watcher flagged zero responses. The source run used local
+traces, which are included in the compressed reports.
+
+## Epistemic Agent with neutral feedback
+
+The [neutral-feedback ablation](../../ablations/mini-v2/epistemic-neutral/resistor_network/README.md) includes GPT-6.1 Sol (30/30 passed) and Claude Opus 5.5 (26/30 passed). The collection README records refusal counts by model and level.

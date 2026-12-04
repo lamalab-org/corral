@@ -14,7 +14,7 @@ import math
 from collections.abc import Mapping
 from typing import Any
 
-from corral.epistemic_analysis.motifs import DESCRIPTIVE_ANTIPATTERNS, MOTIFS
+from corral.epistemic_analysis.patterns import DESCRIPTIVE_ANTIPATTERNS, MOTIFS
 
 CALIBRATED_THRESHOLD_POLICY = "positive-mass-20261020-v1"
 

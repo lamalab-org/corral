@@ -89,11 +89,13 @@ class AgentSessionCapabilities:
 
     inspect_subagents: bool = False
     native_workspace: bool = False
+    local_native_workspace: bool = False
 
     def to_metadata(self) -> dict[str, bool]:
         return {
             "inspect_subagents": self.inspect_subagents,
             **({"native_workspace": True} if self.native_workspace else {}),
+            **({"local_native_workspace": True} if self.local_native_workspace else {}),
         }
 
     @classmethod
@@ -103,7 +105,11 @@ class AgentSessionCapabilities:
         if isinstance(value, cls):
             return value
         if isinstance(value, Mapping):
-            unknown = set(value) - {"inspect_subagents", "native_workspace"}
+            unknown = set(value) - {
+                "inspect_subagents",
+                "native_workspace",
+                "local_native_workspace",
+            }
             if unknown:
                 raise ValueError(
                     f"unknown AgentSession capabilities: {sorted(unknown)}"
@@ -114,7 +120,14 @@ class AgentSessionCapabilities:
             native_workspace = value.get("native_workspace", False)
             if not isinstance(native_workspace, bool):
                 raise TypeError("native_workspace capability must be a boolean")
-            return cls(inspect_subagents=enabled, native_workspace=native_workspace)
+            local_native_workspace = value.get("local_native_workspace", False)
+            if not isinstance(local_native_workspace, bool):
+                raise TypeError("local_native_workspace capability must be a boolean")
+            return cls(
+                inspect_subagents=enabled,
+                native_workspace=native_workspace,
+                local_native_workspace=local_native_workspace,
+            )
         raise TypeError(
             "session_capabilities must be AgentSessionCapabilities or a mapping"
         )
@@ -489,20 +502,27 @@ class AgentSession:
 
     @property
     def native_tool_workspace(self) -> str | None:
-        """Shared task workspace for native tools in either Docker policy."""
+        """Shared task workspace for native tools under the launch policy."""
         if (
-            permissions.enabled() or self.native_sandbox_disabled
+            permissions.enabled()
+            or self.native_sandbox_disabled
+            or self.capabilities.local_native_workspace
         ) and self.capabilities.native_workspace:
             return self.workspace
         return None
 
     async def execute_denario_code(self, *, arguments: dict) -> dict:
-        """Run the SDK executor under a separate tool identity in the assigned mount."""
-        from corral.agents.denario.agent import DenarioCodeExecutor
+        """Run the SDK executor in the trial workspace under the launch policy."""
+        from corral.agents.denario._executor import (
+            DenarioCodeExecutor,
+            execute_local_code,
+        )
 
         workspace = self.native_tool_workspace
         if workspace is None:
             raise PermissionError("Denario code execution requires a native workspace")
+        if not permissions.enabled():
+            return await execute_local_code(workspace, arguments)
         cancel = threading.Event()
         worker = asyncio.create_task(
             asyncio.to_thread(

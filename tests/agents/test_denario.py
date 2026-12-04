@@ -49,14 +49,14 @@ def anyio_backend():
 
 @pytest.fixture
 def sandbox_workspace(monkeypatch, tmp_path):
-    # Only test code runs here. Production requires the real Docker capability.
+    # Most adapter tests only need a working directory for the fake SDK.
     monkeypatch.setattr(
         AgentSession, "native_tool_workspace", property(lambda _self: str(tmp_path))
     )
     return tmp_path
 
 
-async def make_session(agent, limit=50):
+async def make_session(agent, limit=50, *, workspace=None):
     measurements = []
 
     def measure(sample: str) -> str:
@@ -79,6 +79,7 @@ async def make_session(agent, limit=50):
         toolset=Toolset(
             pool={"measure": tool(trusted=True)(measure)}, workspace_factory=None
         ),
+        workspace_path=str(workspace) if workspace is not None else None,
     )
     return await start_session(
         environment, max_iterations=limit, agent=agent
@@ -255,12 +256,12 @@ def test_openrouter_enforces_zdr_and_preserves_reasoning(monkeypatch, streaming)
 
 
 @pytest.mark.anyio
-async def test_requires_sandbox():
+async def test_requires_trial_workspace():
     agent = DenarioAgent()
     session, _ = await make_session(agent)
     result = await agent.run_session(session)
     assert result.status == "harness_failure"
-    assert "Docker" in result.error
+    assert "trial workspace" in result.error
     with pytest.raises(PermissionError, match="native workspace"):
         await session.execute_denario_code(arguments={})
 
@@ -491,7 +492,7 @@ async def test_non_text_task_is_rejected_without_serializing_or_calling_provider
 
 
 @pytest.mark.anyio
-async def test_session_tool_bridge_and_total_usage(monkeypatch, sandbox_workspace):
+async def test_local_session_tool_bridge_and_total_usage(monkeypatch, tmp_path):
     agent = DenarioAgent()
     fake_worker(
         monkeypatch,
@@ -516,7 +517,7 @@ rpc("done", context={"current_status":"completed", "current_plan_step_number":2,
 raise RuntimeError("must stop at accepted submission")
 """,
     )
-    session, measurements = await make_session(agent)
+    session, measurements = await make_session(agent, workspace=tmp_path)
     result = await agent.run_session(session)
     assert result.status == "completed", result.error
     assert result.answer == "measured:42"
@@ -526,6 +527,11 @@ raise RuntimeError("must stop at accepted submission")
     assert result.usage.output_tokens == 10
     assert result.usage.reasoning_tokens == 4
     assert session.state.usage.llm_calls == 2
+    report = Path(result.metadata["project_dir"], "input_files", "results.md")
+    assert (
+        report.relative_to(tmp_path.resolve()).as_posix()
+        in session.state.workspace.files
+    )
     assert result.metadata["usage_scope"] == "all_native_model_requests"
     tail = session.messages[-1]
     assert tail["name"] == "denario.execute_code"
@@ -1108,6 +1114,7 @@ async def test_timeout_reaps_brokered_code_worker(monkeypatch, sandbox_workspace
         return {"content": {}}
 
     monkeypatch.setattr(permissions, "run_worker", run_worker)
+    monkeypatch.setattr(permissions, "enabled", lambda: True)
     outcome = await asyncio.wait_for(run_agent(agent, session), timeout=4)
     assert outcome.status == "timeout"
     assert stopped.is_set()
@@ -1115,15 +1122,20 @@ async def test_timeout_reaps_brokered_code_worker(monkeypatch, sandbox_workspace
 
 PLAN = "\n- Step 1:\n\t* sub-task: Measure and analyze\n\t* agent in charge: engineer\n\t* instructions:\n\t\t- Measure sample a and analyze the observation.\n- Step 2:\n\t* sub-task: Interpret and report\n\t* agent in charge: researcher\n\t* instructions:\n\t\t- Check the result, propose the final answer, and write the results.\n"
 REPORT = "# Results\nSample a was measured with the environment tool: measured:42. Python confirmed 6 * 7 = 42."
-CODE = """import importlib.util
-import os
+CODE = """import os
 from pathlib import Path
-assert os.getuid() != 0
-assert importlib.util.find_spec("corral") is None
 assert all(key not in os.environ for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OPENAI_BASE_URL"))
 Path("analysis.txt").write_text(str(6 * 7))
 print(6 * 7)
 """
+RESTRICTED_CODE = (
+    """import importlib.util
+import os
+assert os.getuid() != 0
+assert importlib.util.find_spec("corral") is None
+"""
+    + CODE
+)
 
 
 def test_native_sdk_records_functions_and_executor_failures(tmp_path):
@@ -1246,9 +1258,10 @@ Path(sys.argv[1], "events.json").write_text(json.dumps(events))
 class NativeResponses:
     """Script only provider outputs, retaining the real Denario/AG2 workflow."""
 
-    def __init__(self, model="gpt-6.1-sol", scenario="success"):
+    def __init__(self, model="gpt-6.1-sol", scenario="success", *, local=False):
         self.model = model
         self.scenario = scenario
+        self.code = CODE if local else RESTRICTED_CODE
         self.final_step = 3 if scenario == "skip_to_final" else 2
         self.plan = PLAN
         if scenario == "skip_to_final":
@@ -1431,7 +1444,7 @@ class NativeResponses:
                 return {
                     "role": "assistant",
                     "content": "Analyze the observation using Python.\n```python\n"
-                    + CODE
+                    + self.code
                     + "```",
                 }
             else:
@@ -1503,7 +1516,7 @@ class NativeResponses:
                     "relative_path": None,
                     "code_explanation": "Measure and submit.",
                     "modification_summary": None,
-                    "python_code": CODE,
+                    "python_code": self.code,
                 }
             )
         elif "markdown_block" in props:
@@ -1512,7 +1525,9 @@ class NativeResponses:
                 {"filename": "research_results.md", "markdown_block": REPORT}
             )
         elif "You are the engineer agent." in body["messages"][0]["content"]:
-            content = "Measure and submit using Python.\n```python\n" + CODE + "```"
+            content = (
+                "Measure and submit using Python.\n```python\n" + self.code + "```"
+            )
         else:
             content = self.plan
         return {"role": "assistant", "content": content}
@@ -1520,34 +1535,39 @@ class NativeResponses:
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("model", "scenario"),
+    ("model", "scenario", "local"),
     [
-        ("openai/gpt-6.1-sol", "success"),
-        ("openai/gpt-6.1-sol", "skip_to_final"),
-        ("anthropic/claude-opus-5-5", "success"),
-        ("openrouter/moonshotai/kimi-k3.1-pro", "success"),
-        ("openai/gpt-6.1-sol", "retry_both"),
-        ("openai/gpt-6.1-sol", "exhaust_engineer"),
-        ("openai/gpt-6.1-sol", "exhaust_researcher"),
-        ("openai/gpt-6.1-sol", "batch_exhaust"),
-        ("openai/gpt-6.1-sol", "invalid_args"),
+        ("openai/gpt-6.1-sol", "success", False),
+        ("openai/gpt-6.1-sol", "skip_to_final", False),
+        ("anthropic/claude-opus-5-5", "success", False),
+        ("openrouter/moonshotai/kimi-k3.1-pro", "success", False),
+        ("openai/gpt-6.1-sol", "retry_both", False),
+        ("openai/gpt-6.1-sol", "exhaust_engineer", False),
+        ("openai/gpt-6.1-sol", "exhaust_researcher", False),
+        ("openai/gpt-6.1-sol", "batch_exhaust", False),
+        ("openai/gpt-6.1-sol", "invalid_args", False),
+        pytest.param("openai/gpt-6.1-sol", "success", True, id="local"),
     ],
 )
 async def test_full_native_sdk_with_mock_provider(
-    monkeypatch, tmp_path, model, scenario
+    monkeypatch, tmp_path, model, scenario, local
 ):
     if (
         not os.getenv("CORRAL_TEST_DENARIO_NATIVE")
         or importlib.util.find_spec("denario") is None
     ):
-        pytest.skip("Run with CORRAL_TEST_DENARIO_NATIVE=1 in the Denario Docker image")
+        pytest.skip("Run with the Denario extra and CORRAL_TEST_DENARIO_NATIVE=1")
     from corral.persistence import SQLiteCommitStore
 
-    checkpoints = tmp_path / "checkpoints"
-    checkpoints.mkdir(mode=0o700)
     monkeypatch.setattr(permissions, "_enabled", False)
-    permissions.configure(checkpoints)
-    workspace = Path(tempfile.mkdtemp(dir="/workspace"))
+    if local:
+        workspace = tmp_path / "trial workspace"
+        workspace.mkdir()
+    else:
+        checkpoints = tmp_path / "checkpoints"
+        checkpoints.mkdir(mode=0o700)
+        permissions.configure(checkpoints)
+        workspace = Path(tempfile.mkdtemp(dir="/workspace"))
 
     # Use on-disk commits so the final assertions also exercise persistence.
     monkeypatch.setattr(
@@ -1557,7 +1577,7 @@ async def test_full_native_sdk_with_mock_provider(
         ),
     )
     provider, native_model = model.split("/", 1)
-    responses = NativeResponses(native_model, scenario)
+    responses = NativeResponses(native_model, scenario, local=local)
     errors = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -1719,15 +1739,21 @@ async def test_full_native_sdk_with_mock_provider(
         else 10,
         wall_clock_timeout_s=180,
     )
-    session, measurements = await make_session(agent)
-    session.execution_workspace = str(workspace)
+    session, measurements = await make_session(agent, workspace=workspace)
     try:
-        result = await run_agent(agent, session)
+        result = (
+            await agent.run_session(session)
+            if local
+            else await run_agent(agent, session)
+        )
     finally:
         server.shutdown()
         server.server_close()
         thread.join()
-    project = workspace / Path(result.metadata["project_dir"]).relative_to("/workspace")
+    project_dir = Path(result.metadata["project_dir"])
+    project = (
+        project_dir if local else workspace / project_dir.relative_to("/workspace")
+    )
     log = project / "denario-worker.log"
     recovery = [
         m["sdk_event"]
@@ -1790,7 +1816,7 @@ async def test_full_native_sdk_with_mock_provider(
     ]
     assert len(submissions) == 1
     assert submissions[0].metadata["denario_results"] == str(
-        Path("/workspace") / report.relative_to(workspace)
+        project_dir / "input_files" / "results.md"
     )
     finished = next(
         i for i, m in enumerate(session.messages) if m.get("name") == "denario.finished"
@@ -1829,6 +1855,11 @@ async def test_full_native_sdk_with_mock_provider(
     analysis = list(project.rglob("analysis.txt"))
     assert len(analysis) == 1
     assert analysis[0].read_text() == "42"
+    if local:
+        assert (
+            analysis[0].relative_to(workspace.resolve()).as_posix()
+            in session.state.workspace.files
+        )
     assert any(
         message.get("role") == "tool"
         and message.get("name") == "denario.execute_code"

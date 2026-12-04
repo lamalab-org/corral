@@ -258,3 +258,34 @@ production samples in this log", the same scorer gap as the two trials under
 [Errors](#errors) (β = 9.48e-5 K⁻¹ against the reference 9.56e-5 K⁻¹). It is
 scored 0 (`merge_trial_reports.py --unscored-as-failure`) and listed in
 `provenance.json`.
+
+## Epistemic Agent
+
+Claude Opus 5.5 passed 23 of 30 trials with the tool-calling backbone.
+Simulations and independent scoring ran in local Docker containers.
+
+| Level | Passed | Pass@5 | Pass^5 | Report |
+|---|---:|---:|---:|---|
+| 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__claude-opus-5-5/report.json.gz) |
+| 2 | 8/15 | 0.6665 | 0.2185 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
+
+The scorer recovered five Level 1 results from saved checkpoints after a
+Docker mount error. The watcher flagged one provider refusal, and that trial
+later submitted and passed. [Level 1 provenance](level_1/epistemic__claude-opus-5-5/provenance.json)
+
+### GPT-6.1 Sol
+
+GPT-6.1 Sol passed 20 of 30 trials with the tool-calling backbone and medium
+reasoning. All trials submitted and were scored. The watcher recorded zero
+refusals.
+
+| Level | Passed | Pass@5 | Pass^5 | Report |
+|---|---:|---:|---:|---|
+| 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__gpt-6.1-sol/report.json.gz) |
+| 2 | 5/15 | 0.3333 | 0.3333 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
+
+Both detailed-feedback Level 2 reports use fresh replacements for the five `level_2_task_1` trials after the Materials Project lookup was repaired. The ten retries recorded zero refusal flags.
+
+## Epistemic Agent with neutral feedback
+
+The [neutral-feedback ablation](../../ablations/mini-v2/epistemic-neutral/corral_md/README.md) includes GPT-6.1 Sol (20/30 passed) and Claude Opus 5.5 (18/30 passed). The collection README records refusal counts by model and level.

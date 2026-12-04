@@ -376,7 +376,8 @@ def run(config, bridge):
     except ModuleNotFoundError as exc:
         raise RuntimeError(
             "Native Denario requires the 'denario' extra on Python 3.12/3.13. "
-            "Build the sandbox with --agent denario --build-sandbox-image."
+            "For local runs, install it with uv sync --extra denario. "
+            "For Docker runs, use --agent denario --build-sandbox-image."
         ) from exc
 
     workflow = install_native_hooks(bridge)
