@@ -149,6 +149,29 @@ extreme. Otherwise up to two model names are shown, once per model, with
 connectors to all corresponding points. The master CSV records the agent,
 model, generation, level, and score for each point.
 
+## Scaffold score dots by environment
+
+The [scaffold score dots](outputs/v2_model_generations_scaffold_score_dots.png)
+show Pass@5 and Pass⁵ for all nine environments. Each point gives the two Mini
+v2 levels equal weight. Copper, cyan, and indigo identify the Opus, GPT, and
+Kimi series. Filled circles mark ReAct, triangles mark Native coding (Claude
+Code, Codex, and OpenHands), squares mark AI Scientist, and diamonds mark
+Denario. Each panel shades the half of an environment column with more scores
+strictly above or below 50%. Ties leave the column unshaded. The ReAct and
+Native coding series use Opus 5.5, GPT-5.6 Sol, and Kimi K3.1 Pro. AI Scientist
+uses Opus 4.7 in eight environments and Opus 5.5 on AFM. Denario uses Opus 4.7
+and has no AFM runs in the Mini v2 report index.
+
+The [mean line version](outputs/v2_model_generations_scaffold_score_dots_mean_line.png)
+draws a horizontal segment at the arithmetic mean of the displayed points in
+each environment, separately for Pass@5 and Pass⁵. Each displayed system has equal weight,
+so the AFM mean uses seven points and the other means use eight.
+
+## Run coverage and estimated token cost
+
+See [plots.log](plots.log) for the caption, aggregation, and pricing notes for
+the [coverage matrix](outputs/v2_model_generations_run_coverage_cost.png).
+
 ## AI Scientist and Denario
 
 [`v2_model_generations_research_agents.png`](outputs/v2_model_generations_research_agents.png)

@@ -93,7 +93,7 @@ class ModelScaffold(NamedTuple):
     model: str
 
 
-def recorded_steps(trial: dict, agent: str) -> list[str]:
+def recorded_steps(trial: dict, agent: str, *, ordered: bool = True) -> list[str]:
     steps = []
     message_calls = Counter()
     for message in trial.get("messages") or []:
@@ -118,11 +118,18 @@ def recorded_steps(trial: dict, agent: str) -> list[str]:
                 steps.append((time, TOOL_ACTIVITY.get(name.casefold(), OTHER)))
             else:
                 untimed_calls[name] += 1
-        if untimed_calls - message_calls or any(time is None for time, _ in steps):
-            raise ValueError(
-                f"Cannot order AI Scientist activity for {trial['trial_id']}"
+        unmatched = untimed_calls - message_calls
+        if ordered:
+            if unmatched or any(time is None for time, _ in steps):
+                raise ValueError(
+                    f"Cannot order AI Scientist activity for {trial['trial_id']}"
+                )
+            steps.sort(key=lambda step: datetime.fromisoformat(step[0]))
+        else:
+            steps.extend(
+                (None, TOOL_ACTIVITY.get(name.casefold(), OTHER))
+                for name in unmatched.elements()
             )
-        steps.sort(key=lambda step: datetime.fromisoformat(step[0]))
     return [activity for _, activity in steps]
 
 

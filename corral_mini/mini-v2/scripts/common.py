@@ -27,6 +27,7 @@ GENERATIONS = ("Earlier", "Middle", "Latest")
 FILE_PREFIX = "v2_model_generations"
 DATA_CSV = OUTPUT_DIR / "mini_v2_plot_data.csv"
 RELEASE_DATES_CSV = OUTPUT_DIR.parent / "data/model_release_dates.csv"
+PRICE_CSV = OUTPUT_DIR.parent / "data/model_token_prices.csv"
 CSV_METRICS = {
     "pass_at_1": "pass_at_1",
     "pass_at_k": "pass_at_5",
@@ -100,6 +101,17 @@ TAXONOMY_LABELS = {
 def output_path(suffix: str) -> Path:
     """Keep filenames shared between plots and workflow targets."""
     return OUTPUT_DIR / f"{FILE_PREFIX}_{suffix}.png"
+
+
+def load_token_prices() -> dict[str, tuple[float, float]]:
+    with PRICE_CSV.open(newline="") as stream:
+        return {
+            row["model"]: (
+                float(row["input_usd_per_million"]),
+                float(row["output_usd_per_million"]),
+            )
+            for row in csv.DictReader(stream)
+        }
 
 
 def collect_rows(data_csv: Path | None = None) -> list[dict]:

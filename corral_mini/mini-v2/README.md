@@ -1,6 +1,6 @@
 # CORRAL mini-v2 plots
 
-From the repository root, regenerate the master CSV and all seventeen plots:
+From the repository root, regenerate the master CSV and all twenty-two plots:
 
 ```bash
 .venv/bin/snakemake --snakefile corral_mini/mini-v2/Snakefile --cores 1
@@ -19,13 +19,17 @@ Snakemake is already a project dependency; lama-aesthetics is declared in the
 | `scripts/export_plot_data.py` | Combine the report indexes into the master CSV, keeping levels separate |
 | `scripts/plot_environment_trajectories.py` | Compact Pass@5 overview with environment columns and generation trajectories |
 | `scripts/plot_taxonomy_dots.py` | Taxonomy-ordered individual Pass@5 and Pass⁵ dots for all generations, keeping levels separate |
+| `scripts/plot_scaffold_score_dots.py` | Pass@5 and Pass⁵ for selected models and scaffolds, with shaded and environment mean line versions |
+| `scripts/plot_run_coverage.py` | Coverage and estimated token cost by model, agent, and environment |
+| `scripts/plot_experiment_costs.py` | Coverage, tokens, trial time, estimated cost, and interaction totals for Corral-Full, Corral-Mini, and ablations |
+| `scripts/plot_agent_environment_activity.py` | Tool and LLM calls, recorded steps, and trial hours by agent and environment |
 | `scripts/plot_release_frontier.py` | Pass@5 versus public release date: two-panel and single-column versions with faint per-environment frontiers |
 | `data/model_release_dates.csv` | Vendor-sourced model release dates, labels, and date caveats |
 | `scripts/plot_research_agents.py` | AI Scientist, Denario, and the best Opus 4.7 coding scaffold by environment and metric |
 | `scripts/plot_scaffold_slopes.py` | Opus 4.7 Pass@5 across four scaffolds, with example and all-environment views |
 | `scripts/plot_activity_steps.py` | Activity shares by model–scaffold pair, scaffold, model family, and model generation |
 | `scripts/plot_ablations.py` | Pass@1 interactions, changes from matched baselines, and trial endings for the 2×2 ablation |
-| `outputs/` | Seventeen PNGs and one shared CSV of run-level scores |
+| `outputs/` | Twenty-two PNGs, a shared CSV of run-level scores, and the agent activity table |
 | `image_log.md` | Figure definitions, agent mappings, weighting, and missing-data notes |
 
 Figures use lama-aesthetics at two-column width, except the release-frontier
@@ -46,10 +50,18 @@ remain in `corral_mini/figures/` with their existing scripts.
 ## One CSV for every plot
 
 [`outputs/mini_v2_plot_data.csv`](outputs/mini_v2_plot_data.csv) is the shared
-input for all seventeen plots. The core score plots compute aggregates from
+input for all twenty-two plots. The core score plots compute aggregates from
 it at render time. The activity plot reads transcripts from its report paths.
 The ablation plots use its matched Mini v2 baseline reports and the archives
 under `reports/ablations/mini-v2/`.
+The coverage plot joins the CSV to the run indexes for token counts and uses
+the [reference API rates](data/model_token_prices.csv) to estimate cost.
+The experiment comparison reads the archived October indexes from Git at
+`d2882940c` for Corral-Full, the Mini v2 trial indexes for Corral-Mini, and
+records for the ablation runs.
+The interactions in the experiment comparison and agent activity figure and
+CSV also use archived October transcripts. Their Git LFS objects must be
+available locally.
 The CSV has 358 rows and 5,370 trials across all nine
 environments, with one row per environment × level × agent × model. The
 generation figures use the 324 Native coding and ReAct runs. The research-agent

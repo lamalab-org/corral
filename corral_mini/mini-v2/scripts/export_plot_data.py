@@ -45,8 +45,11 @@ def main() -> None:
         with source.open(newline="") as handle:
             runs = list(csv.DictReader(handle))
         for run in runs:
-            family, generation, native = models[run["model"]]
             agent = run["agent"]
+            if agent == "epistemic":
+                # Supplemental epistemic variants are indexed alongside benchmark runs.
+                continue
+            family, generation, native = models[run["model"]]
             if agent in RESEARCH_AGENTS and family == "Claude":
                 panel = "Research agents"
                 panel_label = RESEARCH_AGENTS[agent]
