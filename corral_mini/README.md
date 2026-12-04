@@ -1,5 +1,8 @@
 # Corral mini
 
+Mini-v2 benchmark plots, shared styling, and regeneration workflow live in
+[`mini-v2/`](mini-v2/README.md), with scripts and generated outputs separated.
+
 A small, reproducible subset of the Corral benchmark: the same number of
 tasks, *k*, from each environment/level, chosen from the final reports.
 
