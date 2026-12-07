@@ -70,14 +70,15 @@ def draw_environment_background(
             )
 
 
-def frontier_records(points: list[dict]) -> list[dict]:
-    """Earlier release is preferred; a later model must strictly improve score."""
+def frontier_records(points: list[dict], metric: str = "pass_at_k") -> list[dict]:
+    """Keep record scores in release order, breaking ties in favor of earlier dates."""
     records = []
     best = -1.0
-    for row in sorted(points, key=lambda r: (r["release_date"], -r["pass_at_k"])):
-        if row["pass_at_k"] > best + 1e-12:
+    for row in sorted(points, key=lambda r: (r["release_date"], -r[metric])):
+        score = row[metric]
+        if score > best + 1e-12:
             records.append(row)
-            best = row["pass_at_k"]
+            best = score
     return records
 
 

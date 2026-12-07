@@ -1,6 +1,6 @@
 # CORRAL mini-v2 plots
 
-From the repository root, regenerate the master CSV and all twenty-two plots:
+From the repository root, regenerate the master CSV and all twenty-four plots:
 
 ```bash
 .venv/bin/snakemake --snakefile corral_mini/mini-v2/Snakefile --cores 1
@@ -19,7 +19,8 @@ Snakemake is already a project dependency; lama-aesthetics is declared in the
 | `scripts/export_plot_data.py` | Combine the report indexes into the master CSV, keeping levels separate |
 | `scripts/plot_environment_trajectories.py` | Compact Pass@5 overview with environment columns and generation trajectories |
 | `scripts/plot_taxonomy_dots.py` | Taxonomy-ordered individual Pass@5 and Pass⁵ dots for all generations, keeping levels separate |
-| `scripts/plot_scaffold_score_dots.py` | Pass@5 and Pass⁵ for selected models and scaffolds, with shaded and environment mean line versions |
+| `scripts/plot_scaffold_score_dots.py` | Pass@5 and Pass⁵ for selected models and scaffolds, with shaded, environment mean line, and mean-centered versions |
+| `scripts/plot_performance_tables.py` | Pass@5 and Pass⁵ score tables across the nine environments, omitting the AFM-only Opus 5.5 AI Scientist row |
 | `scripts/plot_run_coverage.py` | Coverage and estimated token cost by model, agent, and environment |
 | `scripts/plot_experiment_costs.py` | Coverage, tokens, trial time, estimated cost, and interaction totals for Corral-Full, Corral-Mini, and ablations |
 | `scripts/plot_agent_environment_activity.py` | Tool and LLM calls, recorded steps, and trial hours by agent and environment |
@@ -29,7 +30,7 @@ Snakemake is already a project dependency; lama-aesthetics is declared in the
 | `scripts/plot_scaffold_slopes.py` | Opus 4.7 Pass@5 across four scaffolds, with example and all-environment views |
 | `scripts/plot_activity_steps.py` | Activity shares by model–scaffold pair, scaffold, model family, and model generation |
 | `scripts/plot_ablations.py` | Pass@1 interactions, changes from matched baselines, and trial endings for the 2×2 ablation |
-| `outputs/` | Twenty-two PNGs, a shared CSV of run-level scores, and the agent activity table |
+| `outputs/` | Workflow figures, a shared CSV of run-level scores, and standalone analysis outputs |
 | `image_log.md` | Figure definitions, agent mappings, weighting, and missing-data notes |
 
 Figures use lama-aesthetics at two-column width, except the release-frontier
@@ -50,7 +51,7 @@ remain in `corral_mini/figures/` with their existing scripts.
 ## One CSV for every plot
 
 [`outputs/mini_v2_plot_data.csv`](outputs/mini_v2_plot_data.csv) is the shared
-input for all twenty-two plots. The core score plots compute aggregates from
+input for all twenty-four plots. The core score plots compute aggregates from
 it at render time. The activity plot reads transcripts from its report paths.
 The ablation plots use its matched Mini v2 baseline reports and the archives
 under `reports/ablations/mini-v2/`.
@@ -102,6 +103,26 @@ To export only the CSV:
 ```bash
 .venv/bin/python corral_mini/mini-v2/scripts/export_plot_data.py
 ```
+
+## Submission evidence by model release
+
+The [release plot](outputs/v2_model_generations_submission_evidence_by_release.png)
+and [trial data](outputs/v2_model_generations_submission_evidence_by_release.csv)
+use the December 7 graph export from the
+[Corral annotations dataset](https://huggingface.co/datasets/MrtinoRG/corral-annotations/tree/104ab26808665a76b06c5ba7aad1e20c84c6237c/corral-mini/20261207).
+This analysis runs separately from the local-report workflow because it reads the
+private graph archive. Download `completed-graphs.tar.zst` and `traces.jsonl`
+from that export and run the following command with `zstd` available.
+
+```bash
+.venv/bin/python corral_mini/mini-v2/scripts/plot_submission_evidence.py \
+  --archive /path/to/completed-graphs.tar.zst \
+  --trace-index /path/to/traces.jsonl
+```
+
+Run the same script without arguments to redraw the figure from the existing
+trial data. Add `--pass-pow-5` to draw the all-five version without standard
+deviation bars.
 
 ## Report caveats
 

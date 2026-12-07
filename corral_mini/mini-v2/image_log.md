@@ -167,6 +167,29 @@ draws a horizontal segment at the arithmetic mean of the displayed points in
 each environment, separately for Pass@5 and Pass⁵. Each displayed system has equal weight,
 so the AFM mean uses seven points and the other means use eight.
 
+The [mean-centered version](outputs/v2_model_generations_scaffold_score_dots_relative_to_mean.png)
+shows each point's difference from the same environment mean in percentage
+points, with a shared zero reference and scale across both panels.
+Colored vertical lines show each model’s range across its displayed scaffolds.
+
+## Pass@5 and evidence-linked Pass@5 by model release
+
+The [release plot](outputs/v2_model_generations_submission_evidence_by_release.png)
+uses the benchmark's Pass@5 estimator and detected evidence paths at the last recorded
+`submit_answer` call. See [plots.log](plots.log) for the caption, coverage,
+and denominator definitions.
+
+The [Pass⁵ version](outputs/v2_model_generations_submission_evidence_by_release_pass_pow_5.png)
+shows the all-five frontiers from the same trials, without standard-deviation bars.
+
+## Performance tables
+
+The [Pass@5 table](outputs/v2_model_generations_pass_at_5_performance_table.png)
+and [Pass⁵ table](outputs/v2_model_generations_pass_pow_5_performance_table.png)
+show the level-averaged percentages for 20 Corral-Mini model and scaffold
+combinations. Both tables omit the AFM-only Opus 5.5 AI Scientist row.
+See [plots.log](plots.log) for the caption and coverage details.
+
 ## Run coverage and estimated token cost
 
 See [plots.log](plots.log) for the caption, aggregation, and pricing notes for

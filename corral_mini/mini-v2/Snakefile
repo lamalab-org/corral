@@ -12,6 +12,10 @@ from experiment_data import ABLATION_ARMS
 TRAJECTORY_OUTPUT = str(output_path("pass_at_5_environment_trajectories"))
 RESEARCH_OUTPUT = str(output_path("research_agents"))
 RUN_COVERAGE_OUTPUT = str(output_path("run_coverage_cost"))
+PERFORMANCE_OUTPUTS = [
+    str(output_path(f"{metric}_performance_table"))
+    for metric in ("pass_at_5", "pass_pow_5")
+]
 EXPERIMENT_COSTS_OUTPUT = str(output_path("experiment_coverage_runtime_cost"))
 AGENT_ACTIVITY_OUTPUTS = [
     str(output_path("agent_environment_activity").with_suffix(ext))
@@ -19,7 +23,11 @@ AGENT_ACTIVITY_OUTPUTS = [
 ]
 SCAFFOLD_SCORE_OUTPUTS = [
     str(output_path(name))
-    for name in ("scaffold_score_dots", "scaffold_score_dots_mean_line")
+    for name in (
+        "scaffold_score_dots",
+        "scaffold_score_dots_mean_line",
+        "scaffold_score_dots_relative_to_mean",
+    )
 ]
 ACTIVITY_OUTPUTS = [
     str(output_path(name))
@@ -71,7 +79,7 @@ def trial_reports(_wildcards):
 
 rule all:
     input:
-        [str(DATA_CSV), TRAJECTORY_OUTPUT, RESEARCH_OUTPUT, RUN_COVERAGE_OUTPUT, EXPERIMENT_COSTS_OUTPUT] + AGENT_ACTIVITY_OUTPUTS + SCAFFOLD_SCORE_OUTPUTS + ACTIVITY_OUTPUTS + ABLATION_OUTPUTS + SCAFFOLD_SLOPES_OUTPUTS + RELEASE_OUTPUTS + CONNECTED_OUTPUTS + TAXONOMY_OUTPUTS
+        [str(DATA_CSV), TRAJECTORY_OUTPUT, RESEARCH_OUTPUT, RUN_COVERAGE_OUTPUT, EXPERIMENT_COSTS_OUTPUT] + PERFORMANCE_OUTPUTS + AGENT_ACTIVITY_OUTPUTS + SCAFFOLD_SCORE_OUTPUTS + ACTIVITY_OUTPUTS + ABLATION_OUTPUTS + SCAFFOLD_SLOPES_OUTPUTS + RELEASE_OUTPUTS + CONNECTED_OUTPUTS + TAXONOMY_OUTPUTS
 
 
 rule plot_data:
@@ -179,7 +187,21 @@ rule scaffold_score_dots:
         """
         {params.python:q} {input.script:q}
         {params.python:q} {input.script:q} --mean-line
+        {params.python:q} {input.script:q} --relative-to-mean
         """
+
+
+rule performance_tables:
+    input:
+        script=str(BASE / "scripts/plot_performance_tables.py"),
+        data=str(DATA_CSV),
+        shared=SHARED
+    output:
+        PERFORMANCE_OUTPUTS
+    params:
+        python=sys.executable
+    shell:
+        "{params.python:q} {input.script:q}"
 
 
 rule run_coverage:
