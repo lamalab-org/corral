@@ -3,6 +3,9 @@ import json
 import math
 import os
 import platform
+import re
+import socket
+import ssl
 import tempfile
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
@@ -14,6 +17,10 @@ from time import perf_counter
 from typing import Any, Literal
 
 import anyio
+import httpx
+import openai
+from litellm.exceptions import APIError as LiteLLMAPIError
+from litellm.llms.base_llm.chat.transformation import BaseLLMException
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from corral.report.logging import logger
@@ -72,11 +79,11 @@ from corral.agents.schema import (
 from corral.agents.session import AgentSession, AgentSessionCapabilities
 from corral.agents.usage import usage_field
 from corral.agents.utils import (
-    QUOTA_EXHAUSTED_KEYWORDS,
+    ACCOUNT_QUOTA_EXHAUSTED_KEYWORDS,
+    RETRYABLE_STATUS_CODES,
     STOP_BENCHMARK_EXCEPTIONS,
     LiteLLMMessage,
     _should_retry,
-    before_sleep_loguru,
 )
 
 # Name under which the corral MCP server is registered with the OpenHands
@@ -91,15 +98,222 @@ _INCLUDED_DEFAULT_TOOLS = [tool.__name__ for tool in BUILT_IN_TOOLS]
 _OPENHANDS_DEFAULT_EXECUTOR_TIMEOUT_S = float(MCP_TOOL_TIMEOUT_SECONDS)
 
 
+# LiteLLM maps several provider failures (OpenRouter 500/502/52x, 402, 403, and
+# connection failures) to its generic `APIError`, which the SDK never retries.
+# The outer status cannot be trusted on its own: LiteLLM assigns 500 to any
+# failure that had no HTTP status, including local programming errors. The real
+# failure is kept on the implicit exception chain, so it decides instead.
+_MAX_ERROR_CHAIN_DEPTH = 16
+_PROVIDER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}")
+# Transport failures after which the same request can succeed: timeouts,
+# refused or dropped connections. Other transport errors (unsupported
+# protocol, proxy, local protocol misuse) are configuration or client errors.
+_TRANSIENT_TRANSPORT_ERRORS = (
+    httpx.TimeoutException,
+    httpx.ConnectError,
+    httpx.ReadError,
+    httpx.WriteError,
+    httpx.CloseError,
+    httpx.RemoteProtocolError,
+)
+
+
+@dataclass(frozen=True)
+class _ProviderErrorDiagnosis:
+    """Retry decision for a provider error, with log-safe evidence only."""
+
+    retryable: bool
+    reason: str
+    cause: str | None = None
+    status: int | None = None
+    provider: str | None = None
+
+    def describe(self, exc: BaseException) -> str:
+        """Summarize the decision without messages, bodies, or headers."""
+        parts = [type(exc).__name__]
+        outer_status = getattr(exc, "status_code", None)
+        if isinstance(outer_status, int):
+            parts.append(f"status={outer_status}")
+        if self.cause is not None:
+            parts.append(f"cause={self.cause}")
+        if self.status is not None:
+            parts.append(f"cause_status={self.status}")
+        if self.provider is not None:
+            parts.append(f"provider={self.provider}")
+        parts.append(f"retryable={self.retryable}")
+        return f"{' '.join(parts)} ({self.reason})"
+
+
+def _next_cause(exc: BaseException) -> BaseException | None:
+    """Follow the link Python itself shows in a traceback."""
+    if exc.__cause__ is not None:
+        return exc.__cause__
+    return None if exc.__suppress_context__ else exc.__context__
+
+
+def _error_chain(exc: BaseException) -> list[BaseException]:
+    """Return the exceptions under `exc`, bounded and safe against cycles."""
+    chain: list[BaseException] = []
+    seen = {id(exc)}
+    current = _next_cause(exc)
+    while current is not None and id(current) not in seen:
+        if len(chain) == _MAX_ERROR_CHAIN_DEPTH:
+            break
+        seen.add(id(current))
+        chain.append(current)
+        current = _next_cause(current)
+    return chain
+
+
+def _mentions_account_quota(exc: BaseException) -> bool:
+    """Match only explicit quota or credit exhaustion, not rate-limit wording."""
+    text = str(exc).lower()
+    return any(keyword in text for keyword in ACCOUNT_QUOTA_EXHAUSTED_KEYWORDS)
+
+
+def _provider_name(response: httpx.Response) -> str | None:
+    """Read OpenRouter's `error.metadata.provider_name` when it is well formed."""
+    try:
+        payload = response.json()
+    except (httpx.ResponseNotRead, ValueError):
+        return None
+    error = payload.get("error") if isinstance(payload, dict) else None
+    metadata = error.get("metadata") if isinstance(error, dict) else None
+    name = metadata.get("provider_name") if isinstance(metadata, dict) else None
+    if isinstance(name, str) and _PROVIDER_NAME.fullmatch(name):
+        return name
+    return None
+
+
+def _status_diagnosis(
+    exc: BaseException,
+    status: int,
+    cause: BaseException,
+    source: str,
+    provider: str | None = None,
+) -> _ProviderErrorDiagnosis:
+    """Apply Corral's transient-status rule to a verified status."""
+    if status == 429 and _mentions_account_quota(exc):
+        retryable, reason = False, "account quota exhausted"
+    elif status in RETRYABLE_STATUS_CODES or status >= 500:
+        retryable, reason = True, f"{source} {status} is transient"
+    else:
+        retryable, reason = False, f"{source} {status} is permanent"
+    return _ProviderErrorDiagnosis(
+        retryable, reason, type(cause).__name__, status, provider
+    )
+
+
+def _transport_diagnosis(
+    error: httpx.TransportError, underlying: list[BaseException]
+) -> _ProviderErrorDiagnosis:
+    """Separate network failures from TLS, DNS, and configuration errors."""
+    cause = type(error).__name__
+    if isinstance(error, httpx.ConnectError):
+        for inner in underlying:
+            if isinstance(inner, ssl.SSLCertVerificationError):
+                return _ProviderErrorDiagnosis(
+                    False, "TLS certificate verification failed", cause
+                )
+            # EAI_AGAIN is a temporary resolver failure; any other resolver
+            # error means the configured host name does not resolve.
+            if isinstance(inner, socket.gaierror) and inner.errno != socket.EAI_AGAIN:
+                return _ProviderErrorDiagnosis(
+                    False, "host name did not resolve", cause
+                )
+    if isinstance(error, _TRANSIENT_TRANSPORT_ERRORS):
+        return _ProviderErrorDiagnosis(True, "transient network failure", cause)
+    return _ProviderErrorDiagnosis(False, "transport configuration error", cause)
+
+
+def _link_evidence(
+    exc: BaseException, link: BaseException, underlying: list[BaseException]
+) -> _ProviderErrorDiagnosis | None:
+    """Return what one link of the chain proves about the failure, if anything."""
+    if isinstance(link, httpx.HTTPStatusError):
+        response = link.response
+        return _status_diagnosis(
+            exc, response.status_code, link, "HTTP", _provider_name(response)
+        )
+    # The OpenAI SDK raises status errors `from None`, so the response it
+    # carries is the only record of the HTTP status. LiteLLM's subclasses of
+    # these errors carry a placeholder response and are excluded.
+    if (
+        isinstance(link, openai.APIStatusError)
+        and type(link).__module__.partition(".")[0] == "openai"
+    ):
+        return _status_diagnosis(exc, link.response.status_code, link, "HTTP")
+    if isinstance(link, httpx.TransportError):
+        return _transport_diagnosis(link, underlying)
+    # A provider error with a status LiteLLM did not invent: its HTTP handler
+    # marks invented ones with `status_code_is_synthesized`
+    # (`BaseLLMHTTPHandler._handle_error`); an absent flag counts as invented.
+    if (
+        isinstance(link, BaseLLMException)
+        and getattr(link, "status_code_is_synthesized", True) is False
+        and isinstance(link.status_code, int)
+    ):
+        found = _status_diagnosis(exc, link.status_code, link, "provider")
+        # Built from the provider's own error payload, such as an OpenRouter
+        # stream error chunk, the status is the evidence. When the error wraps
+        # another exception, that exception decides a retry: the wrapper's
+        # status may be a placeholder for a local failure, so it can only veto.
+        if _next_cause(link) is None or not found.retryable:
+            return found
+    return None
+
+
+def _diagnose_generic_api_error(exc: LiteLLMAPIError) -> _ProviderErrorDiagnosis:
+    """Decide a generic LiteLLM `APIError` from the failure that caused it.
+
+    Only an HTTP response, a transport failure, or a status the provider
+    reported counts as evidence; the outer status LiteLLM copied or invented
+    never does. A retry needs every piece of evidence to be transient, so a
+    permanent signal anywhere in the chain wins. An error without evidence is
+    not retried: an unclassified but transient provider failure then fails
+    fast, which is the safer outcome for a failure that may be deterministic.
+    """
+    chain = _error_chain(exc)
+    evidence = [
+        found
+        for index, link in enumerate(chain)
+        if (found := _link_evidence(exc, link, chain[index + 1 :])) is not None
+    ]
+    if evidence:
+        return next((found for found in evidence if not found.retryable), evidence[0])
+    if not chain:
+        return _ProviderErrorDiagnosis(False, "no underlying cause")
+    return _ProviderErrorDiagnosis(
+        False, "no provider response or network failure", type(chain[-1]).__name__
+    )
+
+
 def _should_retry_provider_error(exc: BaseException) -> bool:
-    """Include generic provider errors without retrying permanent failures."""
+    """Retry transient provider failures, including generic LiteLLM errors."""
     if isinstance(exc, STOP_BENCHMARK_EXCEPTIONS):
         return False
-    if getattr(exc, "status_code", None) == 429 and any(
-        keyword in str(exc).lower() for keyword in QUOTA_EXHAUSTED_KEYWORDS
-    ):
+    if isinstance(exc, LiteLLMAPIError):
+        diagnosis = _diagnose_generic_api_error(exc)
+        if not diagnosis.retryable:
+            logger.bind(
+                event="agent.llm_error_not_retried",
+                subsystem="agent",
+                error_type=type(exc).__name__,
+                cause=diagnosis.cause,
+                cause_status=diagnosis.status,
+                reason=diagnosis.reason,
+            ).warning(f"OpenHands LLM error not retried: {diagnosis.describe(exc)}")
+        return diagnosis.retryable
+    if getattr(exc, "status_code", None) == 429 and _mentions_account_quota(exc):
         return False
     return isinstance(exc, LLMNoResponseError) or _should_retry(exc)
+
+
+def _describe_retried_error(exc: BaseException) -> str:
+    """Summarize an error that is about to be retried."""
+    if isinstance(exc, LiteLLMAPIError):
+        return _diagnose_generic_api_error(exc).describe(exc)
+    return _ProviderErrorDiagnosis(True, "transient error type").describe(exc)
 
 
 class _RetryingLLM(LLM):
@@ -122,9 +336,30 @@ class _RetryingLLM(LLM):
         )
 
     def log_retry_attempt(self, retry_state):
-        """Retain SDK retry metadata and expose the cause in Corral's logs."""
-        super().log_retry_attempt(retry_state)
-        before_sleep_loguru(retry_state)
+        """Log why Corral retries, in place of the SDK's raw error message.
+
+        The SDK line prints `str(exc)`, which for provider errors includes the
+        raw response body. Its `retry_attempt` attribute is kept. The SDK's
+        `max_retries` is not: it reads a `max_attempts` attribute that
+        tenacity's `stop_after_attempt` does not have, so it never sets it, and
+        LiteLLM errors print `max_retries` in their message.
+        """
+        outcome = retry_state.outcome
+        exc = outcome.exception() if outcome is not None else None
+        if exc is None:
+            return
+        exc.retry_attempt = retry_state.attempt_number
+        next_action = retry_state.next_action
+        wait = f"{next_action.sleep:.0f}s" if next_action is not None else "unknown"
+        logger.bind(
+            event="agent.llm_retry",
+            subsystem="agent",
+            attempt=retry_state.attempt_number,
+            max_attempts=self.num_retries,
+        ).warning(
+            f"OpenHands LLM retry {retry_state.attempt_number}/{self.num_retries} "
+            f"after {_describe_retried_error(exc)}; waiting {wait}"
+        )
 
 
 class _TranscriptMCPToolExecutor(MCPToolExecutor):
