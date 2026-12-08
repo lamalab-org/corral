@@ -493,8 +493,8 @@ class GraphExtractor:
         deterministic_edge_support: bool = False,
         multichoice_retrieval: bool = False,
         frontier_cap: int = 24,
-        edge_multi_prob_threshold: float = 0.25,
-        edge_multi_top_k: int = 3,
+        edge_multi_prob_threshold: float = 0.05,
+        edge_multi_top_k: int = 6,
         prior_state: IncrementalGraphState | None = None,
     ):
         self.client = client
@@ -677,7 +677,25 @@ class GraphExtractor:
                 multi_questions = {}
                 for span in current:
                     coarse = answers.get(f"{span.key}_coarse")
-                    if coarse is not None and coarse["choice"] == "multi":
+                    if coarse is None:
+                        continue
+                    needs_followup = coarse["choice"] == "multi"
+                    if not needs_followup and span.kind != "action":
+                        probs = coarse.get("probabilities") or {}
+                        if probs and "none" in probs:
+                            p_none = float(probs.get("none", 0.0))
+                            strong_types = sum(
+                                1
+                                for kind in self.eligible_node_types(span)
+                                if (p_k := float(probs.get(kind, 0.0)))
+                                >= self.edge_multi_prob_threshold
+                                and (
+                                    p_k / (p_k + p_none) if (p_k + p_none) > 0 else 0.0
+                                )
+                                >= self.min_confidence
+                            )
+                            needs_followup = strong_types >= 2
+                    if needs_followup:
                         for kind in self.eligible_node_types(span):
                             multi_questions[f"{span.key}_{kind}"] = graph_node_question(
                                 span.key, kind
@@ -705,7 +723,15 @@ class GraphExtractor:
                         "deterministic": True,
                     }
                 coarse = answers.get(f"{span.key}_coarse")
-                if coarse is not None and coarse["choice"] != "multi":
+                has_binary_followup = any(
+                    f"{span.key}_{kind}" in answers
+                    for kind in self.eligible_node_types(span)
+                )
+                if (
+                    coarse is not None
+                    and coarse["choice"] != "multi"
+                    and not has_binary_followup
+                ):
                     choice = coarse["choice"]
                     if choice == "none":
                         pass
@@ -947,9 +973,7 @@ class GraphExtractor:
         new_node_ids: set[str],
     ) -> dict[str, list[dict[str, Any]]]:
         """Select active frontier nodes per type for O(1) multi-choice edge retrieval."""
-        superseded_h = {
-            e["src"] for e in edges if e.get("relation") == "updates_to"
-        }
+        superseded_h = {e["src"] for e in edges if e.get("relation") == "updates_to"}
         linked_e = {e["src"] for e in edges if e.get("relation") == "informs"}
         by_type: dict[str, list[dict[str, Any]]] = {}
         for node in current:
@@ -978,32 +1002,31 @@ class GraphExtractor:
     def _select_multichoice_targets(
         self, answer: dict[str, Any], candidate_ids: list[str]
     ) -> list[str]:
-        """Extract one or more target node IDs from a multi-choice edge answer."""
+        """Extract target node IDs using Luce/IIA pairwise odds vs. ``none``.
+
+        In a multi-choice softmax, P(c_i) / (P(c_i) + P(none)) equals the exact
+        marginal binary sigmoid sigma((z_i - z_none) / tau), cancelling the
+        candidate-set denominator so multi-parent synthesis (e.g. 4 observations
+        informing one judgment) does not suffer softmax sum-to-1 dilution or
+        K-cardinality drift.
+        """
         chosen: list[str] = []
         probs = answer.get("probabilities") or {}
         if probs:
             p_none = float(probs.get("none", 0.0))
-            if (
-                answer["choice"] != "none"
-                and answer["choice"] in candidate_ids
-                and answer["confidence"] >= self.min_confidence
-            ):
-                chosen.append(answer["choice"])
-            if 1.0 - p_none >= self.min_confidence:
-                ranked = sorted(
-                    (
-                        (cid, float(probs.get(cid, 0.0)))
-                        for cid in candidate_ids
-                        if cid not in chosen
-                    ),
-                    key=lambda item: item[1],
-                    reverse=True,
-                )
-                for cid, prob in ranked:
-                    if prob < self.edge_multi_prob_threshold:
-                        break
-                    if len(chosen) >= self.edge_multi_top_k:
-                        break
+            ranked = sorted(
+                ((cid, float(probs.get(cid, 0.0))) for cid in candidate_ids),
+                key=lambda item: item[1],
+                reverse=True,
+            )
+            for cid, p_c in ranked:
+                if len(chosen) >= self.edge_multi_top_k:
+                    break
+                if p_c < self.edge_multi_prob_threshold:
+                    break
+                denom = p_c + p_none
+                p_vs_none = (p_c / denom) if denom > 0 else 0.0
+                if p_vs_none >= self.min_confidence:
                     chosen.append(cid)
             return chosen
         if (

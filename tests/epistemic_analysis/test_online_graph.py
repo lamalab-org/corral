@@ -206,7 +206,11 @@ async def test_native_annotation_and_chat_explanation_use_separate_endpoints(
             elif "present" in question["criteria"]:
                 choice = "present" if name.endswith("_H") else "absent"
             else:
-                choice = "none" if "none" in question["criteria"] else next(iter(question["criteria"]))
+                choice = (
+                    "none"
+                    if "none" in question["criteria"]
+                    else next(iter(question["criteria"]))
+                )
             answers[name] = {
                 "type": "choice",
                 "choice": choice,

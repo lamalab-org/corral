@@ -28,10 +28,7 @@ class MultiChoiceRecordingClient:
     async def evaluate(self, model, state, questions, *, max_request_tokens=0):
         del model, max_request_tokens
         self.calls.append((state, dict(questions)))
-        return {
-            name: self.resolver(name, q, state)
-            for name, q in questions.items()
-        }
+        return {name: self.resolver(name, q, state) for name, q in questions.items()}
 
 
 def test_coarse_to_fine_pass_a_and_multi_fallback():
@@ -182,9 +179,7 @@ def test_multichoice_edge_retrieval_extracts_multiple_parents_from_probabilities
     )
     assert graph.annotation_status == "complete"
     # Single incoming informs question extracted BOTH E -> J parent edges!
-    informs_to_j = [
-        e for e in graph.edges if e["relation"] == "informs"
-    ]
+    informs_to_j = [e for e in graph.edges if e["relation"] == "informs"]
     assert len(informs_to_j) == 2
 
 
@@ -289,6 +284,93 @@ def test_trailing_observation_grace_prevents_false_midturn_non_uptake(
     ]
     r_after = asyncio.run(annotator.annotate(ignored_msgs))
     assert r_after.raw_response["pattern_counts"][AP_EVIDENCE_NON_UPTAKE] == 1
+
+
+def test_iia_odds_ratio_extracts_four_equal_parents_without_softmax_dilution():
+    ext = GraphExtractor(None, multichoice_retrieval=True, min_confidence=0.6)
+    # Four equally true parents each get 0.24 (< 0.25 naive cutoff!), none=0.04:
+    # Under Luce/IIA pairwise odds: 0.24 / (0.24 + 0.04) = 0.857 >= 0.60 -> ALL 4 selected!
+    chosen = ext._select_multichoice_targets(
+        {
+            "choice": "N1",
+            "confidence": 0.24,
+            "probabilities": {
+                "N1": 0.24,
+                "N2": 0.24,
+                "N3": 0.24,
+                "N4": 0.24,
+                "N5": 0.0,
+                "none": 0.04,
+            },
+        },
+        ["N1", "N2", "N3", "N4", "N5"],
+    )
+    assert chosen == ["N1", "N2", "N3", "N4"]
+
+    # When none dominates (0.85), no candidate passes IIA odds (0.10 / 0.95 = 0.105 < 0.60).
+    none_chosen = ext._select_multichoice_targets(
+        {
+            "choice": "none",
+            "confidence": 0.85,
+            "probabilities": {"N1": 0.10, "N2": 0.05, "none": 0.85},
+        },
+        ["N1", "N2"],
+    )
+    assert none_chosen == []
+
+
+def test_coarse_pass_a_auto_triggers_followup_on_strong_secondary_label():
+    messages = [
+        {"role": "user", "content": "Identify the mechanism."},
+        {
+            "role": "assistant",
+            "content": "The peak shift proves oxidation and implies catalyst B is active.",
+        },
+    ]
+    trace = live_annotation_trace(messages, "Identify the mechanism.")
+
+    def resolve(name, q, _state):
+        criteria = list(q["criteria"])
+        if name.endswith("_coarse"):
+            # Model picked single label "H" (NOT "multi"), but "J" also has strong IIA odds vs none!
+            probs = dict.fromkeys(criteria, 0.0)
+            probs["H"] = 0.55
+            probs["J"] = 0.38
+            probs["none"] = 0.05
+            probs["multi"] = 0.02
+            return {
+                "type": "choice",
+                "choice": "H",
+                "confidence": 0.55,
+                "probabilities": probs,
+            }
+        if "present" in criteria:
+            present = name.endswith(("_H", "_J"))
+            return {
+                "type": "choice",
+                "choice": "present" if present else "absent",
+                "confidence": 0.92,
+            }
+        if "none" in criteria:
+            return {"type": "choice", "choice": "none", "confidence": 0.95}
+        return {"type": "choice", "choice": criteria[0], "confidence": 0.95}
+
+    client = MultiChoiceRecordingClient(resolve)
+    ext = GraphExtractor(
+        client,
+        deterministic_structure=True,
+        causal_time_pruning=True,
+        deterministic_edge_support=True,
+        multichoice_retrieval=True,
+    )
+    graph = asyncio.run(
+        annotate_trace(
+            trace,
+            ext.backend(stop_at_submission=False),
+            AnnotationConfig(model="knowline"),
+        )
+    )
+    assert {"H", "J"}.issubset({n["type"] for n in graph.nodes})
 
 
 def test_default_epistemic_backend_is_graph_with_motif_opt_in():
