@@ -149,9 +149,7 @@ def test_local_annotator_static_verifier_schema_end_to_end(monkeypatch, tmp_path
         return httpx.Response(
             200,
             json={
-                "choices": [
-                    {"finish_reason": "stop", "message": {"content": content}}
-                ],
+                "choices": [{"finish_reason": "stop", "message": {"content": content}}],
                 "usage": {"prompt_tokens": 20, "completion_tokens": 30},
             },
         )
@@ -270,3 +268,86 @@ def test_vllm_presets_and_multi_replica_profile(monkeypatch, tmp_path):
     annotator = LocalMotifAnnotator(profile=profile_path)
     assert len(annotator.annotation_replicas) == 3
     assert annotator.explanation_config.output_tokens == 1024
+
+
+def test_diagnose_vllm_telemetry_detects_queue_and_cache_red_flags(
+    monkeypatch, tmp_path
+):
+    monkeypatch.syspath_prepend(
+        str(Path(__file__).resolve().parents[2] / "scripts/annotations")
+    )
+    from diagnose_vllm_telemetry import summarize_reports
+
+    report_path = tmp_path / "report.json"
+    report_path.write_text(
+        json.dumps(
+            {
+                "task_results": {
+                    "t1": {
+                        "trials": [
+                            {
+                                "messages": [
+                                    {
+                                        "metadata": {
+                                            "epistemic_report": {
+                                                "raw_response": {
+                                                    "requests": [
+                                                        {
+                                                            "elapsed_s": 120.0,
+                                                            "usage": {
+                                                                "benchmark": {
+                                                                    "forwards": [
+                                                                        {
+                                                                            "native_prompt_tokens": 10000,
+                                                                            "processed_prompt_tokens": 10000,
+                                                                            "reused_prompt_tokens": 0,
+                                                                            "prefix_cache_hit": False,
+                                                                            "admission_wait_s": 1.0,
+                                                                            "forward_s": 5.0,
+                                                                        },
+                                                                        {
+                                                                            "native_prompt_tokens": 10500,
+                                                                            "processed_prompt_tokens": 500,
+                                                                            "reused_prompt_tokens": 10000,
+                                                                            "prefix_cache_hit": True,
+                                                                            "admission_wait_s": 1.0,
+                                                                            "forward_s": 0.5,
+                                                                        },
+                                                                    ]
+                                                                }
+                                                            },
+                                                        }
+                                                    ]
+                                                },
+                                                "raw_explanation_response": {
+                                                    "elapsed_s": 4.2,
+                                                    "response": {
+                                                        "usage": {
+                                                            "prompt_tokens": 10000,
+                                                            "completion_tokens": 90,
+                                                            "prompt_tokens_details": {
+                                                                "cached_tokens": 2000
+                                                            },
+                                                        }
+                                                    },
+                                                },
+                                            }
+                                        }
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                }
+            }
+        )
+    )
+    summary = summarize_reports([report_path])
+    assert summary["knowline"]["requests"] == 1
+    assert summary["knowline"]["median_preadmission_wait_s"] == 114.0
+    assert summary["knowline"]["cross_turn_q0_hit_pct"] == 0.0
+    assert summary["knowline"]["within_batch_hit_pct"] == 100.0
+    assert summary["verifier"]["cached_prompt_pct"] == 20.0
+    assert any("HIGH_PREADMISSION_QUEUE" in f for f in summary["red_flags"])
+    assert any("LOW_CROSS_TURN_PREFIX_HITS" in f for f in summary["red_flags"])
+    assert any("LOW_VERIFIER_PREFIX_CACHE" in f for f in summary["red_flags"])
