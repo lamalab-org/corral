@@ -55,6 +55,7 @@ class EpistemicSupport(BaseAgent):
         epistemic_review_stride: int = 1,
         epistemic_overlap_tools: bool = False,
         epistemic_pattern_cutoffs: Mapping[str, float] | None = None,
+        epistemic_static_verifier_schema: bool = False,
         **kwargs: Any,
     ) -> None:
         if (
@@ -71,6 +72,8 @@ class EpistemicSupport(BaseAgent):
             raise ValueError("epistemic_review_stride must be a positive integer")
         if not isinstance(epistemic_overlap_tools, bool):
             raise TypeError("epistemic_overlap_tools must be a boolean")
+        if not isinstance(epistemic_static_verifier_schema, bool):
+            raise TypeError("epistemic_static_verifier_schema must be a boolean")
         if not isinstance(epistemic, bool):
             raise TypeError("epistemic must be a boolean")
         if epistemic_backend not in {"motif", "graph", "direct"}:
@@ -188,6 +191,7 @@ class EpistemicSupport(BaseAgent):
                 timeout_s=epistemic_timeout_s,
                 max_retries=epistemic_max_retries,
                 pattern_active_cutoffs=epistemic_pattern_cutoffs,
+                static_verifier_schema=epistemic_static_verifier_schema,
             )
         )
 

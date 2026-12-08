@@ -414,14 +414,20 @@ def window_state(
 ) -> dict[str, Any]:
     from corral.epistemic_analysis.annotation_transcript import initial_instructions
 
-    state = {
-        "messages": {f"m{i}": {"msg_idx": i, **messages[i]} for i in range(start, end)},
-        "window": {"start": start, "end": end},
-        "node_ontology": NODE_ONTOLOGY,
+    # Place static ontology and instructions BEFORE append-only `messages` so
+    # vLLM/KnowLine prefix caching reuses Blocks 0..N across Pass A, Pass B,
+    # and successive turns without invalidating the Merkle hash chain.
+    state: dict[str, Any] = {
         "initial_instructions": initial_instructions(messages),
+        "node_ontology": NODE_ONTOLOGY,
     }
     if view_instructions():
         state["annotation_view_instructions"] = view_instructions()
+    state["messages"] = {
+        f"m{i}": {"msg_idx": i, **messages[i]} for i in range(start, end)
+    }
+    state["window"] = {"start": start, "end": end}
+    if view_instructions():
         context = current_context()
         if context is not None and messages is context.view.messages:
             signals = {
@@ -432,6 +438,19 @@ def window_state(
             if signals:
                 state["repetition_signals"] = signals
     return state
+
+
+def _compact_observation_text(text: str, msg_idx: int, max_chars: int = 400) -> str:
+    """Return a bounded preview for observation nodes whose full text sits in `messages`."""
+    if len(text) <= max_chars:
+        return text
+    tail = max_chars // 4
+    head = max_chars - tail
+    omitted = len(text) - max_chars
+    return (
+        f"{text[:head]} ... [{omitted:,} chars omitted; full observation in "
+        f"messages.m{msg_idx}] ... {text[-tail:]}"
+    )
 
 
 @dataclass
@@ -492,6 +511,7 @@ class GraphExtractor:
         causal_time_pruning: bool = False,
         deterministic_edge_support: bool = False,
         multichoice_retrieval: bool = False,
+        compact_edge_state: bool = False,
         frontier_cap: int = 24,
         edge_multi_prob_threshold: float = 0.05,
         edge_multi_top_k: int = 6,
@@ -504,6 +524,7 @@ class GraphExtractor:
         self.causal_time_pruning = causal_time_pruning
         self.deterministic_edge_support = deterministic_edge_support
         self.multichoice_retrieval = multichoice_retrieval
+        self.compact_edge_state = compact_edge_state
         self.frontier_cap = max(1, min(frontier_cap, MAX_CHOICES - 1))
         self.edge_multi_prob_threshold = edge_multi_prob_threshold
         self.edge_multi_top_k = max(1, edge_multi_top_k)
@@ -1211,24 +1232,48 @@ class GraphExtractor:
                 continue
             state = window_state(messages, start, end)
             state["edge_ontology"] = EDGE_ONTOLOGY
-            state["nodes"] = {
-                n["node_id"]: {
-                    k: n[k]
-                    for k in (
-                        "type",
-                        "time",
-                        "text",
-                        "support",
-                        "evidence_origin",
-                        "evidence_source_id",
-                        "shared_support_id",
-                        "epistemic_role",
-                        "claim_scope",
+            valid_node_ids = {n["node_id"] for n in current}
+            node_fields = (
+                (
+                    "type",
+                    "time",
+                    "text",
+                    "evidence_origin",
+                    "evidence_source_id",
+                    "shared_support_id",
+                    "epistemic_role",
+                    "claim_scope",
+                )
+                if self.compact_edge_state
+                else (
+                    "type",
+                    "time",
+                    "text",
+                    "support",
+                    "evidence_origin",
+                    "evidence_source_id",
+                    "shared_support_id",
+                    "epistemic_role",
+                    "claim_scope",
+                )
+            )
+            serialized_nodes: dict[str, dict[str, Any]] = {}
+            for n in current:
+                # Neutral action nodes (`N`) participate in zero ontology edge types.
+                if self.compact_edge_state and n.get("type") == "N":
+                    continue
+                entry = {k: n[k] for k in node_fields if k in n}
+                if (
+                    self.compact_edge_state
+                    and n.get("type") == "E"
+                    and isinstance(entry.get("text"), str)
+                    and start <= int(n.get("time", -1)) < end
+                ):
+                    entry["text"] = _compact_observation_text(
+                        entry["text"], int(n["time"])
                     )
-                    if k in n
-                }
-                for n in current
-            }
+                serialized_nodes[n["node_id"]] = entry
+            state["nodes"] = serialized_nodes
             questions = {}
             pairs = {}
             matched_observes_t: set[str] = set(global_observes_t)
@@ -1264,7 +1309,7 @@ class GraphExtractor:
                         "support": message_support(messages, dst["time"]),
                         "postprocessing": "deterministic_tool_call_id",
                     }
-                    coerced, qc = coerce_edge(edge, messages, set(state["nodes"]))
+                    coerced, qc = coerce_edge(edge, messages, valid_node_ids)
                     warnings.extend(qc)
                     if coerced is not None:
                         edges.append(coerced)
@@ -1368,7 +1413,7 @@ class GraphExtractor:
                         "jev": {"relation": answer},
                         "postprocessing": "deterministic_edge_support",
                     }
-                    coerced, qc = coerce_edge(edge, messages, set(state["nodes"]))
+                    coerced, qc = coerce_edge(edge, messages, valid_node_ids)
                     warnings.extend(qc)
                     if coerced is not None:
                         edges.append(coerced)
@@ -1412,7 +1457,7 @@ class GraphExtractor:
                         "support": message_support(messages, message["msg_idx"]),
                         "jev": {"relation": selected[key], "support": answer},
                     }
-                    coerced, qc = coerce_edge(edge, messages, set(state["nodes"]))
+                    coerced, qc = coerce_edge(edge, messages, valid_node_ids)
                     warnings.extend(qc)
                     if coerced is not None:
                         edges.append(coerced)
