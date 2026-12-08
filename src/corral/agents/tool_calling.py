@@ -317,6 +317,14 @@ class ToolCallingAgent(EpistemicSupport):
                         )
 
                 protocol_error: str | None = None
+                harness_names = self._harness_tool_names()
+                only_harness_calls = bool(harness_names) and all(
+                    self._tool_call_value(rc).get("function", {}).get("name")
+                    in harness_names
+                    for rc in raw_calls
+                )
+                if only_harness_calls:
+                    await session.record_message(public, usage=turn_usage)
                 for index, raw_call in enumerate(raw_calls):
                     try:
                         value = self._tool_call_value(raw_call)
@@ -356,6 +364,24 @@ class ToolCallingAgent(EpistemicSupport):
                         # actor address it before assessing that same prefix again.
                         refresh_feedback = False
                         break
+
+                    if action.name in harness_names:
+                        harness_output = await self._execute_harness_tool(
+                            action,
+                            session=session,
+                            messages=messages,
+                            trajectory=messages[prompt_message_count:],
+                        )
+                        if harness_output is not None:
+                            tool_msg = {
+                                "role": "tool",
+                                "tool_call_id": action.id,
+                                "name": action.name,
+                                "content": harness_output,
+                            }
+                            messages.append(tool_msg)
+                            await session.record_message(tool_msg)
+                            continue
 
                     observation = await session.execute(
                         action,
@@ -409,6 +435,22 @@ class ToolCallingAgent(EpistemicSupport):
             error=error,
             usage=usage.outcome(),
         )
+
+    def _harness_tool_names(self) -> frozenset[str]:
+        """Tool names executed locally by a harness subclass instead of session.execute."""
+        return frozenset()
+
+    async def _execute_harness_tool(
+        self,
+        action: Action,
+        *,
+        session: AgentSession,
+        messages: list[dict[str, Any]],
+        trajectory: list[dict[str, Any]],
+    ) -> str | None:
+        """Handle an agent-local harness tool call and return its tool output string."""
+        del action, session, messages, trajectory
+        return None
 
     async def _handle_submission(
         self,

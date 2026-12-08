@@ -1565,6 +1565,7 @@ class GraphAnnotator(LocalAnnotator):
             live_annotation_trace,
             scientific_messages,
         )
+        from corral.epistemic_analysis.bookkeeping import summarize_graph_bookkeeping
         from corral.epistemic_analysis.patterns import (
             AP_DISCONNECTED_EVIDENCE,
             AP_EVIDENCE_NON_UPTAKE,
@@ -1771,6 +1772,9 @@ class GraphAnnotator(LocalAnnotator):
             + live_assessments
         )
         usage = self._usage(questions, live_exchange, explanation_exchange)
+        bookkeeping = summarize_graph_bookkeeping(
+            graph.nodes, graph.edges, messages=trajectory
+        )
         timings["total"] = perf_counter() - started
         return EpistemicReport(
             model=self.model,
@@ -1782,6 +1786,7 @@ class GraphAnnotator(LocalAnnotator):
             raw_response={
                 "backend": "graph",
                 "pattern_counts": counts,
+                "bookkeeping": bookkeeping,
                 "requests": questions.exchanges,
                 **({"live_check_verification": live_exchange} if live_exchange else {}),
             },
