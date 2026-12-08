@@ -97,7 +97,7 @@ class EpistemicAgent(ToolCallingAgent):
         self,
         model: str | None = None,
         *,
-        epistemic_backend: Literal["motif", "graph", "direct"] = "motif",
+        epistemic_backend: Literal["motif", "graph", "direct"] = "graph",
         system_prompt: str | None = None,
         user_prompt: str | None = None,
         **kwargs: Any,

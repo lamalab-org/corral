@@ -234,10 +234,20 @@ def test_graph_annotator_caches_state_per_session_scope(monkeypatch, tmp_path):
                     "answers": {
                         k: {
                             "type": "choice",
-                            "choice": "present"
-                            if k.endswith("_H")
+                            "choice": "H"
+                            if k.endswith("_coarse") and "H" in q["criteria"]
                             else (
-                                "absent" if "absent" in q["criteria"] else "unrelated"
+                                "present"
+                                if k.endswith("_H")
+                                else (
+                                    "absent"
+                                    if "absent" in q["criteria"]
+                                    else (
+                                        "none"
+                                        if "none" in q["criteria"]
+                                        else "unrelated"
+                                    )
+                                )
                             ),
                             "confidence": 0.9,
                         }

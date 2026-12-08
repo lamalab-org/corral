@@ -1434,9 +1434,18 @@ class GraphAnnotator(LocalAnnotator):
 
     _max_cached_sessions = 64
 
-    def __init__(self, *, incremental: bool = True, **kwargs):
+    def __init__(
+        self,
+        *,
+        incremental: bool = True,
+        multichoice_retrieval: bool = True,
+        frontier_cap: int = 24,
+        **kwargs,
+    ):
         super().__init__(**kwargs)
         self.incremental = incremental
+        self.multichoice_retrieval = multichoice_retrieval
+        self.frontier_cap = frontier_cap
         self._incremental_states = {}
 
     def __copy__(self):
@@ -1490,6 +1499,8 @@ class GraphAnnotator(LocalAnnotator):
             scientific_messages,
         )
         from corral.epistemic_analysis.patterns import (
+            AP_DISCONNECTED_EVIDENCE,
+            AP_EVIDENCE_NON_UPTAKE,
             DESCRIPTIVE_ANTIPATTERNS,
             MOTIFS,
             antipattern_witnesses,
@@ -1526,6 +1537,8 @@ class GraphAnnotator(LocalAnnotator):
             deterministic_structure=True,
             causal_time_pruning=True,
             deterministic_edge_support=True,
+            multichoice_retrieval=self.multichoice_retrieval,
+            frontier_cap=self.frontier_cap,
             prior_state=prior_state,
         )
         live_assessments, live_exchange = (), None
@@ -1574,14 +1587,46 @@ class GraphAnnotator(LocalAnnotator):
         if checks:
             timings["live_checks"] = live_elapsed
         stage = perf_counter()
-        counts = (
+        is_submission = bool(
+            trajectory and trajectory[-1].get("name") == "submission_proposal"
+        )
+        last_assistant_idx = max(
+            (i for i, m in enumerate(graph.messages) if m.get("role") == "assistant"),
+            default=-1,
+        )
+        trailing_obs_ids = (
             {
+                n["node_id"]
+                for n in graph.nodes
+                if n.get("type") == "E" and n.get("time", -1) > last_assistant_idx
+            }
+            if not is_submission and last_assistant_idx >= 0
+            else set()
+        )
+        if graph.nodes:
+            counts = {
                 **detect_subgraphs_local(graph.nodes, graph.edges),
                 **detect_antipatterns_local(graph.nodes, graph.edges),
             }
-            if graph.nodes
-            else dict.fromkeys((m.name for m in MOTIFS), 0)
-        )
+            if trailing_obs_ids:
+                # Mid-turn tool observations after the last assistant message have not
+                # yet had a turn to be interpreted, so exclude them from non-uptake checks.
+                responded_nodes = [
+                    n for n in graph.nodes if n["node_id"] not in trailing_obs_ids
+                ]
+                responded_edges = [
+                    e
+                    for e in graph.edges
+                    if e.get("src") not in trailing_obs_ids
+                    and e.get("dst") not in trailing_obs_ids
+                ]
+                responded_ap = detect_antipatterns_local(
+                    responded_nodes, responded_edges
+                )
+                for name in (AP_EVIDENCE_NON_UPTAKE, AP_DISCONNECTED_EVIDENCE):
+                    counts[name] = responded_ap[name]
+        else:
+            counts = dict.fromkeys((m.name for m in MOTIFS), 0)
         live_names = {check.name for check in checks}
         graph_motifs = [m for m in MOTIFS if m.name not in live_names]
         candidates = [
@@ -1595,8 +1640,23 @@ class GraphAnnotator(LocalAnnotator):
         stage = perf_counter()
         explanations, explanation_exchange = {}, None
         if candidates and self.include_explanations:
+            witness_nodes = (
+                [n for n in graph.nodes if n["node_id"] not in trailing_obs_ids]
+                if trailing_obs_ids
+                else graph.nodes
+            )
+            witness_edges = (
+                [
+                    e
+                    for e in graph.edges
+                    if e.get("src") not in trailing_obs_ids
+                    and e.get("dst") not in trailing_obs_ids
+                ]
+                if trailing_obs_ids
+                else graph.edges
+            )
             witnesses = antipattern_witnesses(
-                graph.nodes, graph.edges, names={m.name for m in candidates}
+                witness_nodes, witness_edges, names={m.name for m in candidates}
             )
             explanations, explanation_exchange = await self._explain_candidates(
                 candidates,
@@ -1655,6 +1715,7 @@ class GraphAnnotator(LocalAnnotator):
                 "name": "deterministic-graph-matches-v2",
                 "backend": self.provider_config.provider,
                 "incremental_reused": extractor.incremental_reused,
+                "multichoice_retrieval": self.multichoice_retrieval,
                 **live_selection_policy(checks),
             },
             graph=graph.to_dict(),

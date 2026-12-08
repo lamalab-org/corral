@@ -38,7 +38,7 @@ class EpistemicSupport(BaseAgent):
         *,
         epistemic: bool = False,
         annotator: LocalAnnotator | DecisionsAnnotator | None = None,
-        epistemic_backend: str = "motif",
+        epistemic_backend: str = "graph",
         epistemic_feedback: Literal["detailed", "neutral"] = "detailed",
         actor_refusal_max_retries: int = 1,
         epistemic_provider_config: Mapping[str, Any] | None = None,

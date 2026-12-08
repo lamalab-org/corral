@@ -28,8 +28,10 @@ from corral.epistemic_analysis.epistemic_prompts import (
     graph_duplicate_question,
     graph_edge_question,
     graph_edge_support_question,
+    graph_edge_target_question,
     graph_final_claim_question,
     graph_node_question,
+    graph_span_coarse_question,
 )
 from corral.epistemic_analysis.graph import (
     coerce_edge,
@@ -489,6 +491,10 @@ class GraphExtractor:
         deterministic_structure: bool = False,
         causal_time_pruning: bool = False,
         deterministic_edge_support: bool = False,
+        multichoice_retrieval: bool = False,
+        frontier_cap: int = 24,
+        edge_multi_prob_threshold: float = 0.25,
+        edge_multi_top_k: int = 3,
         prior_state: IncrementalGraphState | None = None,
     ):
         self.client = client
@@ -497,6 +503,10 @@ class GraphExtractor:
         self.deterministic_structure = deterministic_structure
         self.causal_time_pruning = causal_time_pruning
         self.deterministic_edge_support = deterministic_edge_support
+        self.multichoice_retrieval = multichoice_retrieval
+        self.frontier_cap = max(1, min(frontier_cap, MAX_CHOICES - 1))
+        self.edge_multi_prob_threshold = edge_multi_prob_threshold
+        self.edge_multi_top_k = max(1, edge_multi_top_k)
         self.prior_state = prior_state
         self.extracted_state: IncrementalGraphState | None = None
         self.incremental_reused: bool = False
@@ -611,13 +621,29 @@ class GraphExtractor:
             for span in current:
                 if self.deterministic_structure and span.kind == "observation":
                     continue  # Tool observations are always E deterministically.
-                for kind in self.eligible_node_types(span):
-                    if (
+                submission = self.submission_span(span)
+                eligible = tuple(
+                    kind
+                    for kind in self.eligible_node_types(span)
+                    if not (
                         self.deterministic_structure
-                        and self.submission_span(span)
+                        and submission
                         and kind in {"F", "N"}
-                    ):
-                        continue  # submit_answer always receives F deterministically.
+                    )
+                )
+                if not eligible:
+                    continue
+                if self.multichoice_retrieval and not submission and len(eligible) >= 2:
+                    yield (
+                        f"{span.key}_coarse",
+                        graph_span_coarse_question(
+                            span.key,
+                            eligible,
+                            is_action=(span.kind == "action"),
+                        ),
+                    )
+                    continue
+                for kind in eligible:
                     yield f"{span.key}_{kind}", graph_node_question(span.key, kind)
 
         windows = []
@@ -647,6 +673,19 @@ class GraphExtractor:
             answers = (
                 await self.client.evaluate(model, state, questions) if questions else {}
             )
+            if self.multichoice_retrieval:
+                multi_questions = {}
+                for span in current:
+                    coarse = answers.get(f"{span.key}_coarse")
+                    if coarse is not None and coarse["choice"] == "multi":
+                        for kind in self.eligible_node_types(span):
+                            multi_questions[f"{span.key}_{kind}"] = graph_node_question(
+                                span.key, kind
+                            )
+                if multi_questions:
+                    answers.update(
+                        await self.client.evaluate(model, state, multi_questions)
+                    )
             extracted = []
             for span in current:
                 selected = {}
@@ -665,6 +704,26 @@ class GraphExtractor:
                         "confidence": 1.0,
                         "deterministic": True,
                     }
+                coarse = answers.get(f"{span.key}_coarse")
+                if coarse is not None and coarse["choice"] != "multi":
+                    choice = coarse["choice"]
+                    if choice == "none":
+                        pass
+                    elif choice in self.eligible_node_types(span):
+                        if coarse["confidence"] >= self.min_confidence:
+                            selected[choice] = coarse
+                        elif span.kind == "action" and choice == "T":
+                            selected["N"] = {
+                                **coarse,
+                                "choice": "N",
+                                "postprocessing": "neutral_fallback",
+                            }
+                        else:
+                            warnings.append(
+                                f"Low node confidence; omitted {span.key} ({choice})."
+                            )
+                    elif span.kind == "action":
+                        selected["N"] = coarse
                 test_over_neutral = (
                     span.kind == "action"
                     and not submission
@@ -705,10 +764,10 @@ class GraphExtractor:
                 neutral_fallback = (
                     span.kind == "action"
                     and not selected
-                    and f"{span.key}_N" in answers
+                    and (f"{span.key}_N" in answers or coarse is not None)
                 )
                 if neutral_fallback:
-                    selected["N"] = answers[f"{span.key}_N"]
+                    selected["N"] = answers.get(f"{span.key}_N", coarse)
                 if selected.keys() - {"N"}:
                     selected.pop("N", None)
                 if span.kind == "observation" and "E" not in selected:
@@ -881,6 +940,219 @@ class GraphExtractor:
             node.pop("jev", None)
         return [n for n in nodes if representatives[n["node_id"]] is n], warnings
 
+    def _active_frontier(
+        self,
+        current: list[dict[str, Any]],
+        edges: list[dict[str, Any]],
+        new_node_ids: set[str],
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Select active frontier nodes per type for O(1) multi-choice edge retrieval."""
+        superseded_h = {
+            e["src"] for e in edges if e.get("relation") == "updates_to"
+        }
+        linked_e = {e["src"] for e in edges if e.get("relation") == "informs"}
+        by_type: dict[str, list[dict[str, Any]]] = {}
+        for node in current:
+            by_type.setdefault(node["type"], []).append(node)
+        frontier: dict[str, list[dict[str, Any]]] = {}
+        cap = self.frontier_cap
+        for kind, items in by_type.items():
+            if kind == "H":
+                active = [
+                    n
+                    for n in items
+                    if n["node_id"] not in superseded_h or n["node_id"] in new_node_ids
+                ]
+                frontier[kind] = active[-cap:]
+            elif kind == "E":
+                unlinked = [n for n in items if n["node_id"] not in linked_e]
+                recent = items[-cap:]
+                merged: dict[str, dict[str, Any]] = {
+                    n["node_id"]: n for n in (*unlinked, *recent)
+                }
+                frontier[kind] = list(merged.values())[-cap:]
+            else:
+                frontier[kind] = items[-cap:]
+        return frontier
+
+    def _select_multichoice_targets(
+        self, answer: dict[str, Any], candidate_ids: list[str]
+    ) -> list[str]:
+        """Extract one or more target node IDs from a multi-choice edge answer."""
+        chosen: list[str] = []
+        probs = answer.get("probabilities") or {}
+        if probs:
+            p_none = float(probs.get("none", 0.0))
+            if (
+                answer["choice"] != "none"
+                and answer["choice"] in candidate_ids
+                and answer["confidence"] >= self.min_confidence
+            ):
+                chosen.append(answer["choice"])
+            if 1.0 - p_none >= self.min_confidence:
+                ranked = sorted(
+                    (
+                        (cid, float(probs.get(cid, 0.0)))
+                        for cid in candidate_ids
+                        if cid not in chosen
+                    ),
+                    key=lambda item: item[1],
+                    reverse=True,
+                )
+                for cid, prob in ranked:
+                    if prob < self.edge_multi_prob_threshold:
+                        break
+                    if len(chosen) >= self.edge_multi_top_k:
+                        break
+                    chosen.append(cid)
+            return chosen
+        if (
+            answer["choice"] != "none"
+            and answer["choice"] in candidate_ids
+            and answer["confidence"] >= self.min_confidence
+        ):
+            chosen.append(answer["choice"])
+        return chosen
+
+    def _build_multichoice_edge_questions(
+        self,
+        current: list[dict[str, Any]],
+        edges: list[dict[str, Any]],
+        new_node_ids: set[str],
+        seen: set[tuple[str, str]],
+        matched_observes_t: set[str],
+        matched_observes_e: set[str],
+    ) -> tuple[dict[str, dict[str, Any]], dict[str, tuple[str, str, str, list[str]]]]:
+        """Build inverted O(1) target-retrieval questions per new node and relation."""
+        frontier = self._active_frontier(current, edges, new_node_ids)
+        index_by_id = {n["node_id"]: i for i, n in enumerate(current)}
+        questions: dict[str, dict[str, Any]] = {}
+        meta: dict[str, tuple[str, str, str, list[str]]] = {}
+
+        def add_query(
+            anchor: dict[str, Any],
+            direction: str,
+            relation: str,
+            pool: list[dict[str, Any]],
+            *,
+            strict_earlier_target: bool = False,
+        ) -> None:
+            anchor_id = anchor["node_id"]
+            anchor_idx = index_by_id[anchor_id]
+            candidate_ids: list[str] = []
+            for cand in pool:
+                cid = cand["node_id"]
+                if cid == anchor_id:
+                    continue
+                if direction == "incoming":
+                    src, dst = cand, anchor
+                    if (
+                        src["type"] == dst["type"]
+                        and cid in new_node_ids
+                        and index_by_id[cid] > anchor_idx
+                    ):
+                        continue
+                else:
+                    src, dst = anchor, cand
+                    if strict_earlier_target and cand["time"] >= anchor["time"]:
+                        continue
+                pair = (src["node_id"], dst["node_id"])
+                if pair in seen:
+                    continue
+                if (
+                    relation == "observes"
+                    and self.deterministic_structure
+                    and (
+                        src["node_id"] in matched_observes_t
+                        or dst["node_id"] in matched_observes_e
+                    )
+                ):
+                    continue
+                if not relation_allowed(
+                    relation,
+                    src,
+                    dst,
+                    causal_time_pruning=self.causal_time_pruning,
+                ):
+                    continue
+                candidate_ids.append(cid)
+            if not candidate_ids:
+                return
+            candidate_ids = candidate_ids[-(MAX_CHOICES - 1) :]
+            qkey = f"mc_{direction}_{relation}_{anchor_id}"
+            questions[qkey] = graph_edge_target_question(
+                anchor_id, relation, direction, candidate_ids
+            )
+            meta[qkey] = (anchor_id, direction, relation, candidate_ids)
+
+        active_h = frontier.get("H", [])
+        active_e = frontier.get("E", [])
+        active_j = frontier.get("J", [])
+        active_t = frontier.get("T", [])
+        active_ej = [*active_e, *active_j]
+        active_hj = [*active_h, *active_j]
+
+        for node in current:
+            if node["node_id"] not in new_node_ids:
+                continue
+            ntype = node["type"]
+            if ntype == "H":
+                prior_h = [h for h in active_h if h["time"] <= node["time"]]
+                prior_ej = [v for v in active_ej if v["time"] <= node["time"]]
+                add_query(node, "incoming", "updates_to", prior_h)
+                add_query(node, "incoming", "competes_with", prior_h)
+                add_query(node, "incoming", "informs", prior_ej)
+                add_query(node, "incoming", "contradicts", prior_ej)
+            elif ntype == "T":
+                add_query(node, "incoming", "tests", active_hj)
+                if node["node_id"] not in matched_observes_t:
+                    unmatched_e = [
+                        e for e in active_e if e["node_id"] not in matched_observes_e
+                    ]
+                    add_query(node, "outgoing", "observes", unmatched_e)
+            elif ntype == "E":
+                add_query(
+                    node,
+                    "outgoing",
+                    "contradicts",
+                    active_h,
+                    strict_earlier_target=True,
+                )
+                add_query(
+                    node,
+                    "outgoing",
+                    "informs",
+                    active_h,
+                    strict_earlier_target=True,
+                )
+                if node["node_id"] not in matched_observes_e:
+                    unmatched_t = [
+                        t for t in active_t if t["node_id"] not in matched_observes_t
+                    ]
+                    add_query(node, "incoming", "observes", unmatched_t)
+            elif ntype == "J":
+                add_query(node, "incoming", "informs", active_ej)
+                add_query(
+                    node,
+                    "outgoing",
+                    "contradicts",
+                    active_h,
+                    strict_earlier_target=True,
+                )
+                add_query(
+                    node,
+                    "outgoing",
+                    "informs",
+                    active_h,
+                    strict_earlier_target=True,
+                )
+            elif ntype == "C":
+                add_query(node, "incoming", "informs", active_ej)
+            elif ntype == "F":
+                add_query(node, "incoming", "submitted_as", active_h)
+                add_query(node, "incoming", "informs", active_ej)
+        return questions, meta
+
     async def extract_edges(
         self,
         messages: list[dict[str, Any]],
@@ -973,56 +1245,91 @@ class GraphExtractor:
                     warnings.extend(qc)
                     if coerced is not None:
                         edges.append(coerced)
-            for i, src in enumerate(current):
-                for j, dst in enumerate(current):
-                    pair = (src["node_id"], dst["node_id"])
-                    if i == j or pair in seen:
-                        continue
-                    if (
-                        incremental_hit
-                        and src["node_id"] not in new_node_ids
-                        and dst["node_id"] not in new_node_ids
-                    ):
-                        continue
-                    relations = []
-                    for rel in EDGE_RELATIONS:
+            if self.multichoice_retrieval:
+                mc_questions, mc_meta = self._build_multichoice_edge_questions(
+                    current,
+                    edges,
+                    new_node_ids,
+                    seen,
+                    matched_observes_t,
+                    matched_observes_e,
+                )
+                mc_answers = (
+                    await self.client.evaluate(model, state, mc_questions)
+                    if mc_questions
+                    else {}
+                )
+                selected: dict[str, dict[str, Any]] = {}
+                for qkey, answer in mc_answers.items():
+                    anchor_id, direction, relation, candidate_ids = mc_meta[qkey]
+                    for cid in self._select_multichoice_targets(answer, candidate_ids):
+                        src_id, dst_id = (
+                            (cid, anchor_id)
+                            if direction == "incoming"
+                            else (anchor_id, cid)
+                        )
+                        pair = (src_id, dst_id)
+                        if pair in seen:
+                            continue
+                        seen.add(pair)
+                        edge_key = f"edge_{src_id}_{dst_id}"
+                        pairs[edge_key] = pair
+                        selected[edge_key] = {**answer, "choice": relation}
+            else:
+                for i, src in enumerate(current):
+                    for j, dst in enumerate(current):
+                        pair = (src["node_id"], dst["node_id"])
+                        if i == j or pair in seen:
+                            continue
                         if (
-                            rel == "observes"
-                            and self.deterministic_structure
-                            and (
-                                src["node_id"] in matched_observes_t
-                                or dst["node_id"] in matched_observes_e
-                            )
+                            incremental_hit
+                            and src["node_id"] not in new_node_ids
+                            and dst["node_id"] not in new_node_ids
                         ):
                             continue
-                        if not relation_allowed(
-                            rel,
-                            src,
-                            dst,
-                            causal_time_pruning=self.causal_time_pruning,
-                        ):
+                        relations = []
+                        for rel in EDGE_RELATIONS:
+                            if (
+                                rel == "observes"
+                                and self.deterministic_structure
+                                and (
+                                    src["node_id"] in matched_observes_t
+                                    or dst["node_id"] in matched_observes_e
+                                )
+                            ):
+                                continue
+                            if not relation_allowed(
+                                rel,
+                                src,
+                                dst,
+                                causal_time_pruning=self.causal_time_pruning,
+                            ):
+                                continue
+                            # Use the canonical directions described in Pass B.
+                            if rel == "tests" and src["type"] == "T":
+                                continue
+                            if src["type"] == dst["type"] and i > j:
+                                continue
+                            relations.append(rel)
+                        if not relations:
                             continue
-                        # Use the canonical directions described in Pass B.
-                        if rel == "tests" and src["type"] == "T":
-                            continue
-                        if src["type"] == dst["type"] and i > j:
-                            continue
-                        relations.append(rel)
-                    if not relations:
-                        continue
-                    seen.add(pair)
-                    key = f"edge_{src['node_id']}_{dst['node_id']}"
-                    pairs[key] = pair
-                    questions[key] = graph_edge_question(pair[0], pair[1], relations)
-            answers = (
-                await self.client.evaluate(model, state, questions) if questions else {}
-            )
-            selected = {
-                key: answer
-                for key, answer in answers.items()
-                if answer["choice"] != "unrelated"
-                and answer["confidence"] >= self.min_confidence
-            }
+                        seen.add(pair)
+                        key = f"edge_{src['node_id']}_{dst['node_id']}"
+                        pairs[key] = pair
+                        questions[key] = graph_edge_question(
+                            pair[0], pair[1], relations
+                        )
+                answers = (
+                    await self.client.evaluate(model, state, questions)
+                    if questions
+                    else {}
+                )
+                selected = {
+                    key: answer
+                    for key, answer in answers.items()
+                    if answer["choice"] != "unrelated"
+                    and answer["confidence"] >= self.min_confidence
+                }
             if self.deterministic_edge_support:
                 for key, answer in selected.items():
                     src_id, dst_id = pairs[key]
