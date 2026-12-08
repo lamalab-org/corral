@@ -53,6 +53,7 @@ from corral.epistemic_analysis.ontology import (
     PASS_B_INSTRUCTIONS,
     relation_allowed,
 )
+from corral.epistemic_analysis.schema import content_hash
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -431,6 +432,34 @@ def window_state(
     return state
 
 
+@dataclass
+class IncrementalGraphState:
+    """Cached view-coordinate graph prefix for incremental multi-turn extraction."""
+
+    message_hashes: tuple[str, ...]
+    nodes: list[dict[str, Any]]
+    edges: list[dict[str, Any]]
+    next_node_id: int
+    effective_cap: int
+
+
+def _deterministic_edge_support(
+    messages: list[dict[str, Any]],
+    src: dict[str, Any],
+    dst: dict[str, Any],
+) -> tuple[int, list[dict[str, Any]]]:
+    """Attach validated source support for an edge without a Pass B.2 LLM round-trip."""
+    later = max(int(src["time"]), int(dst["time"]))
+    earlier = min(int(src["time"]), int(dst["time"]))
+    for idx in (later, earlier):
+        if 0 <= idx < len(messages) and str(messages[idx].get("content", "") or ""):
+            return idx, message_support(messages, idx)
+    for node in (dst, src):
+        if node.get("support"):
+            return int(node["time"]), copy.deepcopy(node["support"])
+    return later, []
+
+
 class GraphExtractor:
     @staticmethod
     def submission_span(span):
@@ -459,12 +488,25 @@ class GraphExtractor:
         *,
         deterministic_structure: bool = False,
         causal_time_pruning: bool = False,
+        deterministic_edge_support: bool = False,
+        prior_state: IncrementalGraphState | None = None,
     ):
         self.client = client
         self.min_confidence = min_confidence
         self.max_span_chars = max_span_chars
         self.deterministic_structure = deterministic_structure
         self.causal_time_pruning = causal_time_pruning
+        self.deterministic_edge_support = deterministic_edge_support
+        self.prior_state = prior_state
+        self.extracted_state: IncrementalGraphState | None = None
+        self.incremental_reused: bool = False
+        self._incremental_hit: bool = False
+        self._new_node_ids: set[str] = set()
+        self._reused_edges: list[dict[str, Any]] = []
+        self._next_node_id: int = 1
+        self._view_hashes: tuple[str, ...] = ()
+        self._view_nodes: list[dict[str, Any]] = []
+        self._effective_cap: int = 0
 
     def backend(self, *, stop_at_submission=True) -> AnnotationBackend:
         backend = AnnotationBackend(
@@ -516,13 +558,39 @@ class GraphExtractor:
         overlap: int,
         max_nodes_per_window: int,
     ) -> tuple[list[dict[str, Any]], list[str]]:
-        spans = candidate_spans(messages, self.max_span_chars)
         if self.client is None:
             raise AnnotationError("Annotation client is required for annotation")
-        nodes: list[dict[str, Any]] = []
+        context = current_context()
+        current_cap = context.view.effective_cap if context is not None else 0
+        view_hashes = tuple(content_hash(m) for m in messages)
+        prior = self.prior_state
+        prev_len = len(prior.message_hashes) if prior is not None else 0
+        incremental_hit = bool(
+            prior is not None
+            and prev_len > 0
+            and prev_len <= len(messages)
+            and prior.effective_cap == current_cap
+            and view_hashes[:prev_len] == prior.message_hashes
+        )
+        all_spans = candidate_spans(messages, self.max_span_chars)
+        spans = (
+            [s for s in all_spans if s.msg_idx >= prev_len]
+            if incremental_hit
+            else all_spans
+        )
+        prior_nodes = copy.deepcopy(prior.nodes) if incremental_hit and prior else []
+        nodes: list[dict[str, Any]] = list(prior_nodes)
+        new_nodes: list[dict[str, Any]] = []
         warnings: list[str] = []
         seen: set[str] = set()
-        next_id = 1
+        next_id = prior.next_node_id if incremental_hit and prior else 1
+        self._incremental_hit = incremental_hit
+        self.incremental_reused = incremental_hit
+        self._reused_edges = (
+            copy.deepcopy(prior.edges) if incremental_hit and prior else []
+        )
+        self._view_hashes = view_hashes
+        self._effective_cap = current_cap
 
         def review(message):
             warnings.append(message)
@@ -707,13 +775,18 @@ class GraphExtractor:
                 review(
                     f"PassA[{start}-{end}] Node cap reached; omitted {len(extracted) - max_nodes_per_window} nodes."
                 )
-            nodes.extend(extracted[:max_nodes_per_window])
+            kept_extracted = extracted[:max_nodes_per_window]
+            nodes.extend(kept_extracted)
+            new_nodes.extend(kept_extracted)
         for idx in {
-            s.msg_idx for s in spans if s.kind == "final" or self.submission_span(s)
+            s.msg_idx for s in all_spans if s.kind == "final" or self.submission_span(s)
         }:
             if not any(n["time"] == idx and n["type"] == "F" for n in nodes):
                 review(f"Final-answer message {idx} has no F node.")
         nodes.sort(key=lambda n: n["time"])
+        self._new_node_ids = {n["node_id"] for n in new_nodes}
+        self._next_node_id = next_id
+        self._view_nodes = copy.deepcopy(nodes)
         return nodes, warnings
 
     async def _merge_duplicates(self, model, state, nodes):
@@ -818,11 +891,29 @@ class GraphExtractor:
     ) -> tuple[list[dict[str, Any]], list[str]]:
         if self.client is None:
             raise AnnotationError("Annotation client is required for annotation")
-        edges = []
+        all_node_ids = {n["node_id"] for n in nodes}
+        nodes_by_id = {n["node_id"]: n for n in nodes}
+        incremental_hit = self._incremental_hit
+        new_node_ids = self._new_node_ids if incremental_hit else all_node_ids
+        edges: list[dict[str, Any]] = (
+            [
+                copy.deepcopy(e)
+                for e in self._reused_edges
+                if e.get("src") in all_node_ids and e.get("dst") in all_node_ids
+            ]
+            if incremental_hit
+            else []
+        )
         warnings = []
-        seen = set()
+        seen = {(e["src"], e["dst"]) for e in edges}
+        global_observes_t = {e["src"] for e in edges if e.get("relation") == "observes"}
+        global_observes_e = {e["dst"] for e in edges if e.get("relation") == "observes"}
         for start, end in iter_windows(len(messages), window, overlap):
             current = [n for n in nodes if start <= n["time"] < end]
+            if incremental_hit and not any(
+                n["node_id"] in new_node_ids for n in current
+            ):
+                continue
             state = window_state(messages, start, end)
             state["edge_ontology"] = EDGE_ONTOLOGY
             state["nodes"] = {
@@ -845,8 +936,8 @@ class GraphExtractor:
             }
             questions = {}
             pairs = {}
-            matched_observes_t: set[str] = set()
-            matched_observes_e: set[str] = set()
+            matched_observes_t: set[str] = set(global_observes_t)
+            matched_observes_e: set[str] = set(global_observes_e)
             if self.deterministic_structure:
                 tests_by_call = {
                     n["tool_call_id"]: n
@@ -868,6 +959,8 @@ class GraphExtractor:
                     seen.add(pair)
                     matched_observes_t.add(src["node_id"])
                     matched_observes_e.add(dst["node_id"])
+                    global_observes_t.add(src["node_id"])
+                    global_observes_e.add(dst["node_id"])
                     edge = {
                         "src": src["node_id"],
                         "dst": dst["node_id"],
@@ -884,6 +977,12 @@ class GraphExtractor:
                 for j, dst in enumerate(current):
                     pair = (src["node_id"], dst["node_id"])
                     if i == j or pair in seen:
+                        continue
+                    if (
+                        incremental_hit
+                        and src["node_id"] not in new_node_ids
+                        and dst["node_id"] not in new_node_ids
+                    ):
                         continue
                     relations = []
                     for rel in EDGE_RELATIONS:
@@ -924,47 +1023,84 @@ class GraphExtractor:
                 if answer["choice"] != "unrelated"
                 and answer["confidence"] >= self.min_confidence
             }
-            # A second decision selects actual evidence for the chosen relation.
-            # Question IDs are not model input, so instructions name both nodes.
-            support_questions = {}
-            for key, answer in selected.items():
-                src_id, dst_id = pairs[key]
-                support_questions[key] = graph_edge_support_question(
-                    src_id,
-                    dst_id,
-                    answer["choice"],
-                    [
-                        m
-                        for m, message in state["messages"].items()
-                        if message.get("content")
-                    ],
+            if self.deterministic_edge_support:
+                for key, answer in selected.items():
+                    src_id, dst_id = pairs[key]
+                    edge_time, edge_support = _deterministic_edge_support(
+                        messages, nodes_by_id[src_id], nodes_by_id[dst_id]
+                    )
+                    edge = {
+                        "src": src_id,
+                        "dst": dst_id,
+                        "relation": answer["choice"],
+                        "time": edge_time,
+                        "support": edge_support,
+                        "jev": {"relation": answer},
+                        "postprocessing": "deterministic_edge_support",
+                    }
+                    coerced, qc = coerce_edge(edge, messages, set(state["nodes"]))
+                    warnings.extend(qc)
+                    if coerced is not None:
+                        edges.append(coerced)
+            else:
+                # A second decision selects actual evidence for the chosen relation.
+                # Question IDs are not model input, so instructions name both nodes.
+                support_questions = {}
+                for key, answer in selected.items():
+                    src_id, dst_id = pairs[key]
+                    support_questions[key] = graph_edge_support_question(
+                        src_id,
+                        dst_id,
+                        answer["choice"],
+                        [
+                            m
+                            for m, message in state["messages"].items()
+                            if message.get("content")
+                        ],
+                    )
+                supports = (
+                    await self.client.evaluate(model, state, support_questions)
+                    if support_questions
+                    else {}
                 )
-            supports = (
-                await self.client.evaluate(model, state, support_questions)
-                if support_questions
-                else {}
-            )
-            for key, answer in supports.items():
-                if (
-                    answer["choice"] == "none"
-                    or answer["confidence"] < self.min_confidence
-                ):
-                    warnings.append(f"Omitted {key}: no confident supporting message.")
-                    continue
-                message = state["messages"][answer["choice"]]
-                src_id, dst_id = pairs[key]
-                edge = {
-                    "src": src_id,
-                    "dst": dst_id,
-                    "relation": selected[key]["choice"],
-                    "time": message["msg_idx"],
-                    "support": message_support(messages, message["msg_idx"]),
-                    "jev": {"relation": selected[key], "support": answer},
-                }
-                coerced, qc = coerce_edge(edge, messages, set(state["nodes"]))
-                warnings.extend(qc)
-                if coerced is not None:
-                    edges.append(coerced)
+                for key, answer in supports.items():
+                    if (
+                        answer["choice"] == "none"
+                        or answer["confidence"] < self.min_confidence
+                    ):
+                        warnings.append(
+                            f"Omitted {key}: no confident supporting message."
+                        )
+                        continue
+                    message = state["messages"][answer["choice"]]
+                    src_id, dst_id = pairs[key]
+                    edge = {
+                        "src": src_id,
+                        "dst": dst_id,
+                        "relation": selected[key]["choice"],
+                        "time": message["msg_idx"],
+                        "support": message_support(messages, message["msg_idx"]),
+                        "jev": {"relation": selected[key], "support": answer},
+                    }
+                    coerced, qc = coerce_edge(edge, messages, set(state["nodes"]))
+                    warnings.extend(qc)
+                    if coerced is not None:
+                        edges.append(coerced)
+        max_node_num = max(
+            (
+                int(n["node_id"][1:])
+                for n in nodes
+                if n.get("node_id", "").startswith("N") and n["node_id"][1:].isdigit()
+            ),
+            default=0,
+        )
+        self.extracted_state = IncrementalGraphState(
+            message_hashes=self._view_hashes,
+            nodes=self._view_nodes,
+            edges=copy.deepcopy(edges),
+            next_node_id=max(self._next_node_id, max_node_num + 1),
+            effective_cap=self._effective_cap,
+        )
         # Record candidate-pair coverage. Local windows never imply that distant
         # nodes are unrelated, and their omissions remain reviewable.
         coverage = edge_pair_coverage(nodes, window, overlap)
