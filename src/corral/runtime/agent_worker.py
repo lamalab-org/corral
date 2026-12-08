@@ -395,12 +395,17 @@ async def run_agent(agent: Any, session: AgentSession) -> AgentOutcome:
                 submission = arguments["submission"]
                 if not isinstance(observed, list) or type(submission) is not bool:
                     raise ValueError("invalid epistemic review request")
-                report = await controller_annotator.annotate(
-                    observed,
-                    task=session.prompt,
-                    checks=live_checks(submission=submission),
-                    available_tools=session.tools if submission else None,
+                from corral.epistemic_analysis.annotators.local import (
+                    epistemic_session_scope,
                 )
+
+                with epistemic_session_scope(session.execution_id):
+                    report = await controller_annotator.annotate(
+                        observed,
+                        task=session.prompt,
+                        checks=live_checks(submission=submission),
+                        available_tools=session.tools if submission else None,
+                    )
                 result = report.to_dict()
             elif method == "shutdown_jobs":
                 await anyio.to_thread.run_sync(selected.environment.shutdown_jobs)
