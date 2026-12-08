@@ -449,3 +449,47 @@ def test_epistemic_agent_supports_bookkeeper_backend_without_local_profile():
         ]
     )
     assert math.isclose(ledger.posteriors()["X"], 0.5, abs_tol=1e-9)
+
+
+@pytest.mark.anyio
+async def test_scientific_edge_cases_priors_boundaries_compound_tools_and_lookup_only():
+    # 1. Partial categorical priors allocate remaining probability mass (1 - sum) cleanly.
+    ledger = BayesianHypothesisLedger(mode="categorical")
+    ledger.register_hypotheses(["A", "B", "C"], priors={"A": 0.7})
+    probs = ledger.posteriors()
+    assert math.isclose(probs["A"], 0.7, abs_tol=1e-6)
+    assert math.isclose(probs["B"], 0.15, abs_tol=1e-6)
+    assert math.isclose(probs["C"], 0.15, abs_tol=1e-6)
+    with pytest.raises(ValueError, match="sum to < 1.0"):
+        BayesianHypothesisLedger(mode="categorical").register_hypotheses(
+            ["A", "B", "C"], priors={"A": 0.6, "B": 0.5}
+        )
+
+    # 2. Boundary matching prevents "A" from matching inside "answer", while preserving "Fe+3".
+    assert ledger.match_submitted_hypotheses("The answer is B.") == ["B"]
+    chem = BayesianHypothesisLedger(mode="bernoulli")
+    chem.register_hypotheses(["Fe+3", "Al+3", "A"])
+    assert chem.match_submitted_hypotheses("The sample contains Fe+3 and Al+3.") == [
+        "Fe+3",
+        "Al+3",
+    ]
+
+    # 3. Compound tool names with execution verbs classify as empirical (not preparation).
+    assert (
+        classify_tool_action("write_and_run_simulation", {}, "E=-12.4 eV").test_kind
+        == "empirical"
+    )
+
+    # 4. Lookup-only / tool-free environments do not deadlock submission gating.
+    annotator = BayesianBookkeeperAnnotator(require_empirical_before_submit=True)
+    report = await annotator.annotate(
+        [{"role": "assistant", "name": "submission_proposal", "content": "42"}],
+        available_tools=["list_files", "read_file", "submit_answer"],
+    )
+    assert report.present_antipatterns == ()
+
+    # 5. Graph bookkeeping explicitly tags heuristic model_type for scientific clarity.
+    graph_summary = summarize_graph_bookkeeping(
+        [{"node_id": "N1", "type": "H", "time": 0, "text": "Claim"}], []
+    )
+    assert graph_summary["model_type"] == "heuristic_graph_log_odds_v1"

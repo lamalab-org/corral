@@ -67,6 +67,12 @@ BOOKKEEPER_TOOL_NAMES: frozenset[str] = frozenset(
     {BOOKKEEPER_REGISTER_TOOL, BOOKKEEPER_EVIDENCE_TOOL, BOOKKEEPER_STATUS_TOOL}
 )
 
+_EMPIRICAL_RE = re.compile(
+    r"(?:^|_)(?:run|exec|execute|eval|sim|simulate|measure|measurement|test|"
+    r"assay|experiment|react|titrate|flame|spectrum|nmr|predict|fit|probe|"
+    r"bench|sample|python|bash|shell|repl|compute|solve|query_model)(?:_|$)",
+    re.IGNORECASE,
+)
 _LOOKUP_RE = re.compile(
     r"(?:^|_)(?:list|ls|get|show|read|cat|inspect|info|help|inventory|reagents|"
     r"possible|catalog|describe|status|pwd|find|search|grep|head|tail|view)(?:_|$)",
@@ -176,6 +182,8 @@ def classify_tool_action(
         return ActionClassification(
             "structural_check", f"structural/format check tool '{name}'"
         )
+    if _EMPIRICAL_RE.search(lower):
+        return ActionClassification("empirical", f"empirical tool action '{name}'")
     if _LOOKUP_RE.search(lower):
         return ActionClassification("lookup", f"inspection/lookup tool '{name}'")
     if _PREP_RE.search(lower):
@@ -310,18 +318,46 @@ class BayesianHypothesisLedger:
             raise ValueError("At least one hypothesis is required")
 
         n = len(parsed)
+        resolved_priors: dict[str, float] = {}
+        if priors:
+            specified: dict[str, float] = {}
+            for hid, _ in parsed:
+                if hid in priors:
+                    p = float(priors[hid])
+                    if not math.isfinite(p) or not (0.0 < p < 1.0):
+                        raise ValueError(
+                            f"Prior probability for '{hid}' must lie strictly in (0, 1)"
+                        )
+                    specified[hid] = p
+            if self.mode == "categorical" and specified:
+                unspecified = [hid for hid, _ in parsed if hid not in specified]
+                total_spec = sum(specified.values())
+                if unspecified:
+                    if total_spec >= 1.0:
+                        raise ValueError(
+                            "Specified categorical priors must sum to < 1.0 when "
+                            "other hypotheses have unspecified priors"
+                        )
+                    rem = (1.0 - total_spec) / len(unspecified)
+                    for hid in unspecified:
+                        resolved_priors[hid] = rem
+                    resolved_priors.update(specified)
+                else:
+                    for hid, p in specified.items():
+                        resolved_priors[hid] = p / total_spec
+            else:
+                resolved_priors.update(specified)
+
         for hid, label in parsed:
-            if priors and hid in priors:
-                p = float(priors[hid])
-                if not (0.0 < p < 1.0):
-                    raise ValueError(
-                        f"Prior probability for '{hid}' must lie strictly in (0, 1)"
-                    )
+            if hid in resolved_priors:
+                p = resolved_priors[hid]
                 init_w = (
                     math.log(p / (1.0 - p)) if self.mode == "bernoulli" else math.log(p)
                 )
+            elif self.mode == "categorical":
+                init_w = -math.log(n)
             else:
-                init_w = 0.0  # Uniform categorical (1/N) or neutral 0.5 Bernoulli
+                init_w = 0.0  # Neutral 0.5 Bernoulli marginal prior
             if hid in self.hypotheses:
                 self.hypotheses[hid].label = label
             else:
@@ -525,15 +561,29 @@ class BayesianHypothesisLedger:
         )
         return round(max(claim_shortfall, omitted_strong), 4)
 
+    @staticmethod
+    def _token_present(token: str, text: str) -> bool:
+        pattern = re.compile(
+            rf"(?<![A-Za-z0-9_]){re.escape(token)}(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        )
+        return bool(pattern.search(text))
+
     def match_submitted_hypotheses(self, answer_text: str) -> list[str]:
-        """Match registered hypothesis IDs/labels referenced in a proposed answer."""
+        """Match registered hypothesis IDs/labels referenced in a proposed answer.
+
+        Uses identifier-boundary matching so short IDs like ``"A"`` do not
+        falsely match inside ordinary words like ``"answer"``, while chemical
+        formulas such as ``"Fe+3"`` or ``"H_A"`` still match cleanly.
+        """
         if not answer_text or not self.hypotheses:
             return []
-        lower = answer_text.lower()
         matched: list[str] = []
         for hid, rec in self.hypotheses.items():
-            if hid.lower() in lower or (
-                rec.label and len(rec.label) >= 3 and rec.label.lower() in lower
+            if self._token_present(hid, answer_text) or (
+                rec.label
+                and len(rec.label) >= 3
+                and self._token_present(rec.label, answer_text)
             ):
                 matched.append(hid)
         return matched
@@ -928,6 +978,9 @@ def summarize_graph_bookkeeping(
         and e.get("src") in evidence_nodes
     }
     snapshot = ledger.snapshot(submitted_ids=sorted(submitted_h))
+    # Explicit scientific metadata: graph-link weights are structural evidence-balance
+    # heuristics, distinct from calibrated domain LikelihoodAdapter posteriors.
+    snapshot["model_type"] = "heuristic_graph_log_odds_v1"
     snapshot["active_hypothesis_count"] = len(active_h)
     snapshot["superseded_hypothesis_count"] = len(superseded_h)
     snapshot["untested_active_hypotheses"] = [
@@ -992,7 +1045,7 @@ class BayesianBookkeeperAnnotator:
         available_tools: Sequence[str] | None = None,
         session_key: str | None = None,
     ) -> EpistemicReport:
-        del task, checks, available_tools, session_key
+        del task, checks, session_key
         started = perf_counter()
         ledger = replay_trajectory_to_ledger(
             messages,
@@ -1009,13 +1062,28 @@ class BayesianBookkeeperAnnotator:
                 str(messages[-1].get("content") or "")
             )
 
+        # Only enforce empirical test requirement when the environment actually
+        # exposes at least one empirical tool (avoids deadlocking tool-free or
+        # lookup-only tasks).
+        has_empirical_tools = True
+        if available_tools is not None:
+            has_empirical_tools = any(
+                classify_tool_action(
+                    t, custom_classifier=self.tool_classifier
+                ).is_empirical
+                for t in available_tools
+                if t != "submit_answer" and t not in BOOKKEEPER_TOOL_NAMES
+            )
+
         signals = ledger.assess_signals(
             submitted_ids=submitted_ids,
             submission=submission,
             min_empirical_tests=self.min_empirical_tests,
             max_submission_gap=self.max_submission_gap,
             min_submission_posterior=self.min_submission_posterior,
-            require_empirical_before_submit=self.require_empirical_before_submit,
+            require_empirical_before_submit=(
+                self.require_empirical_before_submit and has_empirical_tools
+            ),
         )
         snapshot = ledger.snapshot(submitted_ids=submitted_ids)
         status_note = (

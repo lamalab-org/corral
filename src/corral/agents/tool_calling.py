@@ -318,13 +318,30 @@ class ToolCallingAgent(EpistemicSupport):
 
                 protocol_error: str | None = None
                 harness_names = self._harness_tool_names()
-                only_harness_calls = bool(harness_names) and all(
+                call_names = [
                     self._tool_call_value(rc).get("function", {}).get("name")
-                    in harness_names
                     for rc in raw_calls
+                ]
+                has_env_tool = any(
+                    name not in harness_names and name != SUBMIT_ANSWER_TOOL_NAME
+                    for name in call_names
                 )
-                if only_harness_calls:
-                    await session.record_message(public, usage=turn_usage)
+                has_harness_tool = any(name in harness_names for name in call_names)
+                if has_harness_tool and not has_env_tool:
+                    # Record the assistant's local harness tool calls before their tool
+                    # responses so persisted history stays strictly paired even when
+                    # `submit_answer` follows in the same turn.
+                    harness_calls = [
+                        tc
+                        for tc, name in zip(
+                            public.get("tool_calls", []), call_names, strict=False
+                        )
+                        if name in harness_names
+                    ]
+                    await session.record_message(
+                        {**public, "tool_calls": harness_calls},
+                        usage=turn_usage if not has_submission else None,
+                    )
                 for index, raw_call in enumerate(raw_calls):
                     try:
                         value = self._tool_call_value(raw_call)
