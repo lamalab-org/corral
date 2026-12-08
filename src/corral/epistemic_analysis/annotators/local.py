@@ -40,6 +40,8 @@ from corral.epistemic_analysis.explanations import (
     EXPLANATION_PROMPT,
     explanation_schema,
     parse_explanations,
+    parse_static_explanations,
+    static_explanation_schema,
 )
 from corral.epistemic_analysis.live_checks import live_selection_policy
 from corral.epistemic_analysis.live_window import WINDOW_GUIDANCE, fit_live_window
@@ -189,7 +191,10 @@ def provider_config(role="annotation", overrides=None, *, profile=None):
         "provider": "openai",
         "model": DEFAULT_CHAT_MODEL,
         "base_url": "http://127.0.0.1:8790/v1",
-        "output_tokens": 4096,
+        # Empirical verifier outputs are short (med 80, max 599 tokens); capping
+        # explanation output_tokens at 1024 avoids 4x vLLM KV over-reservation
+        # while keeping actor generation at 4096.
+        "output_tokens": 1024 if role == "explanation" else 4096,
         "extra_body": {"chat_template_kwargs": {"enable_thinking": False}},
     }
     native = {
@@ -235,7 +240,7 @@ def provider_config(role="annotation", overrides=None, *, profile=None):
             else DEFAULT_ANNOTATION_MODEL,
         }
         if kind == "openai":
-            options["output_tokens"] = 4096
+            options["output_tokens"] = 1024 if role == "explanation" else 4096
             if not changes.get("endpoint") and not changes.get("base_url"):
                 options["base_url"] = chat["base_url"]
         elif not changes.get("endpoint"):
@@ -432,7 +437,15 @@ class Provider:
 
 
 class KnowLineClient(Provider):
-    def __init__(self, config, *, preparation_buffer=0, request_timeout=None, **kwargs):
+    def __init__(
+        self,
+        config,
+        *,
+        preparation_buffer=0,
+        auto_preparation_buffer=True,
+        request_timeout=None,
+        **kwargs,
+    ):
         if config.provider != "knowline":
             raise ValueError("KnowLineClient requires the knowline provider")
         if type(preparation_buffer) is not int or not 0 <= preparation_buffer <= 64:
@@ -443,6 +456,7 @@ class KnowLineClient(Provider):
             raise ValueError("request_timeout must be positive and finite")
         super().__init__(config, **kwargs)
         self.preparation_buffer = preparation_buffer
+        self.auto_preparation_buffer = bool(auto_preparation_buffer)
         self.request_timeout = request_timeout
         if request_timeout is not None:
             self.client.timeout = httpx.Timeout(request_timeout)
@@ -450,9 +464,9 @@ class KnowLineClient(Provider):
 
     async def preflight(self):
         metadata = await super().preflight()
+        backend = (metadata or {}).get("inference_backend", {})
+        limit = backend.get("adapter", {}).get("max_concurrency")
         if self.preparation_buffer:
-            backend = metadata.get("inference_backend", {})
-            limit = backend.get("adapter", {}).get("max_concurrency")
             if (
                 backend.get("backend") != "vllm-native-choice-1"
                 or type(limit) is not int
@@ -462,6 +476,17 @@ class KnowLineClient(Provider):
                     "Preparation buffering requires a verified native vLLM server "
                     "with an inference limit no higher than configured concurrency"
                 )
+            self.semaphore = asyncio.Semaphore(
+                self.config.concurrency + self.preparation_buffer
+            )
+            self._buffer_ready = True
+        elif (
+            self.auto_preparation_buffer
+            and backend.get("backend") == "vllm-native-choice-1"
+            and type(limit) is int
+            and 0 < limit <= self.config.concurrency
+        ):
+            self.preparation_buffer = min(4, limit)
             self.semaphore = asyncio.Semaphore(
                 self.config.concurrency + self.preparation_buffer
             )
@@ -994,10 +1019,12 @@ class LocalAnnotator:
         replicas=None,
         persist_exchanges=False,
         pattern_active_cutoffs=None,
+        static_verifier_schema=False,
     ):
         self._provider_options = dict(provider_config or {})
         self._replica_options = list(replicas) if replicas is not None else None
         self.pattern_active_cutoffs = dict(pattern_active_cutoffs or {})
+        self.static_verifier_schema = bool(static_verifier_schema)
         if model is not None:
             self._provider_options["model"] = model
         if timeout_s is not None:
@@ -1213,16 +1240,30 @@ class LocalAnnotator:
                         {"name": c.name, "criteria": c.criteria} for c in active
                     ],
                 }
+                schema = (
+                    static_explanation_schema(grounded=True)
+                    if self.static_verifier_schema
+                    else explanation_schema(names, grounded=True)
+                )
+                instructions = GROUNDED_LIVE_VERIFICATION + (
+                    "\n\n" + WINDOW_GUIDANCE if window is not None else ""
+                )
+                if self.static_verifier_schema:
+                    instructions += (
+                        "\nReturn JSON with key `findings` containing one object per "
+                        "supplied candidate pattern (matching `pattern` exactly). "
+                        "For patterns other than `evidence_non_uptake`, set "
+                        "`tool_message_id` to -1 and `tool_excerpt` to an empty string."
+                    )
                 body = provider.chat_body(
-                    GROUNDED_LIVE_VERIFICATION
-                    + ("\n\n" + WINDOW_GUIDANCE if window is not None else ""),
+                    instructions,
                     verifier_payload,
                     response_format={
                         "type": "json_schema",
                         "json_schema": {
                             "name": "live_check_verification",
                             "strict": True,
-                            "schema": explanation_schema(names, grounded=True),
+                            "schema": schema,
                         },
                     },
                 )
@@ -1247,7 +1288,12 @@ class LocalAnnotator:
                         {**body, "messages": [compact, data]}
                     )
                     exchange["truncated_exchange"] = partial
-                verified = parse_explanations(
+                parser = (
+                    parse_static_explanations
+                    if self.static_verifier_schema
+                    else parse_explanations
+                )
+                verified = parser(
                     provider.text(exchange["response"]),
                     names,
                     source_messages=trajectory,
