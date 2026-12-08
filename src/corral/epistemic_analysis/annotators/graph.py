@@ -153,6 +153,7 @@ class Span:
     quote: str
     kind: str
     tool_name: str | None = None
+    call_id: str | None = None
 
     @property
     def key(self) -> str:
@@ -210,10 +211,23 @@ def _prose_spans(
         observation_indices(messages) if observations is None else observations
     )
     tasks = task_message_indices(messages, observations) if tasks is None else tasks
+    context = current_context()
     for idx, message in enumerate(messages):
         content = str(message.get("content", "") or "")
         if idx in observations:
-            spans.append(Span(idx, 0, content, "observation"))
+            call_id = message.get("tool_call_id")
+            if (
+                not call_id
+                and context is not None
+                and len(messages) == len(context.view.mappings)
+                and context.view.mappings[idx].get("msg_idx") == idx
+            ):
+                call_id = (
+                    context.view.mappings[idx]
+                    .get("tool_identity", {})
+                    .get("tool_call_id")
+                )
+            spans.append(Span(idx, 0, content, "observation", call_id=call_id))
             continue
         if idx in tasks and content.strip():
             add_prose(idx, content, 0, "task")
@@ -328,6 +342,9 @@ def candidate_spans(messages, max_chars):
                         suffix[left:right],
                         "action",
                         function["name"],
+                        call_id=item.get("id")
+                        if isinstance(item.get("id"), str)
+                        else None,
                     )
                 )
     spans = sorted(
@@ -439,10 +456,15 @@ class GraphExtractor:
         client,
         min_confidence: float = 0.6,
         max_span_chars: int = 1200,
+        *,
+        deterministic_structure: bool = False,
+        causal_time_pruning: bool = False,
     ):
         self.client = client
         self.min_confidence = min_confidence
         self.max_span_chars = max_span_chars
+        self.deterministic_structure = deterministic_structure
+        self.causal_time_pruning = causal_time_pruning
 
     def backend(self, *, stop_at_submission=True) -> AnnotationBackend:
         backend = AnnotationBackend(
@@ -519,7 +541,15 @@ class GraphExtractor:
 
         def node_questions(current):
             for span in current:
+                if self.deterministic_structure and span.kind == "observation":
+                    continue  # Tool observations are always E deterministically.
                 for kind in self.eligible_node_types(span):
+                    if (
+                        self.deterministic_structure
+                        and self.submission_span(span)
+                        and kind in {"F", "N"}
+                    ):
+                        continue  # submit_answer always receives F deterministically.
                     yield f"{span.key}_{kind}", graph_node_question(span.key, kind)
 
         windows = []
@@ -546,20 +576,38 @@ class GraphExtractor:
         for start, end, current in windows:
             state = node_state(start, end, current)
             questions = dict(node_questions(current))
-            answers = await self.client.evaluate(model, state, questions)
+            answers = (
+                await self.client.evaluate(model, state, questions) if questions else {}
+            )
             extracted = []
             for span in current:
                 selected = {}
                 submission = self.submission_span(span)
+                if self.deterministic_structure and span.kind == "observation":
+                    selected["E"] = {
+                        "type": "choice",
+                        "choice": "present",
+                        "confidence": 1.0,
+                        "deterministic": True,
+                    }
+                if self.deterministic_structure and submission:
+                    selected["F"] = {
+                        "type": "choice",
+                        "choice": "present",
+                        "confidence": 1.0,
+                        "deterministic": True,
+                    }
                 test_over_neutral = (
                     span.kind == "action"
                     and not submission
                     and all(
-                        answers[f"{span.key}_{kind}"]["choice"] == "present"
+                        answers.get(f"{span.key}_{kind}", {}).get("choice") == "present"
                         for kind in ("T", "N")
                     )
                 )
                 for node_type in NODE_TYPES:
+                    if node_type in selected:
+                        continue
                     answer = answers.get(f"{span.key}_{node_type}")
                     if answer is None:
                         continue
@@ -586,7 +634,11 @@ class GraphExtractor:
                         )
                         continue
                     selected[node_type] = answer
-                neutral_fallback = span.kind == "action" and not selected
+                neutral_fallback = (
+                    span.kind == "action"
+                    and not selected
+                    and f"{span.key}_N" in answers
+                )
                 if neutral_fallback:
                     selected["N"] = answers[f"{span.key}_N"]
                 if selected.keys() - {"N"}:
@@ -607,10 +659,16 @@ class GraphExtractor:
                         "jev": answer,
                         "candidate_kind": span.kind,
                     }
+                    if span.call_id:
+                        node["tool_call_id"] = span.call_id
                     if node_type == "E":
                         node["evidence_origin"] = (
                             "task_given" if span.kind == "task" else "tool_observation"
                         )
+                        if answer.get("deterministic"):
+                            node["postprocessing"] = "deterministic_observation"
+                    elif node_type == "F" and answer.get("deterministic"):
+                        node["postprocessing"] = "deterministic_submission"
                     if node_type == "T" and test_over_neutral:
                         node["postprocessing"] = "test_over_neutral"
                     elif node_type == "N" and neutral_fallback:
@@ -787,6 +845,41 @@ class GraphExtractor:
             }
             questions = {}
             pairs = {}
+            matched_observes_t: set[str] = set()
+            matched_observes_e: set[str] = set()
+            if self.deterministic_structure:
+                tests_by_call = {
+                    n["tool_call_id"]: n
+                    for n in current
+                    if n["type"] == "T" and n.get("tool_call_id")
+                }
+                for dst in current:
+                    call_id = dst.get("tool_call_id")
+                    if (
+                        dst["type"] != "E"
+                        or not call_id
+                        or call_id not in tests_by_call
+                    ):
+                        continue
+                    src = tests_by_call[call_id]
+                    pair = (src["node_id"], dst["node_id"])
+                    if pair in seen:
+                        continue
+                    seen.add(pair)
+                    matched_observes_t.add(src["node_id"])
+                    matched_observes_e.add(dst["node_id"])
+                    edge = {
+                        "src": src["node_id"],
+                        "dst": dst["node_id"],
+                        "relation": "observes",
+                        "time": dst["time"],
+                        "support": message_support(messages, dst["time"]),
+                        "postprocessing": "deterministic_tool_call_id",
+                    }
+                    coerced, qc = coerce_edge(edge, messages, set(state["nodes"]))
+                    warnings.extend(qc)
+                    if coerced is not None:
+                        edges.append(coerced)
             for i, src in enumerate(current):
                 for j, dst in enumerate(current):
                     pair = (src["node_id"], dst["node_id"])
@@ -794,7 +887,21 @@ class GraphExtractor:
                         continue
                     relations = []
                     for rel in EDGE_RELATIONS:
-                        if not relation_allowed(rel, src, dst):
+                        if (
+                            rel == "observes"
+                            and self.deterministic_structure
+                            and (
+                                src["node_id"] in matched_observes_t
+                                or dst["node_id"] in matched_observes_e
+                            )
+                        ):
+                            continue
+                        if not relation_allowed(
+                            rel,
+                            src,
+                            dst,
+                            causal_time_pruning=self.causal_time_pruning,
+                        ):
                             continue
                         # Use the canonical directions described in Pass B.
                         if rel == "tests" and src["type"] == "T":
@@ -808,7 +915,9 @@ class GraphExtractor:
                     key = f"edge_{src['node_id']}_{dst['node_id']}"
                     pairs[key] = pair
                     questions[key] = graph_edge_question(pair[0], pair[1], relations)
-            answers = await self.client.evaluate(model, state, questions)
+            answers = (
+                await self.client.evaluate(model, state, questions) if questions else {}
+            )
             selected = {
                 key: answer
                 for key, answer in answers.items()
@@ -830,7 +939,11 @@ class GraphExtractor:
                         if message.get("content")
                     ],
                 )
-            supports = await self.client.evaluate(model, state, support_questions)
+            supports = (
+                await self.client.evaluate(model, state, support_questions)
+                if support_questions
+                else {}
+            )
             for key, answer in supports.items():
                 if (
                     answer["choice"] == "none"
