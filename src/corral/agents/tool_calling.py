@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import json
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -21,6 +24,7 @@ from corral.agents.utils import LiteLLMMessage
 from corral.core.action import SUBMIT_ANSWER_TOOL_NAME, Action
 from corral.core.errors import concise_error_message
 from corral.core.messages import EMPTY_RESPONSE_REMINDER, public_message
+from corral.epistemic_analysis.annotation_transcript import scientific_messages
 from corral.report.logging import logger
 
 MAX_CONSECUTIVE_EMPTY_RESPONSES = 3
@@ -129,202 +133,266 @@ class ToolCallingAgent(EpistemicSupport):
         completed_rounds = (
             self._completed_actor_rounds(session.messages) if self.epistemic else 0
         )
+        had_tool_error = False
+        repeated_tool_call = False
+        last_tool_signature: tuple[str, str] | None = None
+        pending_review: asyncio.Task[Any] | None = None
 
-        for _iteration in range(iteration_limit):
-            try:
-                turn_messages = (
-                    await self._before_turn(
-                        session, messages, messages[prompt_message_count:], usage
-                    )
-                    if refresh_feedback and completed_rounds >= 2
-                    else messages
-                )
-                response = await call_model(
-                    model=self.model,
-                    messages=turn_messages,
-                    tools=tools,
-                    temperature=self.temperature,
-                    api_endpoint=self.api_endpoint,
-                    kwargs=self._call_kwargs(),
-                )
-            except BudgetExhaustedError as exc:
-                return AgentOutcome(
-                    status="budget_exhausted",
-                    error=concise_error_message(exc),
-                    usage=usage.outcome(),
-                )
-            except Exception as exc:
-                return AgentOutcome(
-                    status="agent_failure",
-                    error=concise_error_message(exc),
-                    usage=usage.outcome(),
-                )
+        async def _cancel_pending() -> None:
+            nonlocal pending_review
+            if pending_review is not None:
+                pending_review.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await pending_review
+                pending_review = None
 
-            usage.add(getattr(response, "usage", None))
-            turn_usage = getattr(response, "usage", None) or {}
-            raw_calls = list(getattr(response, "tool_calls", None) or [])
-            public = public_message(
-                {
-                    "role": "assistant",
-                    "content": getattr(response, "content", None),
-                    "content_source": getattr(response, "content_source", "text"),
-                    "tool_calls": [self._tool_call_value(call) for call in raw_calls],
-                }
-            )
-            finish_reason = getattr(response, "finish_reason", None)
-            if finish_reason in {"content_filter", "refusal"}:
-                consecutive_refusals += 1
-                if _iteration + 1 < iteration_limit and self._should_retry_refusal(
-                    consecutive_refusals
-                ):
-                    # Retain usage without feeding a refused/partial response
-                    # back to the actor or executing any of its tool calls.
-                    await session.record_messages((), usage=turn_usage)
-                    refresh_feedback = False
-                    logger.warning(
-                        f"Actor provider stopped the response "
-                        f"(finish_reason={finish_reason!r}); retrying the unchanged "
-                        f"request (refusal retry {consecutive_refusals})"
+        try:
+            for _iteration in range(iteration_limit):
+                try:
+                    if pending_review is not None:
+                        report = await pending_review
+                        pending_review = None
+                        await self._persist_report(session, messages, report, usage)
+                        turn_messages = messages
+                    elif refresh_feedback and self._should_review_turn(
+                        completed_rounds,
+                        had_tool_error=had_tool_error,
+                        repeated_tool_call=repeated_tool_call,
+                    ):
+                        turn_messages = await self._before_turn(
+                            session, messages, messages[prompt_message_count:], usage
+                        )
+                    else:
+                        turn_messages = messages
+                    had_tool_error = False
+                    repeated_tool_call = False
+                    response = await call_model(
+                        model=self.model,
+                        messages=turn_messages,
+                        tools=tools,
+                        temperature=self.temperature,
+                        api_endpoint=self.api_endpoint,
+                        kwargs=self._call_kwargs(),
                     )
-                    continue
-                if public is not None and public.get("content"):
-                    await session.record_message(
-                        {"role": "assistant", "content": public["content"]},
-                        usage=turn_usage,
-                    )
-                else:
-                    await session.record_messages((), usage=turn_usage)
-                return AgentOutcome(
-                    status="agent_failure",
-                    error=f"actor provider stopped the response (finish_reason={finish_reason!r})",
-                    usage=usage.outcome(),
-                )
-            consecutive_refusals = 0
-            if public is None:
-                # Account for the request without inventing an assistant message.
-                # No new public evidence means no new epistemic assessment.
-                await session.record_messages((), usage=turn_usage)
-                consecutive_empty += 1
-                refresh_feedback = False
-                logger.warning(
-                    f"Actor returned no public text or tool calls "
-                    f"({consecutive_empty}/{MAX_CONSECUTIVE_EMPTY_RESPONSES}, "
-                    f"finish_reason={finish_reason!r})"
-                )
-                if consecutive_empty >= MAX_CONSECUTIVE_EMPTY_RESPONSES:
+                except BudgetExhaustedError as exc:
                     return AgentOutcome(
-                        status="protocol_failure",
-                        error=(
-                            f"actor returned {consecutive_empty} consecutive responses "
-                            "without public text or tool calls "
-                            f"(finish_reason={finish_reason!r})"
-                        ),
+                        status="budget_exhausted",
+                        error=concise_error_message(exc),
                         usage=usage.outcome(),
                     )
-                if consecutive_empty == 1:
-                    feedback = {
-                        "role": "user",
-                        "name": EMPTY_RESPONSE_REMINDER,
-                        "content": (
-                            "Your last response contained no public text or tool call.\n"
-                            "Please continue with visible assistant text or an available tool call.\n"
-                            "Use submit_answer when finished."
-                        ),
+                except Exception as exc:
+                    return AgentOutcome(
+                        status="agent_failure",
+                        error=concise_error_message(exc),
+                        usage=usage.outcome(),
+                    )
+
+                usage.add(getattr(response, "usage", None))
+                turn_usage = getattr(response, "usage", None) or {}
+                raw_calls = list(getattr(response, "tool_calls", None) or [])
+                public = public_message(
+                    {
+                        "role": "assistant",
+                        "content": getattr(response, "content", None),
+                        "content_source": getattr(response, "content_source", "text"),
+                        "tool_calls": [
+                            self._tool_call_value(call) for call in raw_calls
+                        ],
                     }
+                )
+                finish_reason = getattr(response, "finish_reason", None)
+                if finish_reason in {"content_filter", "refusal"}:
+                    consecutive_refusals += 1
+                    if _iteration + 1 < iteration_limit and self._should_retry_refusal(
+                        consecutive_refusals
+                    ):
+                        # Retain usage without feeding a refused/partial response
+                        # back to the actor or executing any of its tool calls.
+                        await session.record_messages((), usage=turn_usage)
+                        refresh_feedback = False
+                        logger.warning(
+                            f"Actor provider stopped the response "
+                            f"(finish_reason={finish_reason!r}); retrying the unchanged "
+                            f"request (refusal retry {consecutive_refusals})"
+                        )
+                        continue
+                    if public is not None and public.get("content"):
+                        await session.record_message(
+                            {"role": "assistant", "content": public["content"]},
+                            usage=turn_usage,
+                        )
+                    else:
+                        await session.record_messages((), usage=turn_usage)
+                    return AgentOutcome(
+                        status="agent_failure",
+                        error=f"actor provider stopped the response (finish_reason={finish_reason!r})",
+                        usage=usage.outcome(),
+                    )
+                consecutive_refusals = 0
+                if public is None:
+                    # Account for the request without inventing an assistant message.
+                    # No new public evidence means no new epistemic assessment.
+                    await session.record_messages((), usage=turn_usage)
+                    consecutive_empty += 1
+                    refresh_feedback = False
+                    logger.warning(
+                        f"Actor returned no public text or tool calls "
+                        f"({consecutive_empty}/{MAX_CONSECUTIVE_EMPTY_RESPONSES}, "
+                        f"finish_reason={finish_reason!r})"
+                    )
+                    if consecutive_empty >= MAX_CONSECUTIVE_EMPTY_RESPONSES:
+                        return AgentOutcome(
+                            status="protocol_failure",
+                            error=(
+                                f"actor returned {consecutive_empty} consecutive responses "
+                                "without public text or tool calls "
+                                f"(finish_reason={finish_reason!r})"
+                            ),
+                            usage=usage.outcome(),
+                        )
+                    if consecutive_empty == 1:
+                        feedback = {
+                            "role": "user",
+                            "name": EMPTY_RESPONSE_REMINDER,
+                            "content": (
+                                "Your last response contained no public text or tool call.\n"
+                                "Please continue with visible assistant text or an available tool call.\n"
+                                "Use submit_answer when finished."
+                            ),
+                        }
+                        messages.append(feedback)
+                        await session.record_message(feedback)
+                    continue
+                consecutive_empty = 0
+                completed_rounds += 1
+                refresh_feedback = True
+                content = public.get("content")
+
+                if not raw_calls:
+                    assistant = dict(
+                        LiteLLMMessage(
+                            role="assistant",
+                            content=content or "",
+                            id=getattr(response, "id", None),
+                        )
+                    )
+                    messages.append(assistant)
+                    await session.record_message(assistant, usage=turn_usage)
+                    feedback = dict(
+                        LiteLLMMessage(
+                            role="user",
+                            content=self._text_only_feedback(),
+                        )
+                    )
                     messages.append(feedback)
                     await session.record_message(feedback)
-                continue
-            consecutive_empty = 0
-            completed_rounds += 1
-            refresh_feedback = True
-            content = public.get("content")
+                    continue
 
-            if not raw_calls:
-                assistant = dict(
-                    LiteLLMMessage(
-                        role="assistant",
-                        content=content or "",
-                        id=getattr(response, "id", None),
-                    )
+                messages.append(public)
+
+                # Optionally overlap mid-turn epistemic annotation with non-submission tool execution.
+                has_submission = any(
+                    self._tool_call_value(rc).get("function", {}).get("name")
+                    == SUBMIT_ANSWER_TOOL_NAME
+                    for rc in raw_calls
                 )
-                messages.append(assistant)
-                await session.record_message(assistant, usage=turn_usage)
-                feedback = dict(
-                    LiteLLMMessage(
-                        role="user",
-                        content=self._text_only_feedback(),
+                if (
+                    self.epistemic
+                    and self.epistemic_overlap_tools
+                    and not has_submission
+                    and _iteration + 1 < iteration_limit
+                    and self._should_review_turn(completed_rounds)
+                ):
+                    pre_tool_observed = scientific_messages(
+                        messages[prompt_message_count:]
                     )
-                )
-                messages.append(feedback)
-                await session.record_message(feedback)
-                continue
-
-            messages.append(public)
-
-            protocol_error: str | None = None
-            for index, raw_call in enumerate(raw_calls):
-                try:
-                    value = self._tool_call_value(raw_call)
-                    action = Action.from_tool_call(
-                        value,
-                        content=content if index == 0 else None,
-                        metadata={"epistemic_round_start": index == 0}
-                        if self.epistemic
-                        else None,
-                    )
-                except Exception as exc:
-                    protocol_error = f"invalid provider tool call: {exc}"
-                    break
-
-                if action.name == SUBMIT_ANSWER_TOOL_NAME:
-                    answer = action.arguments.get("answer")
-                    if not isinstance(answer, str):
-                        protocol_error = (
-                            "submit_answer requires a string argument named answer"
+                    if any(
+                        message.get("role") == "assistant"
+                        for message in pre_tool_observed
+                    ):
+                        pending_review = asyncio.create_task(
+                            self._annotate_report(
+                                session, pre_tool_observed, submission=False
+                            )
                         )
+
+                protocol_error: str | None = None
+                for index, raw_call in enumerate(raw_calls):
+                    try:
+                        value = self._tool_call_value(raw_call)
+                        action = Action.from_tool_call(
+                            value,
+                            content=content if index == 0 else None,
+                            metadata={"epistemic_round_start": index == 0}
+                            if self.epistemic
+                            else None,
+                        )
+                    except Exception as exc:
+                        protocol_error = f"invalid provider tool call: {exc}"
+                        await _cancel_pending()
                         break
-                    outcome = await self._handle_submission(
+
+                    if action.name == SUBMIT_ANSWER_TOOL_NAME:
+                        await _cancel_pending()
+                        answer = action.arguments.get("answer")
+                        if not isinstance(answer, str):
+                            protocol_error = (
+                                "submit_answer requires a string argument named answer"
+                            )
+                            break
+                        outcome = await self._handle_submission(
+                            action,
+                            session=session,
+                            messages=messages,
+                            trajectory=messages[prompt_message_count:],
+                            response_message=public,
+                            tool_call_index=index,
+                            usage=usage,
+                            turn_usage=turn_usage if index == 0 else None,
+                        )
+                        if outcome is not None:
+                            return outcome
+                        # A submission review already supplied feedback. Let the
+                        # actor address it before assessing that same prefix again.
+                        refresh_feedback = False
+                        break
+
+                    observation = await session.execute(
                         action,
-                        session=session,
-                        messages=messages,
-                        trajectory=messages[prompt_message_count:],
-                        response_message=public,
-                        tool_call_index=index,
-                        usage=usage,
-                        turn_usage=turn_usage if index == 0 else None,
+                        usage=(turn_usage if index == 0 else None),
                     )
-                    if outcome is not None:
-                        return outcome
-                    # A submission review already supplied feedback. Let the
-                    # actor address it before assessing that same prefix again.
-                    refresh_feedback = False
-                    break
-
-                observation = await session.execute(
-                    action,
-                    usage=(turn_usage if index == 0 else None),
-                )
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": action.id,
-                        "name": action.name,
-                        "content": str(
-                            observation.result
-                            if observation.success
-                            else observation.error
-                        ),
-                    }
-                )
-
-            if protocol_error is not None:
-                feedback = dict(
-                    LiteLLMMessage(
-                        role="user", content=f"Protocol error: {protocol_error}"
+                    if not observation.success:
+                        had_tool_error = True
+                    sig = (
+                        action.name,
+                        json.dumps(action.arguments, sort_keys=True, default=str),
                     )
-                )
-                messages.append(feedback)
-                await session.record_message(feedback)
+                    if sig == last_tool_signature:
+                        repeated_tool_call = True
+                    last_tool_signature = sig
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": action.id,
+                            "name": action.name,
+                            "content": str(
+                                observation.result
+                                if observation.success
+                                else observation.error
+                            ),
+                        }
+                    )
+
+                if protocol_error is not None:
+                    feedback = dict(
+                        LiteLLMMessage(
+                            role="user", content=f"Protocol error: {protocol_error}"
+                        )
+                    )
+                    messages.append(feedback)
+                    await session.record_message(feedback)
+        finally:
+            await _cancel_pending()
 
         error = f"agent exhausted its {iteration_limit} interaction budget"
         await session.record_message(

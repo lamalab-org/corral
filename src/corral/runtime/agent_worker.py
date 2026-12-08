@@ -86,6 +86,40 @@ def _json(value: Any) -> Any:
     return TypeAdapter(Any).dump_python(value, mode="json")
 
 
+_HEAVY_EPISTEMIC_REPORT_KEYS = frozenset(
+    {"raw_response", "raw_explanation_response", "graph"}
+)
+
+
+def _trim_snapshot_messages(messages: Any) -> Any:
+    """Drop bulky controller-only epistemic report blobs from worker IPC snapshots."""
+    if not isinstance(messages, list):
+        return messages
+    trimmed = []
+    for msg in messages:
+        if (
+            isinstance(msg, dict)
+            and isinstance(msg.get("metadata"), dict)
+            and isinstance(msg["metadata"].get("epistemic_report"), dict)
+        ):
+            report = msg["metadata"]["epistemic_report"]
+            compact_report = {
+                k: v for k, v in report.items() if k not in _HEAVY_EPISTEMIC_REPORT_KEYS
+            }
+            trimmed.append(
+                {
+                    **msg,
+                    "metadata": {
+                        **msg["metadata"],
+                        "epistemic_report": compact_report,
+                    },
+                }
+            )
+        else:
+            trimmed.append(msg)
+    return trimmed
+
+
 def _snapshot(session: AgentSession) -> dict[str, Any]:
     fields = (
         "execution_id",
@@ -111,6 +145,10 @@ def _snapshot(session: AgentSession) -> dict[str, Any]:
         "_require_submission",
     )
     snapshot = {name: _json(getattr(session, name)) for name in fields}
+    snapshot["messages"] = _trim_snapshot_messages(snapshot.get("messages"))
+    snapshot["previous_messages"] = _trim_snapshot_messages(
+        snapshot.get("previous_messages")
+    )
     # Controller materialization names are capabilities, not public context.
     # SDK agents receive their assigned task mount; other agents retain their
     # private scratch mount. Neither receives a controller-side physical path.
