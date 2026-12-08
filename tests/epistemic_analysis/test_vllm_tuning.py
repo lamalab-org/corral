@@ -351,3 +351,34 @@ def test_diagnose_vllm_telemetry_detects_queue_and_cache_red_flags(
     assert any("HIGH_PREADMISSION_QUEUE" in f for f in summary["red_flags"])
     assert any("LOW_CROSS_TURN_PREFIX_HITS" in f for f in summary["red_flags"])
     assert any("LOW_VERIFIER_PREFIX_CACHE" in f for f in summary["red_flags"])
+
+
+def test_eval_multichoice_parity_computes_node_edge_and_kappa_metrics(monkeypatch):
+    monkeypatch.syspath_prepend(
+        str(Path(__file__).resolve().parents[2] / "scripts/annotations")
+    )
+    from eval_multichoice_parity import compare_graph_pairs
+
+    ref_graph = {
+        "nodes": [
+            {"node_id": "N1", "type": "H", "time": 1, "text": "Resistance is 100 ohms"},
+            {"node_id": "N2", "type": "T", "time": 1, "text": "measure()"},
+            {"node_id": "N3", "type": "E", "time": 2, "text": "0.01 A"},
+        ],
+        "edges": [
+            {"src": "N1", "dst": "N2", "relation": "tests"},
+            {"src": "N2", "dst": "N3", "relation": "observes"},
+        ],
+    }
+    # Identical graph -> F1 = 1.0, Cohen's kappa = 1.0.
+    perfect = compare_graph_pairs([(ref_graph, ref_graph)])
+    assert perfect["nodes_by_type"]["H"]["f1"] == 1.0
+    assert perfect["edges_by_relation"]["tests"]["f1"] == 1.0
+    assert perfect["actionable_antipatterns"]["cohen_kappa"] == 1.0
+
+    # Dropping the `tests` edge lowers edge recall and flags `untested_claim`.
+    missing_edge = {**ref_graph, "edges": [ref_graph["edges"][1]]}
+    degraded = compare_graph_pairs([(ref_graph, missing_edge)])
+    assert degraded["edges_by_relation"]["tests"]["recall"] == 0.0
+    assert degraded["actionable_antipatterns"]["fp"] >= 1
+    assert degraded["actionable_antipatterns"]["cohen_kappa"] < 1.0
