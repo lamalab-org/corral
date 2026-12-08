@@ -36,6 +36,7 @@ try:
         AgentContext,
         LLMConvertibleEvent,
         LocalConversation,
+        RegistryEvent,
     )
     from openhands.sdk.agent import base as sdk_agent_base
     from openhands.sdk.conversation.state import ConversationExecutionStatus
@@ -360,6 +361,21 @@ class _RetryingLLM(LLM):
             f"OpenHands LLM retry {retry_state.attempt_number}/{self.num_retries} "
             f"after {_describe_retried_error(exc)}; waiting {wait}"
         )
+
+
+def _register_llm_usage(conversation: LocalConversation, llm: LLM) -> None:
+    """Count `llm` in the conversation's SDK usage statistics.
+
+    OpenHands SDK 1.35.0 registers only LLMs whose type is exactly `LLM`
+    (`AgentBase.get_all_llms`), so it skips `_RetryingLLM`, and its combined
+    statistics, which also enforce `max_budget_per_run`, omit the primary
+    model's tokens and cost. The SDK registers each usage id once, so this
+    does not double-count if a later SDK discovers the subclass itself.
+    """
+    if llm.usage_id in conversation.llm_registry.list_usage_ids():
+        return
+    conversation.llm_registry.add(llm)
+    conversation.conversation_stats.register_llm(RegistryEvent(llm=llm))
 
 
 class _TranscriptMCPToolExecutor(MCPToolExecutor):
@@ -1096,6 +1112,7 @@ class OpenHandsAgent(BaseAgent):
         )
 
         try:
+            _register_llm_usage(conversation, llm)
             conversation.send_message(prompt)
             await conversation.arun()
             # Fail loudly on a capability leak or a non-clean terminal state

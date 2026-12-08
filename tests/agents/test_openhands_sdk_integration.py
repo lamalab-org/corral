@@ -42,7 +42,7 @@ from pydantic import ValidationError
 
 pytest.importorskip("openhands.sdk")
 
-from openhands.sdk import AgentContext, LocalConversation
+from openhands.sdk import Agent, AgentContext, LocalConversation, RegistryEvent
 from openhands.sdk.llm import LLM, Message, TextContent
 from openhands.sdk.llm.exceptions import LLMNoResponseError
 from openhands.sdk.mcp import MCPServer
@@ -57,6 +57,7 @@ from corral.agents.openhands import (
     _OPENHANDS_DEFAULT_EXECUTOR_TIMEOUT_S,
     OpenHandsAgent,
     _error_chain,
+    _register_llm_usage,
     _should_retry_provider_error,
     _TimeoutMCPToolProvider,
 )
@@ -579,6 +580,71 @@ def test_typed_provider_errors_keep_their_retry_behavior(
 
     assert transport.call_count == attempts
     assert (raised.value.__cause__ or raised.value) is error
+
+
+# Priced in LiteLLM's bundled cost map, so a completion has a nonzero cost.
+_PRICED_MODEL = "openrouter/openai/gpt-4o"
+
+
+@pytest.mark.parametrize(
+    "sdk_discovers_llm", [False, True], ids=["retrying-llm", "plain-llm"]
+)
+def test_conversation_stats_count_the_primary_model_once(
+    openrouter, tmp_path, sdk_discovers_llm
+):
+    """A successful completion reaches the SDK's combined usage statistics once.
+
+    SDK 1.35.0 skips `_RetryingLLM` when it registers LLMs. A plain `LLM`
+    stands in for an SDK that discovers the model itself, which must not
+    count it a second time.
+    """
+    llm = OpenHandsAgent(model=_PRICED_MODEL, api_key=_API_KEY_CANARY)._make_llm()
+    if sdk_discovers_llm:
+        llm = LLM(**{name: getattr(llm, name) for name in LLM.model_fields})
+    model = _PRICED_MODEL.removeprefix("openrouter/")
+    openrouter.script.append(
+        _sse(
+            {**_chunk("Done.", "stop"), "model": model},
+            {
+                **_chunk(""),
+                "model": model,
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": 1000,
+                    "completion_tokens": 50,
+                    "total_tokens": 1050,
+                },
+            },
+        )
+    )
+    conversation = LocalConversation(
+        agent=Agent(llm=llm, tools=[]),
+        workspace=str(tmp_path),
+        visualizer=None,
+        persistence_dir=None,
+        token_callbacks=[lambda chunk: None],
+    )
+    try:
+        _register_llm_usage(conversation, llm)
+        conversation.send_message("Reply with Done.")
+        conversation.run()
+        # Registering again, directly or through Corral, changes nothing.
+        _register_llm_usage(conversation, llm)
+        conversation.conversation_stats.register_llm(RegistryEvent(llm=llm))
+        stats = conversation.conversation_stats
+        combined = stats.get_combined_metrics()
+    finally:
+        conversation.close()
+
+    assert len(openrouter.requests) == 1
+    assert conversation.llm_registry.list_usage_ids() == [llm.usage_id]
+    assert list(stats.usage_to_metrics) == [llm.usage_id]
+    assert stats.usage_to_metrics[llm.usage_id] is llm.metrics
+    assert len(combined.token_usages) == len(llm.metrics.token_usages) == 1
+    assert combined.accumulated_token_usage.prompt_tokens == 1000
+    assert combined.accumulated_token_usage.completion_tokens == 50
+    assert combined.accumulated_cost > 0
+    assert combined.accumulated_cost == llm.metrics.accumulated_cost
 
 
 def test_action_arguments_reads_real_mcp_tool_action_data():

@@ -11,6 +11,7 @@ from mcp.client.streamable_http import streamablehttp_client
 
 pytest.importorskip("openhands.sdk")
 
+from openhands.sdk import ConversationStats, LLMRegistry
 from openhands.sdk.event import ActionEvent, ObservationEvent, SystemPromptEvent
 from openhands.sdk.llm import MessageToolCall, TextContent
 from openhands.sdk.mcp.definition import MCPToolAction
@@ -175,6 +176,8 @@ async def test_openhands_uses_only_the_iteration_run_limit(monkeypatch, tmp_path
                 execution_status=openhands_module.ConversationExecutionStatus.FINISHED,
                 agent=SimpleNamespace(tools_map={}),
             )
+            self.llm_registry = LLMRegistry()
+            self.conversation_stats = ConversationStats()
 
         def send_message(self, prompt):
             captured["prompt"] = prompt
@@ -186,11 +189,6 @@ async def test_openhands_uses_only_the_iteration_run_limit(monkeypatch, tmp_path
             captured["closed"] = True
 
     monkeypatch.setattr(openhands_module, "LocalConversation", FakeConversation)
-    monkeypatch.setattr(
-        OpenHandsAgent,
-        "_make_llm",
-        lambda self: SimpleNamespace(metrics=None),
-    )
     monkeypatch.setattr(OpenHandsAgent, "_build_agent", lambda self, *args, **kw: {})
 
     agent = OpenHandsAgent(
@@ -217,6 +215,59 @@ async def test_openhands_uses_only_the_iteration_run_limit(monkeypatch, tmp_path
     assert captured["closed"] is True
     assert not hasattr(agent, "wall_clock_timeout_s")
     assert not hasattr(agent, "interrupt_grace_s")
+
+
+@pytest.mark.anyio
+async def test_openhands_registers_its_llm_in_sdk_conversation_stats(
+    monkeypatch, tmp_path
+):
+    """SDK 1.35.0 skips `_RetryingLLM`, so Corral registers it before the run."""
+    made, conversations = [], []
+    make_llm = OpenHandsAgent._make_llm
+
+    class FakeConversation:
+        def __init__(self, **_kwargs):
+            self.state = SimpleNamespace(
+                execution_status=openhands_module.ConversationExecutionStatus.FINISHED,
+                agent=SimpleNamespace(tools_map={}),
+            )
+            self.llm_registry = LLMRegistry()
+            self.conversation_stats = ConversationStats()
+            conversations.append(self)
+
+        def send_message(self, _prompt):
+            assert self.llm_registry.list_usage_ids() == [made[0].usage_id]
+
+        async def arun(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(openhands_module, "LocalConversation", FakeConversation)
+    monkeypatch.setattr(
+        OpenHandsAgent,
+        "_make_llm",
+        lambda self: made.append(make_llm(self)) or made[-1],
+    )
+    monkeypatch.setattr(OpenHandsAgent, "_build_agent", lambda self, *args, **kw: {})
+
+    agent = OpenHandsAgent(model="openai/test", api_key="key", system_prompt="system")
+    await agent._execute_openhands(
+        prompt="solve",
+        mcp_url="http://127.0.0.1:1234/mcp",
+        cwd=str(tmp_path),
+        enable_surrender=False,
+        iteration_limit=1,
+        run=openhands_module._RunState(),
+    )
+
+    (llm,) = made
+    (conversation,) = conversations
+    assert type(llm) is openhands_module._RetryingLLM
+    assert conversation.llm_registry.get(llm.usage_id) is llm
+    assert list(conversation.conversation_stats.usage_to_metrics) == [llm.usage_id]
+    assert conversation.conversation_stats.usage_to_metrics[llm.usage_id] is llm.metrics
 
 
 @pytest.mark.parametrize("name", ["wall_clock_timeout_s", "interrupt_grace_s"])
@@ -500,6 +551,8 @@ async def test_openhands_persists_sdk_messages_between_runtime_tool_calls(
             self.state = SimpleNamespace(
                 execution_status=openhands_module.ConversationExecutionStatus.FINISHED
             )
+            self.llm_registry = LLMRegistry()
+            self.conversation_stats = ConversationStats()
 
         def send_message(self, _prompt):
             self.on_event(
@@ -546,9 +599,6 @@ async def test_openhands_persists_sdk_messages_between_runtime_tool_calls(
                 self.client.sync_close()
 
     monkeypatch.setattr(openhands_module, "LocalConversation", FakeConversation)
-    monkeypatch.setattr(
-        OpenHandsAgent, "_make_llm", lambda self: SimpleNamespace(metrics=None)
-    )
     monkeypatch.setattr(
         OpenHandsAgent,
         "_build_agent",
