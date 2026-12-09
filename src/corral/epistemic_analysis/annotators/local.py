@@ -1432,6 +1432,37 @@ class LocalMotifAnnotator(LocalAnnotator):
 class GraphAnnotator(LocalAnnotator):
     """Extract a graph for callers that explicitly request graph annotation."""
 
+    _max_cached_sessions = 64
+
+    def __init__(self, *, incremental: bool = True, **kwargs):
+        super().__init__(**kwargs)
+        self.incremental = incremental
+        self._incremental_states = {}
+
+    def __copy__(self):
+        copied = super().__copy__()
+        copied._incremental_states = {}
+        return copied
+
+    def _get_incremental_state(self, key: str | None):
+        if not self.incremental or key is None:
+            return None
+        state = self._incremental_states.get(key)
+        if state is not None:
+            # Refresh LRU order.
+            self._incremental_states.pop(key, None)
+            self._incremental_states[key] = state
+        return state
+
+    def _put_incremental_state(self, key: str | None, state) -> None:
+        if not self.incremental or key is None or state is None:
+            return
+        self._incremental_states.pop(key, None)
+        self._incremental_states[key] = state
+        while len(self._incremental_states) > self._max_cached_sessions:
+            oldest = next(iter(self._incremental_states))
+            self._incremental_states.pop(oldest, None)
+
     async def _explain_candidates(self, motifs, graph, trajectory, task):
         from corral.epistemic_analysis.explanations import explain_patterns
 
@@ -1476,7 +1507,10 @@ class GraphAnnotator(LocalAnnotator):
         trace = live_annotation_trace(messages, task)
         review_trajectory = review_messages(trajectory, self.review_cap)
         task = initial_instructions(trace.messages)
-        provider = await self._acquire_provider(session_key)
+        effective_session_key = (
+            session_key if session_key is not None else current_session_key()
+        )
+        provider = await self._acquire_provider(effective_session_key)
         preflight_s = perf_counter() - started
         run_artifact_dir = self.artifact_root / uuid4().hex
         questions = GraphQuestionClient(
@@ -1486,10 +1520,13 @@ class GraphAnnotator(LocalAnnotator):
             reuse=False,
             persist=self.persist_exchanges,
         )
+        prior_state = self._get_incremental_state(effective_session_key)
         extractor = GraphExtractor(
             questions,
             deterministic_structure=True,
             causal_time_pruning=True,
+            deterministic_edge_support=True,
+            prior_state=prior_state,
         )
         live_assessments, live_exchange = (), None
         live_elapsed = 0.0
@@ -1532,6 +1569,7 @@ class GraphAnnotator(LocalAnnotator):
                 "Incomplete online graph annotation: "
                 + "; ".join(graph.qc.get("review_issues", []))
             )
+        self._put_incremental_state(effective_session_key, extractor.extracted_state)
         timings = {**graph.qc["timings_s"], "preflight": preflight_s}
         if checks:
             timings["live_checks"] = live_elapsed
@@ -1616,6 +1654,7 @@ class GraphAnnotator(LocalAnnotator):
             selection_policy={
                 "name": "deterministic-graph-matches-v2",
                 "backend": self.provider_config.provider,
+                "incremental_reused": extractor.incremental_reused,
                 **live_selection_policy(checks),
             },
             graph=graph.to_dict(),

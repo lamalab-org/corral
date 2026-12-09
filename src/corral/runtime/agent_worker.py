@@ -292,14 +292,20 @@ class RemoteSession:
 async def run_agent(agent: Any, session: AgentSession) -> AgentOutcome:
     """Keep implementations unchanged while moving their process off root."""
     from corral.agents.epistemic import EpistemicAgent
-    from corral.epistemic_analysis.annotators.local import LocalMotifAnnotator
+    from corral.epistemic_analysis.annotators.local import (
+        GraphAnnotator,
+        LocalMotifAnnotator,
+    )
     from corral.epistemic_analysis.live_checks import live_checks
 
     workspace = session.workspace
     if not workspace:
         raise RuntimeError("Docker agents require an assigned workspace")
     controller_annotator = None
-    if type(agent) is EpistemicAgent and type(agent.annotator) is LocalMotifAnnotator:
+    if type(agent) is EpistemicAgent and type(agent.annotator) in {
+        LocalMotifAnnotator,
+        GraphAnnotator,
+    }:
         controller_annotator = copy(agent.annotator)
         controller_annotator.artifact_root = (
             permissions.controller_directory() / "annotations"
