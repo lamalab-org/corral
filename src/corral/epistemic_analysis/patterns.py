@@ -12,12 +12,9 @@ from corral.epistemic_analysis.epistemic_prompts import (
     PROVENANCE_PATTERNS,
     SUBGRAPH_DESCRIPTIONS,
 )
-from corral.epistemic_analysis.graph import (
-    build_index,
-    node_time,
-    validate_support_quotes,
-)
+from corral.epistemic_analysis.graph import node_time, validate_support_quotes
 from corral.epistemic_analysis.ontology import relation_allowed
+from corral.epistemic_analysis.pattern_scope import pattern_index
 from corral.epistemic_analysis.schema import ANSWER_PROVENANCE_VERSION
 
 SUBGRAPH_NAMES = list(SUBGRAPH_DESCRIPTIONS.keys())
@@ -323,7 +320,7 @@ _SUBGRAPH_MATCHERS = {
 
 
 def detect_subgraphs_local(nodes: list, edges: list) -> dict[str, int]:
-    node_by_id, out_edges, _in = build_index(nodes, edges)
+    node_by_id, out_edges, _in = pattern_index(nodes, edges)
     node_type_map = {nid: n.get("type") for nid, n in node_by_id.items()}
     return {
         name: matcher(node_type_map, node_by_id, out_edges)
@@ -342,23 +339,19 @@ def _ap_untested_hypothesis(node_type_map, _node_by_id, out_edges, in_edges):
     return count
 
 
-def _ap_evidence_ignored(node_type_map, _node_by_id, out_edges, in_edges):
-    count = 0
-    for ev in _nodes_of_type("E", node_type_map):
-        used = any(
-            e.get("relation") == "informs"
-            and node_type_map.get(e.get("dst")) in {"J", "H"}
-            for e in out_edges.get(ev, [])
-        )
-        if not used:
-            used = any(
-                e.get("relation") == "informs"
-                and node_type_map.get(e.get("src")) in {"J", "H"}
-                for e in in_edges.get(ev, [])
-            )
-        if not used:
-            count += 1
-    return count
+def _has_evidence_uptake(evidence, nodes, out_edges):
+    return any(
+        edge.get("relation") == "informs"
+        and relation_allowed("informs", nodes[evidence], nodes[edge["dst"]])
+        for edge in out_edges.get(evidence, [])
+    )
+
+
+def _ap_evidence_ignored(node_type_map, node_by_id, out_edges, _in_edges):
+    return sum(
+        not _has_evidence_uptake(ev, node_by_id, out_edges)
+        for ev in _nodes_of_type("E", node_type_map)
+    )
 
 
 def _ap_judgment_without_evidence(node_type_map, _node_by_id, out_edges, in_edges):
@@ -474,7 +467,9 @@ def _ap_test_without_evidence(node_type_map, _node_by_id, out_edges, in_edges):
     return count
 
 
-def _ap_no_belief_revision(_node_type_map, _node_by_id, out_edges, _in_edges):
+def _ap_no_belief_revision(node_type_map, _node_by_id, out_edges, _in_edges):
+    if "H" not in node_type_map.values():
+        return 0
     has_update = any(
         e.get("relation") == "updates_to"
         for edges_list in out_edges.values()
@@ -558,7 +553,7 @@ _ANTIPATTERN_MATCHERS = {
 
 
 def detect_antipatterns_local(nodes: list, edges: list) -> dict[str, int]:
-    node_by_id, out_edges, in_edges = build_index(nodes, edges)
+    node_by_id, out_edges, in_edges = pattern_index(nodes, edges)
     node_type_map = {nid: n.get("type") for nid, n in node_by_id.items()}
     return {
         name: matcher(node_type_map, node_by_id, out_edges, in_edges)

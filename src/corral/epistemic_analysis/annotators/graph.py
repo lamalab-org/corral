@@ -551,7 +551,7 @@ class GraphExtractor:
             for span in current:
                 selected = {}
                 submission = self.submission_span(span)
-                test_over_neutral = (
+                neutral_over_test = (
                     span.kind == "action"
                     and not submission
                     and all(
@@ -565,6 +565,8 @@ class GraphExtractor:
                         continue
                     if answer["choice"] != "present":
                         continue
+                    if node_type == "T" and neutral_over_test:
+                        continue
                     if (
                         node_type == "N"
                         and submission
@@ -574,7 +576,7 @@ class GraphExtractor:
                     ):
                         continue  # F satisfies submission coverage; N is only a fallback.
                     if answer["confidence"] < self.min_confidence and not (
-                        test_over_neutral and node_type == "T"
+                        neutral_over_test and node_type == "N"
                     ):
                         warnings.append(
                             f"Low node confidence; omitted {span.key} ({node_type})."
@@ -589,7 +591,7 @@ class GraphExtractor:
                 neutral_fallback = span.kind == "action" and not selected
                 if neutral_fallback:
                     selected["N"] = answers[f"{span.key}_N"]
-                if selected.keys() - {"N"}:
+                if selected.keys() - {"N"} and not neutral_over_test:
                     selected.pop("N", None)
                 if span.kind == "observation" and "E" not in selected:
                     review(
@@ -611,8 +613,8 @@ class GraphExtractor:
                         node["evidence_origin"] = (
                             "task_given" if span.kind == "task" else "tool_observation"
                         )
-                    if node_type == "T" and test_over_neutral:
-                        node["postprocessing"] = "test_over_neutral"
+                    if node_type == "N" and neutral_over_test:
+                        node["postprocessing"] = "neutral_over_test"
                     elif node_type == "N" and neutral_fallback:
                         node["postprocessing"] = "neutral_fallback"
                     next_id += 1

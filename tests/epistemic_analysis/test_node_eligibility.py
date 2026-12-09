@@ -65,7 +65,11 @@ def test_questions_and_answer_validation_use_the_same_eligibility(
             100,
         )
     )
-    assert {n["type"] for n in nodes} == expected - {"N"}
+    expected_nodes = expected
+    if "N" in expected:
+        suppressed = "N" if GraphExtractor.submission_span(span) else "T"
+        expected_nodes = expected - {suppressed}
+    assert {n["type"] for n in nodes} == expected_nodes
 
 
 @pytest.mark.parametrize("submission", [False, True])
