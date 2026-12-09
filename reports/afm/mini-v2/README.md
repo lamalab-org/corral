@@ -4,9 +4,9 @@
 level × five trials: **540 trials, 334 passes**. Claude contributes 145/180
 passes, GPT 129/180 and Kimi 60/180. All 36 planned configurations are represented;
 the generic provider failures described below remain provisional.
-Two supplementary AI Scientist/Opus 5.5 runs add **30 trials, 26 passes**.
+Two supplementary AI Scientist/Opus 5.5 runs add **30 trials, 29 passes**.
 Two supplementary Denario/Opus 4.7 reports add **30 trials, 10 passes**.
-The complete collection contains **40 runs, 600 trials, 370 passes**. These
+The complete collection contains **40 runs, 600 trials, 373 passes**. These
 supplementary runs use a different iteration budget, described below.
 Layout follows [`../../README.md`](../../README.md), matching the other mini-v2 collections.
 
@@ -44,7 +44,7 @@ across the three tasks; Pass^5 and token counts are available in the run index.
 | kimi-k2.5 | react | 1 | 0.2241 | 1 | 0.2241 |
 | kimi-k2-0905 | openhands | 1 | 0.2241 | 1 | 0.2241 |
 | kimi-k2-0905 | react | 1 | 0.2241 | 4 | 0.6148 |
-| claude-opus-5-5 | ai-scientist (supplementary) | 15 | 1.0000 | 11 | 0.9740 |
+| claude-opus-5-5 | ai-scientist (supplementary) | 15 | 1.0000 | 14 | 0.9999 |
 | claude-opus-4-7 | denario (supplementary) | 6 | 0.9222 | 4 | 0.7556 |
 
 ## Settings and provenance
@@ -107,7 +107,7 @@ three missing submissions, one missing FinishAction, 11 generic provider errors 
 Denario adds 15 terminal errors: five Windows charmap decoding errors, four
 missing researcher_response_formatter results, four model-request budget
 exhaustions, one unconfirmed final answer and one unsupported native restart.
-All 49 terminal errors retain zero scores. The other 181 zero scores have no saved terminal error;
+All 49 terminal errors retain zero scores. The other 178 zero scores have no saved terminal error;
 individual scoring outcomes have not been independently audited. GPT-5/Codex
 Level 2 has zero passes out of 15 without saved terminal errors.
 
@@ -134,3 +134,12 @@ python reports/build_index.py reports/afm/mini-v2
 python reports/check_reports.py
 python reports/find_infra_failures.py afm --mini-v2
 ```
+
+## Offline scoring correction (2026-12-10)
+
+Opus 5.5 AI Scientist Level 2 Task 5, trial indices 2, 3 and 4 were rescored from 0 to 1
+after allowing optional answer fields. All remaining checks passed on the nine
+supplied original NID files. The original answer and execution ID are preserved.
+See the run’s rescoring-provenance.json for artifact and scorer hashes. This updates local report
+scores, not existing Langfuse traces. Earlier no-rescoring statements describe
+the original import; this is an explicitly documented subsequent correction.
