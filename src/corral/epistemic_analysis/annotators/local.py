@@ -15,7 +15,7 @@ import weakref
 from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from functools import cached_property
 from pathlib import Path
@@ -667,8 +667,9 @@ class OpenAIClient(Provider):
             "Return a JSON object keyed by question name, with choice and confidence (0 to 1). "
             "Confidence is your self-assessed certainty, not a token probability. "
             "Use an uncertain choice where available when the source is insufficient.",
-            # Keep static questions before dynamic state for cross-turn KV prefix reuse.
-            {"questions": questions, "state": state},
+            # Put shared append-only `state` before per-batch `questions` so multi-batch
+            # and multi-turn graph annotation reuses the KV prefix cache (matching KnowLine).
+            {"state": state, "questions": questions},
             response_format={
                 "type": "json_schema",
                 "json_schema": {
@@ -1033,6 +1034,11 @@ class LocalAnnotator:
             self._provider_options["retries"] = max_retries
         self._explanation_options = dict(explanation_config or {})
         self._graph_options = dict(graph_config or {})
+        if (
+            tool_output_max_chars is not None
+            and "tool_output_max_chars" not in self._graph_options
+        ):
+            self._graph_options["tool_output_max_chars"] = tool_output_max_chars
         self.review_cap = (
             self._graph_options.get(
                 "tool_output_max_chars", DEFAULT_REVIEW_TOOL_OUTPUT_CHARS
@@ -1498,12 +1504,14 @@ class GraphAnnotator(LocalAnnotator):
         *,
         incremental: bool = True,
         multichoice_retrieval: bool = True,
+        compact_edge_state: bool = True,
         frontier_cap: int = 24,
         **kwargs,
     ):
         super().__init__(**kwargs)
         self.incremental = incremental
         self.multichoice_retrieval = multichoice_retrieval
+        self.compact_edge_state = compact_edge_state
         self.frontier_cap = frontier_cap
         self._incremental_states = {}
 
@@ -1557,6 +1565,7 @@ class GraphAnnotator(LocalAnnotator):
             live_annotation_trace,
             scientific_messages,
         )
+        from corral.epistemic_analysis.bookkeeping import summarize_graph_bookkeeping
         from corral.epistemic_analysis.patterns import (
             AP_DISCONNECTED_EVIDENCE,
             AP_EVIDENCE_NON_UPTAKE,
@@ -1597,8 +1606,16 @@ class GraphAnnotator(LocalAnnotator):
             causal_time_pruning=True,
             deterministic_edge_support=True,
             multichoice_retrieval=self.multichoice_retrieval,
+            compact_edge_state=self.compact_edge_state,
             frontier_cap=self.frontier_cap,
             prior_state=prior_state,
+        )
+        run_config = (
+            replace(self.config, tool_output_max_chars=self.review_cap)
+            if self.config.tool_output_max_chars == 0
+            and "tool_output_max_chars" not in self._graph_options
+            and self.review_cap > 0
+            else self.config
         )
         live_assessments, live_exchange = (), None
         live_elapsed = 0.0
@@ -1625,7 +1642,7 @@ class GraphAnnotator(LocalAnnotator):
                 annotate_trace(
                     trace,
                     extractor.backend(stop_at_submission=False),
-                    self.config,
+                    run_config,
                 ),
                 _run_live(),
             )
@@ -1634,7 +1651,7 @@ class GraphAnnotator(LocalAnnotator):
             graph = await annotate_trace(
                 trace,
                 extractor.backend(stop_at_submission=False),
-                self.config,
+                run_config,
             )
         if graph.annotation_status != "complete":
             raise AnnotationError(
@@ -1755,6 +1772,9 @@ class GraphAnnotator(LocalAnnotator):
             + live_assessments
         )
         usage = self._usage(questions, live_exchange, explanation_exchange)
+        bookkeeping = summarize_graph_bookkeeping(
+            graph.nodes, graph.edges, messages=trajectory
+        )
         timings["total"] = perf_counter() - started
         return EpistemicReport(
             model=self.model,
@@ -1766,6 +1786,7 @@ class GraphAnnotator(LocalAnnotator):
             raw_response={
                 "backend": "graph",
                 "pattern_counts": counts,
+                "bookkeeping": bookkeeping,
                 "requests": questions.exchanges,
                 **({"live_check_verification": live_exchange} if live_exchange else {}),
             },
@@ -1775,6 +1796,7 @@ class GraphAnnotator(LocalAnnotator):
                 "backend": self.provider_config.provider,
                 "incremental_reused": extractor.incremental_reused,
                 "multichoice_retrieval": self.multichoice_retrieval,
+                "compact_edge_state": self.compact_edge_state,
                 **live_selection_policy(checks),
             },
             graph=graph.to_dict(),
