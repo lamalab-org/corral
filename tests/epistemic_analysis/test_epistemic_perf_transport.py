@@ -98,9 +98,9 @@ async def test_kv_friendly_key_order_and_skip_persist_when_disabled(tmp_path):
     finally:
         await client.close()
 
-    # Static `questions` precedes `state`, and `trace_context` precedes `messages`.
+    # Shared append-only `state` precedes per-batch `questions`, and `trace_context` precedes `messages`.
     raw_user = seen_bodies[0]["messages"][1]["content"]
-    assert raw_user.index('"questions"') < raw_user.index('"state"')
+    assert raw_user.index('"state"') < raw_user.index('"questions"')
     assert raw_user.index('"trace_context"') < raw_user.index('"messages"')
     # No disk state/exchange files were written (no synchronous fsync on live path).
     assert list(tmp_path.rglob("*.json")) == []

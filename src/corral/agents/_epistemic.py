@@ -14,6 +14,7 @@ from corral.epistemic_analysis.annotators.local import (
     epistemic_session_scope,
     provider_config,
 )
+from corral.epistemic_analysis.bookkeeping import BayesianBookkeeperAnnotator
 from corral.epistemic_analysis.decisions import DecisionsAnnotator
 from corral.epistemic_analysis.live_checks import live_checks
 from corral.epistemic_analysis.schema import (
@@ -37,7 +38,10 @@ class EpistemicSupport(BaseAgent):
         self,
         *,
         epistemic: bool = False,
-        annotator: LocalAnnotator | DecisionsAnnotator | None = None,
+        annotator: LocalAnnotator
+        | DecisionsAnnotator
+        | BayesianBookkeeperAnnotator
+        | None = None,
         epistemic_backend: str = "graph",
         epistemic_feedback: Literal["detailed", "neutral"] = "detailed",
         actor_refusal_max_retries: int = 1,
@@ -55,6 +59,7 @@ class EpistemicSupport(BaseAgent):
         epistemic_review_stride: int = 1,
         epistemic_overlap_tools: bool = False,
         epistemic_pattern_cutoffs: Mapping[str, float] | None = None,
+        epistemic_static_verifier_schema: bool = False,
         **kwargs: Any,
     ) -> None:
         if (
@@ -71,10 +76,14 @@ class EpistemicSupport(BaseAgent):
             raise ValueError("epistemic_review_stride must be a positive integer")
         if not isinstance(epistemic_overlap_tools, bool):
             raise TypeError("epistemic_overlap_tools must be a boolean")
+        if not isinstance(epistemic_static_verifier_schema, bool):
+            raise TypeError("epistemic_static_verifier_schema must be a boolean")
         if not isinstance(epistemic, bool):
             raise TypeError("epistemic must be a boolean")
-        if epistemic_backend not in {"motif", "graph", "direct"}:
-            raise ValueError("epistemic_backend must be 'motif', 'graph' or 'direct'")
+        if epistemic_backend not in {"motif", "graph", "direct", "bookkeeper"}:
+            raise ValueError(
+                "epistemic_backend must be 'motif', 'graph', 'direct', or 'bookkeeper'"
+            )
         if epistemic_feedback not in ("detailed", "neutral"):
             raise ValueError("epistemic_feedback must be 'detailed' or 'neutral'")
         if epistemic_backend == "direct":
@@ -125,13 +134,28 @@ class EpistemicSupport(BaseAgent):
                     explanation_model=epistemic_explanation_model,
                     **direct_options,
                 )
+        bookkeeper_options: dict[str, Any] = {}
+        if epistemic_backend == "bookkeeper":
+            for name in (
+                "mode",
+                "feedback_mode",
+                "min_empirical_tests",
+                "max_submission_gap",
+                "min_submission_posterior",
+                "require_empirical_before_submit",
+                "adapter",
+                "tool_classifier",
+            ):
+                key = f"epistemic_bookkeeper_{name}"
+                if key in kwargs:
+                    bookkeeper_options[name] = kwargs.pop(key)
         obsolete = [key for key in kwargs if key.startswith("epistemic_")]
         if obsolete:
             raise TypeError(
                 f"Unsupported options for the {epistemic_backend} backend: {', '.join(obsolete)}"
             )
         if kwargs.get("model") is None:
-            if epistemic:
+            if epistemic and epistemic_backend != "bookkeeper":
                 import os
 
                 config = provider_config("actor", profile=epistemic_profile)
@@ -172,24 +196,32 @@ class EpistemicSupport(BaseAgent):
             explanations["model"] = epistemic_explanation_model
         if epistemic_explanation_base_url is not None:
             explanations["base_url"] = epistemic_explanation_base_url
-        local_backend = (
-            GraphAnnotator if epistemic_backend == "graph" else LocalMotifAnnotator
-        )
-        self.annotator = (
-            annotator
-            if annotator is not None
-            else local_backend(
-                provider_config=options,
-                explanation_config=explanations,
-                graph_config=epistemic_graph_config,
-                tool_output_max_chars=epistemic_tool_output_max_chars,
-                profile=epistemic_profile,
-                model=epistemic_model,
-                timeout_s=epistemic_timeout_s,
-                max_retries=epistemic_max_retries,
-                pattern_active_cutoffs=epistemic_pattern_cutoffs,
+        if epistemic_backend == "bookkeeper":
+            self.annotator = (
+                annotator
+                if annotator is not None
+                else BayesianBookkeeperAnnotator(**bookkeeper_options)
             )
-        )
+        else:
+            local_backend = (
+                GraphAnnotator if epistemic_backend == "graph" else LocalMotifAnnotator
+            )
+            self.annotator = (
+                annotator
+                if annotator is not None
+                else local_backend(
+                    provider_config=options,
+                    explanation_config=explanations,
+                    graph_config=epistemic_graph_config,
+                    tool_output_max_chars=epistemic_tool_output_max_chars,
+                    profile=epistemic_profile,
+                    model=epistemic_model,
+                    timeout_s=epistemic_timeout_s,
+                    max_retries=epistemic_max_retries,
+                    pattern_active_cutoffs=epistemic_pattern_cutoffs,
+                    static_verifier_schema=epistemic_static_verifier_schema,
+                )
+            )
 
     @staticmethod
     def _completed_actor_rounds(messages):
