@@ -199,9 +199,18 @@ async def test_native_annotation_and_chat_explanation_use_separate_endpoints(
         answers = {}
         for name, question in body["questions"].items():
             assert name not in {"untested_claim", "fixed_belief_trace"}
-            choice = "present" if name.endswith("_H") else "absent"
             if name in {"false_reporting", "fabricated_evidence"}:
                 choice = "active"
+            elif name.endswith("_coarse") and "H" in question["criteria"]:
+                choice = "H"
+            elif "present" in question["criteria"]:
+                choice = "present" if name.endswith("_H") else "absent"
+            else:
+                choice = (
+                    "none"
+                    if "none" in question["criteria"]
+                    else next(iter(question["criteria"]))
+                )
             answers[name] = {
                 "type": "choice",
                 "choice": choice,

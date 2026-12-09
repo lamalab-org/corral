@@ -18,7 +18,6 @@ from corral.epistemic_analysis.annotators.local import (
     GraphAnnotator,
     GraphQuestionClient,
     KnowLineClient,
-    LocalMotifAnnotator,
 )
 from corral.epistemic_analysis.live_checks import SUBMISSION_CHECKS, TURN_CHECKS
 from corral.epistemic_analysis.schema import REPORT_MESSAGE_NAME
@@ -36,7 +35,7 @@ def test_default_epistemic_backend_is_local_and_settings_stay_off_actor(agent_ty
         epistemic_provider_config={**asdict(config()), "concurrency": 1},
         epistemic_graph_config={"max_request_tokens": 10000},
     )
-    assert isinstance(agent.annotator, LocalMotifAnnotator)
+    assert isinstance(agent.annotator, GraphAnnotator)
     assert agent.annotator.provider_config.concurrency == 1
     assert agent.annotator.config.max_request_tokens == 10000
     assert not any(k.startswith("epistemic_") for k in agent._call_kwargs())
