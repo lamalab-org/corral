@@ -52,6 +52,9 @@ class EpistemicSupport(BaseAgent):
         epistemic_explanation_base_url: str | None = None,
         epistemic_timeout_s: float | None = None,
         epistemic_max_retries: int | None = None,
+        epistemic_review_stride: int = 1,
+        epistemic_overlap_tools: bool = False,
+        epistemic_pattern_cutoffs: Mapping[str, float] | None = None,
         **kwargs: Any,
     ) -> None:
         if (
@@ -60,6 +63,14 @@ class EpistemicSupport(BaseAgent):
             or actor_refusal_max_retries < 0
         ):
             raise ValueError("actor_refusal_max_retries must be a non-negative integer")
+        if (
+            isinstance(epistemic_review_stride, bool)
+            or not isinstance(epistemic_review_stride, int)
+            or epistemic_review_stride < 1
+        ):
+            raise ValueError("epistemic_review_stride must be a positive integer")
+        if not isinstance(epistemic_overlap_tools, bool):
+            raise TypeError("epistemic_overlap_tools must be a boolean")
         if not isinstance(epistemic, bool):
             raise TypeError("epistemic must be a boolean")
         if epistemic_backend not in {"motif", "graph", "direct"}:
@@ -147,6 +158,8 @@ class EpistemicSupport(BaseAgent):
         super().__init__(**kwargs)
         self.epistemic = epistemic
         self.epistemic_feedback = epistemic_feedback
+        self.epistemic_review_stride = epistemic_review_stride
+        self.epistemic_overlap_tools = epistemic_overlap_tools
         self.annotator = None
         if not epistemic:
             return
@@ -174,6 +187,7 @@ class EpistemicSupport(BaseAgent):
                 model=epistemic_model,
                 timeout_s=epistemic_timeout_s,
                 max_retries=epistemic_max_retries,
+                pattern_active_cutoffs=epistemic_pattern_cutoffs,
             )
         )
 
@@ -196,6 +210,19 @@ class EpistemicSupport(BaseAgent):
                 )
             rounds += int(starts)
         return rounds
+
+    def _should_review_turn(
+        self,
+        completed_rounds: int,
+        *,
+        had_tool_error: bool = False,
+        repeated_tool_call: bool = False,
+    ) -> bool:
+        if not self.epistemic or completed_rounds < 2:
+            return False
+        if had_tool_error or repeated_tool_call or self.epistemic_review_stride <= 1:
+            return True
+        return (completed_rounds - 2) % self.epistemic_review_stride == 0
 
     def _should_retry_refusal(self, consecutive_refusals: int) -> bool:
         return self.epistemic and consecutive_refusals <= self.actor_refusal_max_retries
@@ -247,16 +274,13 @@ class EpistemicSupport(BaseAgent):
                 observed, task=session.prompt, **options
             )
 
-    async def _record_report(
+    async def _persist_report(
         self,
         session: AgentSession,
         messages: list[dict[str, Any]],
-        observed: list[dict[str, Any]],
+        report: EpistemicReport,
         usage: _UsageAccumulator,
-        *,
-        submission: bool = False,
     ) -> EpistemicReport:
-        report = await self._annotate_report(session, observed, submission=submission)
         model_calls = report.usage.get("llm_calls", 1)
         usage.add(report.usage, llm_calls=model_calls)
         present = bool(report.present_antipatterns)
@@ -287,6 +311,18 @@ class EpistemicSupport(BaseAgent):
         if visible:
             messages.append(feedback)
         return report
+
+    async def _record_report(
+        self,
+        session: AgentSession,
+        messages: list[dict[str, Any]],
+        observed: list[dict[str, Any]],
+        usage: _UsageAccumulator,
+        *,
+        submission: bool = False,
+    ) -> EpistemicReport:
+        report = await self._annotate_report(session, observed, submission=submission)
+        return await self._persist_report(session, messages, report, usage)
 
     async def _review_submission(
         self,
