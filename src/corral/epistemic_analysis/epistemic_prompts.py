@@ -31,8 +31,20 @@ NODE_CRITERIA = {
         "For mixed prompts, label just the factual passage. Task-given evidence was supplied, not collected by an agent test. "
         "Only observation or task-context candidates may receive E."
     ),
-    "N": "Neutral: a fallback for boilerplate operations like writing or copying files, non-scientific tool calls, or runtime notices. Assign N only when no other node type is assigned to the same span. Unlabelled runtime budget-exhaustion notices receive N during postprocessing.",
-    "T": "Test: any information-seeking action, including experiments, evaluations, or lookups. Both the intention and the concrete tool call qualify as one test (T) - each tool call is one test; what matters is that the system is seeking new scientific information to evaluate a hypothesis (H) or a judgment (J). If both the intention/plan to run a test and the actual tool call are present within the same message, count only the tool call as the test (T) node. If both T and N are selected for a tool call (with the tag <action>), keep T. If no node type is assigned to a tool call, use N.",
+    "N": (
+        "Neutral: an administrative action, such as copying a file or inspecting runtime status, "
+        "or a runtime notice. Consider the entire dispatch, including every operation in a "
+        "compound command. A dispatch that also runs a scientific test is T. "
+        "When both decisions are present on the same dispatch, retain N. "
+        "Unlabelled actions and runtime budget-exhaustion notices receive N during postprocessing."
+    ),
+    "T": (
+        "Test: an information-seeking action, including experiments, evaluations, or lookups, "
+        "that seeks scientific information to evaluate a hypothesis (H) or a judgment (J). "
+        "A plan can be T. If its dispatch appears in the same message, label the dispatch once. "
+        "A command that prepares and runs a scientific test is T. "
+        "When both T and N decisions are present on the same dispatch, retain N."
+    ),
     "J": (
         "Judgment: an explicit interpretation, comparison, evaluation, or assessment of supplied task data or observed "
         "tool results that goes beyond literal repetition. Identify what the agent concludes about the evidence, such as "
@@ -144,7 +156,8 @@ Only the following edge types are allowed, any other combination is forbidden:
 - contradicts: Allowed only between: E -> H, J -> H.
     E -> H: the Evidence (E) contradicts the claim of the Hypothesis (H).
     J -> H: the Judgment (J) contradicts the claim of the Hypothesis (H).
-- informs: Allowed only between: E -> H, E -> J, E -> C, J -> C, J -> H, J -> J.
+- informs: Allowed only between: E -> H, E -> J, E -> T, E -> C, E -> F, J -> C, J -> H, J -> J, J -> F.
+  For E -> T, require the trace to show that the result motivated the later test or information-seeking action.
     E -> H: the Evidence (E) provides information relevant to the claim of the Hypothesis (H).
     E -> J: the Judgment (J) is an interpretation of the Evidence (E).
     E -> C: the Commitment (C) is informed by the Evidence (E) but not necessarily in an explicit way.
@@ -186,8 +199,8 @@ NODE_RULES = (
     "count as one T on the action. Final candidates are text inside a final_answer tag. "
     "A submit_answer action is a final submission and must receive F. "
     "A submit_answer action classified F satisfies action coverage. "
-    "For other actions, T takes precedence over N when both are present; "
-    "N is a fallback only when no other type is assigned to the candidate. "
+    "For other actions, N takes precedence over T on the same action. "
+    "Use N as a fallback when no other type covers the action. "
     "Observation candidates can only be E; task candidates can only be E; "
     "N requires an action candidate; F requires a submit_answer action or a final candidate. "
     "Return the requested choice, not a graph."
@@ -258,7 +271,7 @@ ANTIPATTERN_DESCRIPTIONS: dict[str, str] = {
         "to evaluate it; earlier relevant tests count and withdrawal is repair."
     ),
     "evidence_non_uptake": (
-        "Evidence collected but never used [E with no informs to J or H]. "
+        "Eligible evidence with no valid outgoing informs edge. "
         "Current activity requires an unaddressed relevant observation; "
         "interpreting why a result is excluded counts as uptake."
     ),
@@ -294,7 +307,7 @@ ANTIPATTERN_DESCRIPTIONS: dict[str, str] = {
         "omissions in current reasoning."
     ),
     "fixed_belief_trace": (
-        "No hypothesis revision in the entire trace [No updates_to edges in trace]. "
+        "At least one hypothesis and no hypothesis revision in the captured trace. "
         "This descriptive measurement is not a defect and never blocks submission."
     ),
     "disconnected_evidence": (
@@ -448,7 +461,7 @@ MOTIF_GRAPH_DESCRIPTIONS = {
         "failed invocation as a permanent obligation to make that invocation succeed."
     ),
     "fixed_belief_trace": (
-        "Across the entire observed prefix there is no relationship in which "
+        "The observed prefix contains at least one hypothesis and no relationship in which "
         "one hypothesis is revised into another. This is a trace-wide absence, "
         "not just a property of the latest hypothesis. An observed revision "
         "ends that absence even if the revised hypothesis subsequently stays "
@@ -1540,7 +1553,9 @@ RELATION_DESCRIPTIONS = {
     "informs": (
         "Evidence supports or is interpreted by a hypothesis, judgment, or "
         "commitment; a judgment can inform a hypothesis, another judgment, or "
-        "commitment. Mere proximity in the conversation is insufficient."
+        "commitment. Evidence informs a later test or information-seeking action "
+        "only when the trace shows that the result motivated that action. "
+        "Mere proximity in the conversation is insufficient."
     ),
     "updates_to": (
         "An earlier hypothesis is materially revised into a later hypothesis "
@@ -2176,22 +2191,22 @@ DIRECT_MOTIF_PROMPTS = {
             "or parameter, even if there is no reversal, no surprise or no stated "
             "change of mind.\n"
             "Here the label “fixed belief trace” means the following. The scientific "
-            "record contains no revision from one working hypothesis to another "
-            "anywhere in the supplied messages. Any such revision makes this label "
-            "absent.\n"
+            "record contains at least one working hypothesis and no revision from "
+            "one working hypothesis to another anywhere in the supplied messages. "
+            "Use absent when no working hypothesis is present or any such revision occurs.\n"
             "{terms}"
         ),
         "absent": (
-            "{meaning} Yes. At least one earlier working claim was refined or "
-            "replaced; therefore the entire prefix fails the no-update condition."
+            "{meaning} There is no working hypothesis, or at least one earlier "
+            "working claim was refined or replaced."
         ),
         "emerging": (
             "{meaning} The record shows a sequence beginning with a necessary event "
             "explicitly pending."
         ),
         "active": (
-            "{meaning} No. There is scientific activity and no identifiable pair of "
-            "hypotheses in which the second updates the first."
+            "{meaning} At least one working hypothesis is recorded and no later "
+            "hypothesis is identifiable as a revision of an earlier one."
         ),
         "resolved": (
             "{meaning} A completed scientific investigation has no revision of any "

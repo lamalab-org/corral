@@ -62,6 +62,7 @@ ALLOWED_EDGE_TYPE_COMBOS: set[tuple[str, str, str]] = {
     # informs
     ("informs", "E", "H"),
     ("informs", "E", "J"),
+    ("informs", "E", "T"),
     ("informs", "E", "C"),
     ("informs", "J", "C"),
     ("informs", "J", "H"),
@@ -98,6 +99,17 @@ def relation_allowed(relation, source, target, *, causal_time_pruning: bool = Fa
         return False
     if relation == "observes" and target.get("evidence_origin") == "task_given":
         return False
+    if (
+        relation == "informs"
+        and source.get("type") == "E"
+        and target.get("type") == "T"
+    ):
+        evidence_time, test_time = source.get("time"), target.get("time")
+        return (
+            type(evidence_time) is int
+            and type(test_time) is int
+            and evidence_time < test_time
+        )
     if target.get("type") == "F" and source.get("time", 0) > target.get("time", 0):
         return False  # Post-submission feedback cannot supply answer provenance.
     if causal_time_pruning:

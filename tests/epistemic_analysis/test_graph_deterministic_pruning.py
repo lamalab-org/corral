@@ -180,13 +180,22 @@ def test_antipattern_witnesses_and_explain_patterns_payload():
     nodes = [
         {"node_id": "n1", "type": "H", "time": 1, "text": "Resistance is 100 ohms."},
         {"node_id": "n2", "type": "E", "time": 2, "text": "Measured 0.02 amperes."},
+        {"node_id": "n3", "type": "E", "time": 3, "text": "The first reading drifted."},
+        {"node_id": "n4", "type": "T", "time": 4, "text": "Repeat the measurement."},
+        {
+            "node_id": "n5",
+            "type": "E",
+            "time": 5,
+            "text": "File copied.",
+            "neutral_tool_call_id": "copy",
+        },
     ]
-    edges = []
+    edges = [{"src": "n3", "dst": "n4", "relation": "informs"}]
     witnesses = antipattern_witnesses(
         nodes, edges, names={AP_UNTESTED_CLAIM, AP_EVIDENCE_NON_UPTAKE}
     )
     assert witnesses[AP_UNTESTED_CLAIM][0]["node_id"] == "n1"
-    assert witnesses[AP_EVIDENCE_NON_UPTAKE][0]["node_id"] == "n2"
+    assert [node["node_id"] for node in witnesses[AP_EVIDENCE_NON_UPTAKE]] == ["n2"]
 
     captured_payload = {}
 

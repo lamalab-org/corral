@@ -548,7 +548,7 @@ class GraphExtractor:
                 "candidate_extractor": GRAPH_SEMANTICS_VERSION,
                 "edge_coverage": "source-aware-eligible-pairs-in-windows-v2",
                 "stop_at_submission": stop_at_submission,
-                "node_postprocessing": "test_precedence_neutral_fallback_v1",
+                "node_postprocessing": "neutral_precedence_action_fallback_v1",
                 "node_decisions": "independent_choices_v1",
                 "node_eligibility": "pre_question_type_constraints_v1",
                 "judgment_consolidation": "same_assessment_complete_link_v1",
@@ -771,7 +771,7 @@ class GraphExtractor:
                             )
                     elif span.kind == "action":
                         selected["N"] = coarse
-                test_over_neutral = (
+                neutral_over_test = (
                     span.kind == "action"
                     and not submission
                     and all(
@@ -787,6 +787,8 @@ class GraphExtractor:
                         continue
                     if answer["choice"] != "present":
                         continue
+                    if node_type == "T" and neutral_over_test:
+                        continue
                     if (
                         node_type == "N"
                         and submission
@@ -796,7 +798,7 @@ class GraphExtractor:
                     ):
                         continue  # F satisfies submission coverage; N is only a fallback.
                     if answer["confidence"] < self.min_confidence and not (
-                        test_over_neutral and node_type == "T"
+                        neutral_over_test and node_type == "N"
                     ):
                         warnings.append(
                             f"Low node confidence; omitted {span.key} ({node_type})."
@@ -815,7 +817,7 @@ class GraphExtractor:
                 )
                 if neutral_fallback:
                     selected["N"] = answers.get(f"{span.key}_N", coarse)
-                if selected.keys() - {"N"}:
+                if selected.keys() - {"N"} and not neutral_over_test:
                     selected.pop("N", None)
                 if span.kind == "observation" and "E" not in selected:
                     review(
@@ -843,8 +845,8 @@ class GraphExtractor:
                             node["postprocessing"] = "deterministic_observation"
                     elif node_type == "F" and answer.get("deterministic"):
                         node["postprocessing"] = "deterministic_submission"
-                    if node_type == "T" and test_over_neutral:
-                        node["postprocessing"] = "test_over_neutral"
+                    if node_type == "N" and neutral_over_test:
+                        node["postprocessing"] = "neutral_over_test"
                     elif node_type == "N" and neutral_fallback:
                         node["postprocessing"] = "neutral_fallback"
                     next_id += 1
@@ -1149,6 +1151,7 @@ class GraphExtractor:
                 add_query(node, "incoming", "contradicts", prior_ej)
             elif ntype == "T":
                 add_query(node, "incoming", "tests", active_hj)
+                add_query(node, "incoming", "informs", active_e)
                 if node["node_id"] not in matched_observes_t:
                     unmatched_e = [
                         e for e in active_e if e["node_id"] not in matched_observes_e

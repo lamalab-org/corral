@@ -121,6 +121,16 @@ def test_mixed_task_prompt_labels_exact_given_fact_and_provenance():
             assert not key.endswith("_T") or not key.startswith(("m0_", "m1_"))
 
 
+@pytest.mark.parametrize(
+    ("test_time", "allowed"), [(7, True), (6, False), (5, False), (None, False)]
+)
+def test_evidence_can_only_inform_a_later_test(test_time, allowed):
+    evidence = {"type": "E", "time": 6}
+    test = {"type": "T", "time": test_time}
+    assert relation_allowed("informs", evidence, test) is allowed
+    assert not relation_allowed("informs", test, evidence)
+
+
 def test_shared_h_j_passage_keeps_both_roles_without_artificial_sequence():
     trace = NormalizedTrace(
         [{"role": "assistant", "content": "The band suggests a ketone."}],

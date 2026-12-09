@@ -447,14 +447,14 @@ def test_unexecuted_test_plan_is_not_removed_by_an_unrelated_neutral_action():
 
 
 @pytest.mark.parametrize("confidence", [0.07, 0.44, 0.9])
-def test_test_wins_over_neutral_even_below_the_confidence_threshold(confidence):
+def test_neutral_wins_over_test_even_below_the_confidence_threshold(confidence):
     graph, _, _, _ = annotate(
         [{"role": "assistant", "content": "<action>measure</action>"}],
         Decisions(lambda c: {"T", "N"}, confidence=confidence),
     )
-    assert [n["type"] for n in graph.nodes] == ["T"]
+    assert [n["type"] for n in graph.nodes] == ["N"]
     assert graph.nodes[0]["jev"]["confidence"] == confidence
-    assert graph.nodes[0]["postprocessing"] == "test_over_neutral"
+    assert graph.nodes[0]["postprocessing"] == "neutral_over_test"
     assert graph.annotation_status == "complete"
     assert graph.qc["review_issues"] == []
     assert not any("omitted m0_s0 (T)" in w for w in graph.qc["warnings"])

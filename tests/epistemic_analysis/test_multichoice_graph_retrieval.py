@@ -142,6 +142,8 @@ def test_multichoice_edge_retrieval_extracts_multiple_parents_from_probabilities
             return {"type": "choice", "choice": "absent", "confidence": 0.95}
         if name.startswith("mc_incoming_informs_"):
             cands = [c for c in criteria if c != "none"]
+            if len(cands) == 1:
+                return {"type": "choice", "choice": cands[0], "confidence": 0.95}
             if len(cands) >= 2:
                 probs = dict.fromkeys(criteria, 0.0)
                 probs[cands[0]] = 0.48
@@ -178,9 +180,14 @@ def test_multichoice_edge_retrieval_extracts_multiple_parents_from_probabilities
         )
     )
     assert graph.annotation_status == "complete"
-    # Single incoming informs question extracted BOTH E -> J parent edges!
-    informs_to_j = [e for e in graph.edges if e["relation"] == "informs"]
-    assert len(informs_to_j) == 2
+    nodes = {node["node_id"]: node for node in graph.nodes}
+    informs = [edge for edge in graph.edges if edge["relation"] == "informs"]
+    assert sum(nodes[edge["dst"]]["type"] == "J" for edge in informs) == 2
+    informs_to_test = [edge for edge in informs if nodes[edge["dst"]]["type"] == "T"]
+    assert len(informs_to_test) == 1
+    (edge,) = informs_to_test
+    assert nodes[edge["src"]]["type"] == "E"
+    assert nodes[edge["src"]]["time"] < nodes[edge["dst"]]["time"]
 
 
 def test_trailing_observation_grace_prevents_false_midturn_non_uptake(
