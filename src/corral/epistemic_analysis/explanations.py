@@ -21,12 +21,15 @@ async def explain_patterns(provider, *, motifs, graph, trajectory, task):
     names = [m.name for m in motifs]
     if not names:
         return {}, None
+    graph_payload = {"pattern_counts": graph["pattern_counts"]}
+    if graph.get("witnesses"):
+        graph_payload["witnesses"] = graph["witnesses"]
     body = provider.chat_body(
         GRAPH_EXPLANATION_PROMPT,
         {
             "task": task,
             "messages": trajectory,
-            "graph": {"pattern_counts": graph["pattern_counts"]},
+            "graph": graph_payload,
             "matched_patterns": [asdict(m) for m in motifs],
         },
         response_format={

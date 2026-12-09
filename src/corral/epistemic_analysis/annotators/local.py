@@ -1461,6 +1461,7 @@ class GraphAnnotator(LocalAnnotator):
         from corral.epistemic_analysis.patterns import (
             DESCRIPTIVE_ANTIPATTERNS,
             MOTIFS,
+            antipattern_witnesses,
             detect_antipatterns_local,
             detect_subgraphs_local,
         )
@@ -1477,30 +1478,60 @@ class GraphAnnotator(LocalAnnotator):
         task = initial_instructions(trace.messages)
         provider = await self._acquire_provider(session_key)
         preflight_s = perf_counter() - started
+        run_artifact_dir = self.artifact_root / uuid4().hex
         questions = GraphQuestionClient(
             provider,
-            self.artifact_root / uuid4().hex,
+            run_artifact_dir,
             {"task": task},
             reuse=False,
             persist=self.persist_exchanges,
         )
-        graph = await annotate_trace(
-            trace,
-            GraphExtractor(questions).backend(stop_at_submission=False),
-            self.config,
+        extractor = GraphExtractor(
+            questions,
+            deterministic_structure=True,
+            causal_time_pruning=True,
         )
+        live_assessments, live_exchange = (), None
+        live_elapsed = 0.0
+        if checks:
+            live_questions = GraphQuestionClient(
+                provider,
+                run_artifact_dir,
+                {"task": task},
+                reuse=False,
+                persist=self.persist_exchanges,
+            )
+
+            async def _run_live():
+                live_start = perf_counter()
+                result = await self._assess_patterns(
+                    live_questions, checks, review_trajectory, task, available_tools
+                )
+                return result, perf_counter() - live_start
+
+            (
+                graph,
+                ((live_assessments, live_exchange), live_elapsed),
+            ) = await asyncio.gather(
+                annotate_trace(
+                    trace,
+                    extractor.backend(stop_at_submission=False),
+                    self.config,
+                ),
+                _run_live(),
+            )
+            questions.exchanges.extend(live_questions.exchanges)
+        else:
+            graph = await annotate_trace(
+                trace,
+                extractor.backend(stop_at_submission=False),
+                self.config,
+            )
         if graph.annotation_status != "complete":
             raise AnnotationError(
                 "Incomplete online graph annotation: "
                 + "; ".join(graph.qc.get("review_issues", []))
             )
-        live_assessments, live_exchange = (), None
-        live_start = perf_counter()
-        if checks:
-            live_assessments, live_exchange = await self._assess_patterns(
-                questions, checks, review_trajectory, task, available_tools
-            )
-        live_elapsed = perf_counter() - live_start
         timings = {**graph.qc["timings_s"], "preflight": preflight_s}
         if checks:
             timings["live_checks"] = live_elapsed
@@ -1526,6 +1557,9 @@ class GraphAnnotator(LocalAnnotator):
         stage = perf_counter()
         explanations, explanation_exchange = {}, None
         if candidates and self.include_explanations:
+            witnesses = antipattern_witnesses(
+                graph.nodes, graph.edges, names={m.name for m in candidates}
+            )
             explanations, explanation_exchange = await self._explain_candidates(
                 candidates,
                 {
@@ -1533,6 +1567,7 @@ class GraphAnnotator(LocalAnnotator):
                     "edges": graph.edges,
                     "messages": graph.messages,
                     "pattern_counts": {m.name: counts[m.name] for m in candidates},
+                    **({"witnesses": witnesses} if witnesses else {}),
                 },
                 review_trajectory,
                 task,
