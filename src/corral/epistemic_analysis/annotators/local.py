@@ -993,9 +993,11 @@ class LocalAnnotator:
         artifact_dir=None,
         replicas=None,
         persist_exchanges=False,
+        pattern_active_cutoffs=None,
     ):
         self._provider_options = dict(provider_config or {})
         self._replica_options = list(replicas) if replicas is not None else None
+        self.pattern_active_cutoffs = dict(pattern_active_cutoffs or {})
         if model is not None:
             self._provider_options["model"] = model
         if timeout_s is not None:
@@ -1180,7 +1182,7 @@ class LocalAnnotator:
             for name, answer in answers.items()
             if answer["choice"] == "active"
             and (answer.get("probabilities") or {}).get("active", answer["confidence"])
-            >= ACTIVE_PROBABILITY_CUTOFF
+            >= self.pattern_active_cutoffs.get(name, ACTIVE_PROBABILITY_CUTOFF)
         }
         active = [
             c
@@ -1277,7 +1279,9 @@ class LocalAnnotator:
                     selection_probability=(answer.get("probabilities") or {}).get(
                         "active"
                     ),
-                    selection_threshold=ACTIVE_PROBABILITY_CUTOFF,
+                    selection_threshold=self.pattern_active_cutoffs.get(
+                        check.name, ACTIVE_PROBABILITY_CUTOFF
+                    ),
                     selected=check.name in selected,
                     explanation_supported=verification.get("supported"),
                     explanation=verification.get("explanation"),
@@ -1334,6 +1338,15 @@ class LocalMotifAnnotator(LocalAnnotator):
     async def _fit_window(self, client, patterns, trajectory, available_tools):
         provider = client.provider
         selected = _live_questions(patterns, windowed=True)
+        # KnowLine scores each question independently against the shared prefix,
+        # so probing only the single longest question suffices to verify fit.
+        probe_questions = selected
+        if provider.config.provider == "knowline" and len(selected) > 1:
+            longest = max(
+                selected,
+                key=lambda name: len(json.dumps(selected[name], ensure_ascii=False)),
+            )
+            probe_questions = {longest: selected[longest]}
         context = current_context()
         limit = (
             context.config.max_request_tokens
@@ -1346,7 +1359,7 @@ class LocalMotifAnnotator(LocalAnnotator):
             if available_tools is not None:
                 state["available_tools"] = available_tools
             state["messages"] = messages
-            body = provider.question_body(self.model, state, selected)
+            body = provider.question_body(self.model, state, probe_questions)
             return (
                 not limit or await provider.count(body) <= limit
             ) and await provider.fits(body)
