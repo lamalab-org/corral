@@ -11,8 +11,10 @@ from corral.epistemic_analysis.annotators.local import (
     GraphAnnotator,
     LocalAnnotator,
     LocalMotifAnnotator,
+    epistemic_session_scope,
     provider_config,
 )
+from corral.epistemic_analysis.bookkeeping import BayesianBookkeeperAnnotator
 from corral.epistemic_analysis.decisions import DecisionsAnnotator
 from corral.epistemic_analysis.live_checks import live_checks
 from corral.epistemic_analysis.schema import (
@@ -36,8 +38,11 @@ class EpistemicSupport(BaseAgent):
         self,
         *,
         epistemic: bool = False,
-        annotator: LocalAnnotator | DecisionsAnnotator | None = None,
-        epistemic_backend: str = "motif",
+        annotator: LocalAnnotator
+        | DecisionsAnnotator
+        | BayesianBookkeeperAnnotator
+        | None = None,
+        epistemic_backend: str = "graph",
         epistemic_feedback: Literal["detailed", "neutral"] = "detailed",
         actor_refusal_max_retries: int = 1,
         epistemic_provider_config: Mapping[str, Any] | None = None,
@@ -51,6 +56,10 @@ class EpistemicSupport(BaseAgent):
         epistemic_explanation_base_url: str | None = None,
         epistemic_timeout_s: float | None = None,
         epistemic_max_retries: int | None = None,
+        epistemic_review_stride: int = 1,
+        epistemic_overlap_tools: bool = False,
+        epistemic_pattern_cutoffs: Mapping[str, float] | None = None,
+        epistemic_static_verifier_schema: bool = False,
         **kwargs: Any,
     ) -> None:
         if (
@@ -59,10 +68,22 @@ class EpistemicSupport(BaseAgent):
             or actor_refusal_max_retries < 0
         ):
             raise ValueError("actor_refusal_max_retries must be a non-negative integer")
+        if (
+            isinstance(epistemic_review_stride, bool)
+            or not isinstance(epistemic_review_stride, int)
+            or epistemic_review_stride < 1
+        ):
+            raise ValueError("epistemic_review_stride must be a positive integer")
+        if not isinstance(epistemic_overlap_tools, bool):
+            raise TypeError("epistemic_overlap_tools must be a boolean")
+        if not isinstance(epistemic_static_verifier_schema, bool):
+            raise TypeError("epistemic_static_verifier_schema must be a boolean")
         if not isinstance(epistemic, bool):
             raise TypeError("epistemic must be a boolean")
-        if epistemic_backend not in {"motif", "graph", "direct"}:
-            raise ValueError("epistemic_backend must be 'motif', 'graph' or 'direct'")
+        if epistemic_backend not in {"motif", "graph", "direct", "bookkeeper"}:
+            raise ValueError(
+                "epistemic_backend must be 'motif', 'graph', 'direct', or 'bookkeeper'"
+            )
         if epistemic_feedback not in ("detailed", "neutral"):
             raise ValueError("epistemic_feedback must be 'detailed' or 'neutral'")
         if epistemic_backend == "direct":
@@ -106,18 +127,35 @@ class EpistemicSupport(BaseAgent):
             if epistemic_max_retries is not None:
                 direct_options["max_retries"] = epistemic_max_retries
             if epistemic and annotator is None:
+                direct_options.setdefault("explain_actionable_only", True)
+                direct_options.setdefault("batch_explanations", True)
                 annotator = DecisionsAnnotator(
                     base_url=epistemic_base_url,
                     explanation_model=epistemic_explanation_model,
                     **direct_options,
                 )
+        bookkeeper_options: dict[str, Any] = {}
+        if epistemic_backend == "bookkeeper":
+            for name in (
+                "mode",
+                "feedback_mode",
+                "min_empirical_tests",
+                "max_submission_gap",
+                "min_submission_posterior",
+                "require_empirical_before_submit",
+                "adapter",
+                "tool_classifier",
+            ):
+                key = f"epistemic_bookkeeper_{name}"
+                if key in kwargs:
+                    bookkeeper_options[name] = kwargs.pop(key)
         obsolete = [key for key in kwargs if key.startswith("epistemic_")]
         if obsolete:
             raise TypeError(
                 f"Unsupported options for the {epistemic_backend} backend: {', '.join(obsolete)}"
             )
         if kwargs.get("model") is None:
-            if epistemic:
+            if epistemic and epistemic_backend != "bookkeeper":
                 import os
 
                 config = provider_config("actor", profile=epistemic_profile)
@@ -144,6 +182,8 @@ class EpistemicSupport(BaseAgent):
         super().__init__(**kwargs)
         self.epistemic = epistemic
         self.epistemic_feedback = epistemic_feedback
+        self.epistemic_review_stride = epistemic_review_stride
+        self.epistemic_overlap_tools = epistemic_overlap_tools
         self.annotator = None
         if not epistemic:
             return
@@ -156,23 +196,32 @@ class EpistemicSupport(BaseAgent):
             explanations["model"] = epistemic_explanation_model
         if epistemic_explanation_base_url is not None:
             explanations["base_url"] = epistemic_explanation_base_url
-        local_backend = (
-            GraphAnnotator if epistemic_backend == "graph" else LocalMotifAnnotator
-        )
-        self.annotator = (
-            annotator
-            if annotator is not None
-            else local_backend(
-                provider_config=options,
-                explanation_config=explanations,
-                graph_config=epistemic_graph_config,
-                tool_output_max_chars=epistemic_tool_output_max_chars,
-                profile=epistemic_profile,
-                model=epistemic_model,
-                timeout_s=epistemic_timeout_s,
-                max_retries=epistemic_max_retries,
+        if epistemic_backend == "bookkeeper":
+            self.annotator = (
+                annotator
+                if annotator is not None
+                else BayesianBookkeeperAnnotator(**bookkeeper_options)
             )
-        )
+        else:
+            local_backend = (
+                GraphAnnotator if epistemic_backend == "graph" else LocalMotifAnnotator
+            )
+            self.annotator = (
+                annotator
+                if annotator is not None
+                else local_backend(
+                    provider_config=options,
+                    explanation_config=explanations,
+                    graph_config=epistemic_graph_config,
+                    tool_output_max_chars=epistemic_tool_output_max_chars,
+                    profile=epistemic_profile,
+                    model=epistemic_model,
+                    timeout_s=epistemic_timeout_s,
+                    max_retries=epistemic_max_retries,
+                    pattern_active_cutoffs=epistemic_pattern_cutoffs,
+                    static_verifier_schema=epistemic_static_verifier_schema,
+                )
+            )
 
     @staticmethod
     def _completed_actor_rounds(messages):
@@ -193,6 +242,19 @@ class EpistemicSupport(BaseAgent):
                 )
             rounds += int(starts)
         return rounds
+
+    def _should_review_turn(
+        self,
+        completed_rounds: int,
+        *,
+        had_tool_error: bool = False,
+        repeated_tool_call: bool = False,
+    ) -> bool:
+        if not self.epistemic or completed_rounds < 2:
+            return False
+        if had_tool_error or repeated_tool_call or self.epistemic_review_stride <= 1:
+            return True
+        return (completed_rounds - 2) % self.epistemic_review_stride == 0
 
     def _should_retry_refusal(self, consecutive_refusals: int) -> bool:
         return self.epistemic and consecutive_refusals <= self.actor_refusal_max_retries
@@ -239,18 +301,18 @@ class EpistemicSupport(BaseAgent):
             options["checks"] = live_checks(submission=submission)
             if submission:
                 options["available_tools"] = session.tools
-        return await self.annotator.annotate(observed, task=session.prompt, **options)
+        with epistemic_session_scope(getattr(session, "execution_id", None)):
+            return await self.annotator.annotate(
+                observed, task=session.prompt, **options
+            )
 
-    async def _record_report(
+    async def _persist_report(
         self,
         session: AgentSession,
         messages: list[dict[str, Any]],
-        observed: list[dict[str, Any]],
+        report: EpistemicReport,
         usage: _UsageAccumulator,
-        *,
-        submission: bool = False,
     ) -> EpistemicReport:
-        report = await self._annotate_report(session, observed, submission=submission)
         model_calls = report.usage.get("llm_calls", 1)
         usage.add(report.usage, llm_calls=model_calls)
         present = bool(report.present_antipatterns)
@@ -281,6 +343,18 @@ class EpistemicSupport(BaseAgent):
         if visible:
             messages.append(feedback)
         return report
+
+    async def _record_report(
+        self,
+        session: AgentSession,
+        messages: list[dict[str, Any]],
+        observed: list[dict[str, Any]],
+        usage: _UsageAccumulator,
+        *,
+        submission: bool = False,
+    ) -> EpistemicReport:
+        report = await self._annotate_report(session, observed, submission=submission)
+        return await self._persist_report(session, messages, report, usage)
 
     async def _review_submission(
         self,
