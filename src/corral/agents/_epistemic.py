@@ -11,6 +11,7 @@ from corral.epistemic_analysis.annotators.local import (
     GraphAnnotator,
     LocalAnnotator,
     LocalMotifAnnotator,
+    epistemic_session_scope,
     provider_config,
 )
 from corral.epistemic_analysis.decisions import DecisionsAnnotator
@@ -106,6 +107,8 @@ class EpistemicSupport(BaseAgent):
             if epistemic_max_retries is not None:
                 direct_options["max_retries"] = epistemic_max_retries
             if epistemic and annotator is None:
+                direct_options.setdefault("explain_actionable_only", True)
+                direct_options.setdefault("batch_explanations", True)
                 annotator = DecisionsAnnotator(
                     base_url=epistemic_base_url,
                     explanation_model=epistemic_explanation_model,
@@ -239,7 +242,10 @@ class EpistemicSupport(BaseAgent):
             options["checks"] = live_checks(submission=submission)
             if submission:
                 options["available_tools"] = session.tools
-        return await self.annotator.annotate(observed, task=session.prompt, **options)
+        with epistemic_session_scope(getattr(session, "execution_id", None)):
+            return await self.annotator.annotate(
+                observed, task=session.prompt, **options
+            )
 
     async def _record_report(
         self,

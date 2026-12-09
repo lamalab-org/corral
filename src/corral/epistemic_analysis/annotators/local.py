@@ -11,7 +11,10 @@ import json
 import math
 import os
 import time
+import weakref
 from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from functools import cached_property
@@ -51,6 +54,24 @@ DEFAULT_PROFILE = Path("reports/trace_checks/infrastructure/profile.json")
 DEFAULT_ANNOTATION_MODEL = "PelaAI/KnowLine-31B-Gen1"
 ACTIVE_PROBABILITY_CUTOFF = 0.5
 DEFAULT_CHAT_MODEL = "google/gemma-4-31B-it"
+
+_CURRENT_SESSION_KEY: ContextVar[str | None] = ContextVar(
+    "epistemic_session_key", default=None
+)
+
+
+@contextmanager
+def epistemic_session_scope(session_key: str | None):
+    """Bind the active session key for sticky replica routing and online state."""
+    token = _CURRENT_SESSION_KEY.set(session_key)
+    try:
+        yield
+    finally:
+        _CURRENT_SESSION_KEY.reset(token)
+
+
+def current_session_key() -> str | None:
+    return _CURRENT_SESSION_KEY.get()
 
 
 def _live_questions(checks, windowed):
@@ -555,7 +576,12 @@ class OpenAIClient(Provider):
             "model": self.config.model,
             "messages": [
                 {"role": "system", "content": instructions},
-                {"role": "user", "content": json.dumps(state, ensure_ascii=False)},
+                {
+                    "role": "user",
+                    "content": json.dumps(
+                        state, ensure_ascii=False, separators=(",", ":")
+                    ),
+                },
             ],
             "temperature": 0,
             "max_tokens": self.config.output_tokens,
@@ -616,7 +642,8 @@ class OpenAIClient(Provider):
             "Return a JSON object keyed by question name, with choice and confidence (0 to 1). "
             "Confidence is your self-assessed certainty, not a token probability. "
             "Use an uncertain choice where available when the source is insufficient.",
-            {"state": state, "questions": questions},
+            # Keep static questions before dynamic state for cross-turn KV prefix reuse.
+            {"questions": questions, "state": state},
             response_format={
                 "type": "json_schema",
                 "json_schema": {
@@ -677,6 +704,7 @@ class GraphQuestionClient:
         batch_size=32,
         progress=None,
         reuse=True,
+        persist=True,
     ):
         if not 1 <= batch_size <= 64:
             raise ValueError("Graph batches require 1..64 questions")
@@ -687,6 +715,7 @@ class GraphQuestionClient:
         self.progress = progress
         self.completed_questions = 0
         self.reuse = reuse
+        self.persist = persist or reuse
         self.exchanges = []
 
     @property
@@ -710,7 +739,8 @@ class GraphQuestionClient:
         """Prove that a real question cannot fit, before scoring earlier windows."""
         if not questions or self.provider.config.provider != "knowline":
             return
-        state = {**state, "trace_context": self.public_context}
+        # Put static trace_context before growing messages for prefix-cache hits.
+        state = {"trace_context": self.public_context, **state}
         items = list(questions.items())
         context = current_context()
         limit = context.config.max_request_tokens if context else 0
@@ -740,14 +770,16 @@ class GraphQuestionClient:
     async def evaluate(self, model, state, questions, *, max_request_tokens=0):
         if model != self.provider.config.model:
             raise ValueError("Graph model differs from the configured provider")
-        state = {**state, "trace_context": self.public_context}
+        # Keep static task context ahead of append-only messages for KV-cache reuse.
+        state = {"trace_context": self.public_context, **state}
         state_key = content_hash(state)
-        state_path = self.output / "states" / f"{state_key}.json"
-        if state_path.exists():
-            if content_hash(json.loads(state_path.read_text())) != state_key:
-                raise ValueError("Cached graph state changed")
-        else:
-            atomic_save(state_path, state)
+        if self.persist:
+            state_path = self.output / "states" / f"{state_key}.json"
+            if state_path.exists():
+                if content_hash(json.loads(state_path.read_text())) != state_key:
+                    raise ValueError("Cached graph state changed")
+            else:
+                atomic_save(state_path, state)
         answers = {}
 
         async def batch(selected):
@@ -798,7 +830,8 @@ class GraphQuestionClient:
                         "questions": selected,
                     },
                 }
-                save_record(path, saved)
+                if self.persist:
+                    save_record(path, saved)
             checked = self.provider.answers(saved["response"], selected)
             exchange = {
                 "exchange": key,
@@ -892,6 +925,54 @@ def _save_verifier_failure(output, attempt, exchange, error_type):
     )
 
 
+class StickyReplicaPool:
+    """Route sessions deterministically to persistent provider replicas.
+
+    Pinning each trial's ``session_key`` to one replica eliminates single-GPU
+    queueing collapse while keeping its KV prefix cache warm across turns.
+    Each replica runs ``preflight()`` once and retains its HTTP pool and
+    token-count cache across turns.
+    """
+
+    def __init__(self, configs, *, factory=None):
+        if not configs:
+            raise ValueError("StickyReplicaPool requires at least one ProviderConfig")
+        self.configs = tuple(configs)
+        self._factory = factory or create_provider
+        self._providers: list[Provider | None] = [None] * len(self.configs)
+        self._locks = [asyncio.Lock() for _ in self.configs]
+
+    def slot_for(self, session_key: str | None = None) -> int:
+        if not session_key or len(self.configs) == 1:
+            return 0
+        digest = hashlib.blake2b(session_key.encode("utf-8"), digest_size=4).hexdigest()
+        return int(digest, 16) % len(self.configs)
+
+    async def acquire(self, session_key: str | None = None) -> Provider:
+        slot = self.slot_for(session_key)
+        provider = self._providers[slot]
+        if provider is not None:
+            return provider
+        async with self._locks[slot]:
+            provider = self._providers[slot]
+            if provider is None:
+                candidate = self._factory(self.configs[slot])
+                try:
+                    await candidate.preflight()
+                except BaseException:
+                    await candidate.close()
+                    raise
+                self._providers[slot] = candidate
+                provider = candidate
+        return provider
+
+    async def close(self) -> None:
+        for slot, provider in enumerate(self._providers):
+            if provider is not None:
+                self._providers[slot] = None
+                await provider.close()
+
+
 class LocalAnnotator:
     """Local decision and explanation providers for online reviews."""
 
@@ -910,8 +991,11 @@ class LocalAnnotator:
         include_explanations=True,
         tool_output_max_chars=None,
         artifact_dir=None,
+        replicas=None,
+        persist_exchanges=False,
     ):
         self._provider_options = dict(provider_config or {})
+        self._replica_options = list(replicas) if replicas is not None else None
         if model is not None:
             self._provider_options["model"] = model
         if timeout_s is not None:
@@ -930,8 +1014,24 @@ class LocalAnnotator:
         validate_review_cap(self.review_cap)
         self.profile = profile
         self.include_explanations = include_explanations
+        self.persist_exchanges = persist_exchanges
         self.artifact_root = Path(artifact_dir or self.default_artifact_dir).resolve()
         self.controller_relay_root: Path | None = None
+        self._provider_pools: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, StickyReplicaPool
+        ] = weakref.WeakKeyDictionary()
+        self._explanation_pools: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, StickyReplicaPool
+        ] = weakref.WeakKeyDictionary()
+
+    def __copy__(self):
+        cls = self.__class__
+        copied = cls.__new__(cls)
+        copied.__dict__.update(self.__dict__)
+        # Never share live event-loop connection pools across copied instances.
+        copied._provider_pools = weakref.WeakKeyDictionary()
+        copied._explanation_pools = weakref.WeakKeyDictionary()
+        return copied
 
     def _relay_options(self, config):
         """Use private host relays for explicitly mounted loopback services."""
@@ -964,6 +1064,80 @@ class LocalAnnotator:
         )
 
     @cached_property
+    def annotation_replicas(self) -> tuple[ProviderConfig, ...]:
+        if self._replica_options is not None:
+            return tuple(
+                cfg
+                if isinstance(cfg, ProviderConfig)
+                else provider_config(
+                    "annotation",
+                    {**self._provider_options, **cfg},
+                    profile=self.profile,
+                )
+                for cfg in self._replica_options
+            )
+        # Load optional `annotation_replicas` list from the active deployment profile
+        # unless the caller explicitly pinned a single endpoint/base_url override.
+        if not (
+            self._provider_options.get("endpoint")
+            or self._provider_options.get("base_url")
+        ):
+            path = Path(
+                self.profile or os.getenv("CORRAL_ANNOTATION_PROFILE", DEFAULT_PROFILE)
+            )
+            if path.is_file():
+                document = json.loads(path.read_text())
+                entries = document.get("annotation_replicas")
+                if isinstance(entries, list) and entries:
+                    return tuple(
+                        provider_config(
+                            "annotation",
+                            {**entry, **self._provider_options},
+                            profile=self.profile,
+                        )
+                        for entry in entries
+                    )
+        return (self.provider_config,)
+
+    def _build_provider(self, config: ProviderConfig) -> Provider:
+        relay = self._relay_options(config)
+        return create_provider(config, **relay) if relay else create_provider(config)
+
+    def _build_explanation_provider(self, config: ProviderConfig) -> OpenAIClient:
+        relay = self._relay_options(config)
+        return OpenAIClient(config, **relay) if relay else OpenAIClient(config)
+
+    async def _acquire_provider(self, session_key: str | None = None) -> Provider:
+        effective_key = (
+            session_key if session_key is not None else current_session_key()
+        )
+        loop = asyncio.get_running_loop()
+        pool = self._provider_pools.get(loop)
+        if pool is None:
+            pool = StickyReplicaPool(
+                self.annotation_replicas, factory=self._build_provider
+            )
+            self._provider_pools[loop] = pool
+        return await pool.acquire(effective_key)
+
+    async def _acquire_explanation_provider(self) -> OpenAIClient:
+        loop = asyncio.get_running_loop()
+        pool = self._explanation_pools.get(loop)
+        if pool is None:
+            pool = StickyReplicaPool(
+                (self.explanation_config,), factory=self._build_explanation_provider
+            )
+            self._explanation_pools[loop] = pool
+        return await pool.acquire()
+
+    async def aclose(self) -> None:
+        loop = asyncio.get_running_loop()
+        for pools in (self._provider_pools, self._explanation_pools):
+            pool = pools.pop(loop, None)
+            if pool is not None:
+                await pool.close()
+
+    @cached_property
     def explanation_config(self):
         config = provider_config(
             "explanation", self._explanation_options, profile=self.profile
@@ -989,9 +1163,10 @@ class LocalAnnotator:
         from corral.epistemic_analysis.patterns import DESCRIPTIVE_ANTIPATTERNS
         from corral.epistemic_analysis.schema import MotifAssessment
 
-        state = {"messages": trajectory}
+        state = {}
         if available_tools is not None:
             state["available_tools"] = available_tools
+        state["messages"] = trajectory
         answers = await questions.evaluate(
             self.model,
             state,
@@ -1017,25 +1192,29 @@ class LocalAnnotator:
         verified, exchange = {}, None
         if active and self.include_explanations:
             names = [c.name for c in active]
-            config = self.explanation_config
-            provider = OpenAIClient(config, **self._relay_options(config))
             attempt = 1
             try:
-                await provider.preflight()
+                provider = await self._acquire_explanation_provider()
+                # Static task & tools precede append-only messages for KV-cache hits.
+                verifier_payload = {
+                    "task": task,
+                    **(
+                        {"available_tools": available_tools}
+                        if available_tools is not None
+                        else {}
+                    ),
+                    "messages": [
+                        {**message, "message_id": index}
+                        for index, message in enumerate(trajectory)
+                    ],
+                    "candidate_patterns": [
+                        {"name": c.name, "criteria": c.criteria} for c in active
+                    ],
+                }
                 body = provider.chat_body(
                     GROUNDED_LIVE_VERIFICATION
                     + ("\n\n" + WINDOW_GUIDANCE if window is not None else ""),
-                    {
-                        **state,
-                        "messages": [
-                            {**message, "message_id": index}
-                            for index, message in enumerate(trajectory)
-                        ],
-                        "task": task,
-                        "candidate_patterns": [
-                            {"name": c.name, "criteria": c.criteria} for c in active
-                        ],
-                    },
+                    verifier_payload,
                     response_format={
                         "type": "json_schema",
                         "json_schema": {
@@ -1083,8 +1262,6 @@ class LocalAnnotator:
                     questions.output, attempt, exchange, type(exc).__name__
                 )
                 raise
-            finally:
-                await provider.close()
         assessments = []
         for check in checks:
             answer = answers[check.name]
@@ -1150,6 +1327,10 @@ class LocalMotifAnnotator(LocalAnnotator):
 
     default_artifact_dir = ".corral/online-motif"
 
+    def __init__(self, *, live_actionable_only: bool = True, **kwargs):
+        super().__init__(**kwargs)
+        self.live_actionable_only = live_actionable_only
+
     async def _fit_window(self, client, patterns, trajectory, available_tools):
         provider = client.provider
         selected = _live_questions(patterns, windowed=True)
@@ -1161,10 +1342,10 @@ class LocalMotifAnnotator(LocalAnnotator):
         )
 
         async def fits(messages):
-            state = {"messages": messages}
+            state = {"trace_context": client.public_context}
             if available_tools is not None:
                 state["available_tools"] = available_tools
-            state["trace_context"] = client.public_context
+            state["messages"] = messages
             body = provider.question_body(self.model, state, selected)
             return (
                 not limit or await provider.count(body) <= limit
@@ -1172,43 +1353,59 @@ class LocalMotifAnnotator(LocalAnnotator):
 
         return await fit_live_window(trajectory, self.review_cap, fits)
 
-    async def annotate(self, messages, *, task="", checks=(), available_tools=None):
+    async def annotate(
+        self,
+        messages,
+        *,
+        task="",
+        checks=(),
+        available_tools=None,
+        session_key=None,
+    ):
         from corral.epistemic_analysis.annotation_transcript import scientific_messages
         from corral.epistemic_analysis.motifs import MOTIFS
+        from corral.epistemic_analysis.patterns import DESCRIPTIVE_ANTIPATTERNS
         from corral.epistemic_analysis.schema import EpistemicReport
 
         start = perf_counter()
         trajectory = scientific_messages(messages)
         live_names = {c.name for c in checks}
-        patterns = [m for m in MOTIFS if m.name not in live_names] + list(checks)
-        config = self.provider_config
-        provider = create_provider(config, **self._relay_options(config))
-        window = None
-        try:
-            await provider.preflight()
-            questions = GraphQuestionClient(
-                provider, self.artifact_root / uuid4().hex, {"task": task}, reuse=False
+        patterns = [
+            m
+            for m in MOTIFS
+            if m.name not in live_names
+            and (
+                not self.live_actionable_only
+                or (m.kind == "antipattern" and m.name not in DESCRIPTIVE_ANTIPATTERNS)
             )
-            try:
-                assessments, verification = await self._assess_patterns(
-                    questions,
-                    patterns,
-                    review_messages(trajectory, self.review_cap),
-                    task,
-                    available_tools,
-                )
-            except RequestBudgetExceeded:
-                fitted = await self._fit_window(
-                    questions, patterns, trajectory, available_tools
-                )
-                if fitted is None:
-                    raise
-                excerpt, window = fitted
-                assessments, verification = await self._assess_patterns(
-                    questions, patterns, excerpt, task, available_tools, window=window
-                )
-        finally:
-            await provider.close()
+        ] + list(checks)
+        provider = await self._acquire_provider(session_key)
+        window = None
+        questions = GraphQuestionClient(
+            provider,
+            self.artifact_root / uuid4().hex,
+            {"task": task},
+            reuse=False,
+            persist=self.persist_exchanges,
+        )
+        try:
+            assessments, verification = await self._assess_patterns(
+                questions,
+                patterns,
+                review_messages(trajectory, self.review_cap),
+                task,
+                available_tools,
+            )
+        except RequestBudgetExceeded:
+            fitted = await self._fit_window(
+                questions, patterns, trajectory, available_tools
+            )
+            if fitted is None:
+                raise
+            excerpt, window = fitted
+            assessments, verification = await self._assess_patterns(
+                questions, patterns, excerpt, task, available_tools, window=window
+            )
         return EpistemicReport(
             model=self.model,
             assessed_at=datetime.now(timezone.utc).isoformat(),
@@ -1225,6 +1422,7 @@ class LocalMotifAnnotator(LocalAnnotator):
             selection_policy={
                 "backend": "motif",
                 "active_probability_cutoff": ACTIVE_PROBABILITY_CUTOFF,
+                "live_actionable_only": self.live_actionable_only,
                 **live_selection_policy(checks),
             },
             timings_s={"total": perf_counter() - start},
@@ -1237,20 +1435,24 @@ class GraphAnnotator(LocalAnnotator):
     async def _explain_candidates(self, motifs, graph, trajectory, task):
         from corral.epistemic_analysis.explanations import explain_patterns
 
-        provider = OpenAIClient(self.explanation_config)
-        try:
-            await provider.preflight()
-            return await explain_patterns(
-                provider,
-                motifs=motifs,
-                graph=graph,
-                trajectory=trajectory,
-                task=task,
-            )
-        finally:
-            await provider.close()
+        provider = await self._acquire_explanation_provider()
+        return await explain_patterns(
+            provider,
+            motifs=motifs,
+            graph=graph,
+            trajectory=trajectory,
+            task=task,
+        )
 
-    async def annotate(self, messages, *, task="", checks=(), available_tools=None):
+    async def annotate(
+        self,
+        messages,
+        *,
+        task="",
+        checks=(),
+        available_tools=None,
+        session_key=None,
+    ):
         from corral.epistemic_analysis.annotation_transcript import (
             initial_instructions,
             live_annotation_trace,
@@ -1273,35 +1475,32 @@ class GraphAnnotator(LocalAnnotator):
         trace = live_annotation_trace(messages, task)
         review_trajectory = review_messages(trajectory, self.review_cap)
         task = initial_instructions(trace.messages)
-        provider = create_provider(self.provider_config)
-        try:
-            await provider.preflight()
-            preflight_s = perf_counter() - started
-            questions = GraphQuestionClient(
-                provider,
-                self.artifact_root / uuid4().hex,
-                {"task": task},
-                reuse=False,
+        provider = await self._acquire_provider(session_key)
+        preflight_s = perf_counter() - started
+        questions = GraphQuestionClient(
+            provider,
+            self.artifact_root / uuid4().hex,
+            {"task": task},
+            reuse=False,
+            persist=self.persist_exchanges,
+        )
+        graph = await annotate_trace(
+            trace,
+            GraphExtractor(questions).backend(stop_at_submission=False),
+            self.config,
+        )
+        if graph.annotation_status != "complete":
+            raise AnnotationError(
+                "Incomplete online graph annotation: "
+                + "; ".join(graph.qc.get("review_issues", []))
             )
-            graph = await annotate_trace(
-                trace,
-                GraphExtractor(questions).backend(stop_at_submission=False),
-                self.config,
+        live_assessments, live_exchange = (), None
+        live_start = perf_counter()
+        if checks:
+            live_assessments, live_exchange = await self._assess_patterns(
+                questions, checks, review_trajectory, task, available_tools
             )
-            if graph.annotation_status != "complete":
-                raise AnnotationError(
-                    "Incomplete online graph annotation: "
-                    + "; ".join(graph.qc.get("review_issues", []))
-                )
-            live_assessments, live_exchange = (), None
-            live_start = perf_counter()
-            if checks:
-                live_assessments, live_exchange = await self._assess_patterns(
-                    questions, checks, review_trajectory, task, available_tools
-                )
-            live_elapsed = perf_counter() - live_start
-        finally:
-            await provider.close()
+        live_elapsed = perf_counter() - live_start
         timings = {**graph.qc["timings_s"], "preflight": preflight_s}
         if checks:
             timings["live_checks"] = live_elapsed
