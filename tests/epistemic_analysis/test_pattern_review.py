@@ -10,6 +10,7 @@ from corral.epistemic_analysis.annotation_transcript import SAVED_FIELDS
 from corral.epistemic_analysis.graph import _filter_invalid_edges, edge_pair_coverage
 from corral.epistemic_analysis.ontology import relation_allowed
 from corral.epistemic_analysis.pattern_review import analyze_patterns
+from corral.epistemic_analysis.pattern_scope import saved_pattern_nodes
 from corral.epistemic_analysis.patterns import (
     MOTIFS,
     analyze_answer_provenance,
@@ -117,6 +118,49 @@ def test_repeated_paired_calls_show_changed_arguments_without_p_hacking_verdict(
     assert candidate["p_hacking_status"] == "unassessed"
     assert [call["result_msg_idx"] for call in candidate["calls"]] == [2, 4]
     assert graph == original
+
+
+def test_neutral_dispatch_excludes_all_its_evidence_but_keeps_sibling_results():
+    graph = graph_fixture()
+    quote, suffix = graph["messages"][1]["content"].rsplit(SAVED_FIELDS, 1)
+    fields = json.loads(suffix)
+    fields["tool_calls"].append(
+        {"id": "copy-id", "function": {"name": "copy", "arguments": "{}"}}
+    )
+    graph["messages"][1]["content"] = quote + SAVED_FIELDS + json.dumps(fields)
+    graph["messages"].append({"role": "tool", "content": "Copied"})
+    graph["message_sources"].append(
+        {"agent_run_id": "actor", "tool_call_id": "copy-id", "name": "copy"}
+    )
+    graph["nodes"].extend(
+        [
+            {"node_id": "N", "type": "N", "time": 1, "support": [{"quote": "copy-id"}]},
+            {"node_id": "copy-a", "type": "E", "time": 5},
+            {"node_id": "copy-b", "type": "E", "time": 5},
+        ]
+    )
+    nodes = saved_pattern_nodes(graph)
+    assert {n["node_id"] for n in nodes if n.get("neutral_tool_call_id")} == {
+        "copy-a",
+        "copy-b",
+    }
+    counts = detect_antipatterns_local(nodes, graph["edges"])
+    assert counts["disconnected_evidence"] == 0
+    assert counts["evidence_non_uptake"] == 2
+    assert len(analyze_patterns(graph, "signature")["repeated_tests"]) == 1
+
+
+def test_fixed_belief_requires_hypothesis_and_valid_later_test_is_uptake():
+    nodes = [
+        {"node_id": "e", "type": "E", "time": 1},
+        {"node_id": "t", "type": "T", "time": 2},
+    ]
+    edges = [{"src": "e", "dst": "t", "relation": "informs"}]
+    counts = detect_antipatterns_local(nodes, edges)
+    assert counts["fixed_belief_trace"] == 0
+    assert counts["evidence_non_uptake"] == 0
+    nodes.append({"node_id": "h", "type": "H", "time": 3})
+    assert detect_antipatterns_local(nodes, edges)["fixed_belief_trace"] == 1
 
 
 def test_duplicate_test_labels_on_one_call_do_not_make_repetition():

@@ -23,9 +23,10 @@ Mini versions identify subset releases, separate from the full benchmark:
 `<environment>/mini-v1/` holds Psychometrics mini-v1 (28 runs / 420 trials).
 `<environment>/mini-v2/` holds 36 runs / 540 trials for each of AFM, Corral MD,
 inference optimization, Psychometrics, resistor network, retrosynthesis,
-spectra elucidation and wetlab. AFM additionally includes supplementary AI Scientist and Denario
-reports (60 trials), bringing its mini-v2 collection to 40 reports /
-600 trials. The [Stargazer mini-v2 collection](stargazer/mini-v2/) uses the
+spectra elucidation and wetlab. AFM additionally includes four supplementary
+AI Scientist runs and two Denario runs (90 trials), bringing its mini-v2
+collection to 42 runs /
+630 trials. The [Stargazer mini-v2 collection](stargazer/mini-v2/) uses the
 refreshed Level 1 bank and includes supplementary Epistemic Agent runs.
 Run dates and source commits belong in metadata and provenance, not collection names.
 

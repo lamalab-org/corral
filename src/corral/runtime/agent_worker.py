@@ -86,6 +86,40 @@ def _json(value: Any) -> Any:
     return TypeAdapter(Any).dump_python(value, mode="json")
 
 
+_HEAVY_EPISTEMIC_REPORT_KEYS = frozenset(
+    {"raw_response", "raw_explanation_response", "graph"}
+)
+
+
+def _trim_snapshot_messages(messages: Any) -> Any:
+    """Drop bulky controller-only epistemic report blobs from worker IPC snapshots."""
+    if not isinstance(messages, list):
+        return messages
+    trimmed = []
+    for msg in messages:
+        if (
+            isinstance(msg, dict)
+            and isinstance(msg.get("metadata"), dict)
+            and isinstance(msg["metadata"].get("epistemic_report"), dict)
+        ):
+            report = msg["metadata"]["epistemic_report"]
+            compact_report = {
+                k: v for k, v in report.items() if k not in _HEAVY_EPISTEMIC_REPORT_KEYS
+            }
+            trimmed.append(
+                {
+                    **msg,
+                    "metadata": {
+                        **msg["metadata"],
+                        "epistemic_report": compact_report,
+                    },
+                }
+            )
+        else:
+            trimmed.append(msg)
+    return trimmed
+
+
 def _snapshot(session: AgentSession) -> dict[str, Any]:
     fields = (
         "execution_id",
@@ -111,6 +145,10 @@ def _snapshot(session: AgentSession) -> dict[str, Any]:
         "_require_submission",
     )
     snapshot = {name: _json(getattr(session, name)) for name in fields}
+    snapshot["messages"] = _trim_snapshot_messages(snapshot.get("messages"))
+    snapshot["previous_messages"] = _trim_snapshot_messages(
+        snapshot.get("previous_messages")
+    )
     # Controller materialization names are capabilities, not public context.
     # SDK agents receive their assigned task mount; other agents retain their
     # private scratch mount. Neither receives a controller-side physical path.
@@ -292,14 +330,20 @@ class RemoteSession:
 async def run_agent(agent: Any, session: AgentSession) -> AgentOutcome:
     """Keep implementations unchanged while moving their process off root."""
     from corral.agents.epistemic import EpistemicAgent
-    from corral.epistemic_analysis.annotators.local import LocalMotifAnnotator
+    from corral.epistemic_analysis.annotators.local import (
+        GraphAnnotator,
+        LocalMotifAnnotator,
+    )
     from corral.epistemic_analysis.live_checks import live_checks
 
     workspace = session.workspace
     if not workspace:
         raise RuntimeError("Docker agents require an assigned workspace")
     controller_annotator = None
-    if type(agent) is EpistemicAgent and type(agent.annotator) is LocalMotifAnnotator:
+    if type(agent) is EpistemicAgent and type(agent.annotator) in {
+        LocalMotifAnnotator,
+        GraphAnnotator,
+    }:
         controller_annotator = copy(agent.annotator)
         controller_annotator.artifact_root = (
             permissions.controller_directory() / "annotations"
@@ -395,12 +439,17 @@ async def run_agent(agent: Any, session: AgentSession) -> AgentOutcome:
                 submission = arguments["submission"]
                 if not isinstance(observed, list) or type(submission) is not bool:
                     raise ValueError("invalid epistemic review request")
-                report = await controller_annotator.annotate(
-                    observed,
-                    task=session.prompt,
-                    checks=live_checks(submission=submission),
-                    available_tools=session.tools if submission else None,
+                from corral.epistemic_analysis.annotators.local import (
+                    epistemic_session_scope,
                 )
+
+                with epistemic_session_scope(session.execution_id):
+                    report = await controller_annotator.annotate(
+                        observed,
+                        task=session.prompt,
+                        checks=live_checks(submission=submission),
+                        available_tools=session.tools if submission else None,
+                    )
                 result = report.to_dict()
             elif method == "shutdown_jobs":
                 await anyio.to_thread.run_sync(selected.environment.shutdown_jobs)

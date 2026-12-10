@@ -97,12 +97,12 @@ async def explain_patterns(
         "input": json.dumps(
             {
                 "task": task,
-                "messages": trajectory,
                 **(
                     {"available_tools": available_tools}
                     if available_tools is not None
                     else {}
                 ),
+                "messages": trajectory,
                 "candidate_patterns": [
                     {"name": m.name, "kind": m.kind, "criteria": m.criteria}
                     for m in motifs
@@ -110,6 +110,7 @@ async def explain_patterns(
             },
             ensure_ascii=False,
             allow_nan=False,
+            separators=(",", ":"),
         ),
         "text": {
             "format": {
