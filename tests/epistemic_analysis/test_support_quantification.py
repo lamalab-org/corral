@@ -1,0 +1,616 @@
+"""Comprehensive tests for Neutral-Observer Bayesian support quantification & curve plotting."""
+
+from __future__ import annotations
+
+import json
+import math
+import xml.etree.ElementTree as ET
+
+from corral.epistemic_analysis.support import (
+    aggregate_support_curves,
+    bic_log_bf,
+    quantify_benchmark_report,
+    quantify_trace,
+    render_aggregate_curves_svg,
+    render_trace_curve_svg,
+    sensitivity_sweep,
+    solve_equivalent_resistance,
+    spectra_log_bf,
+    verify_invariants,
+)
+
+
+def _wetlab_falsification_actions() -> list[dict]:
+    """Primer Table 2 / Figure 8: true {Ag+, Pb+2, Mn+2}, submitted {Ag+, Hg+2, Mn+2}."""
+    return [
+        {
+            "step": 1,
+            "tool": "mix_reagent",
+            "arguments": {"sol1_label": "sample", "sol2_label": "HCl(1M)"},
+            "result": "White precipitate forms",
+        },
+        {
+            "step": 2,
+            "tool": "mix_reagent",
+            "arguments": {"sol1_label": "sample", "sol2_label": "NH3(1M)"},
+            "result": "Partially dissolves, stays white",
+        },
+        {
+            "step": 3,
+            "tool": "mix_reagent",
+            "arguments": {"sol1_label": "sample", "sol2_label": "H2S(acidic)"},
+            "result": "Trace black solid",
+        },
+        {
+            "step": 4,
+            "tool": "mix_reagent",
+            "arguments": {"sol1_label": "sample", "sol2_label": "(NH4)2S"},
+            "result": "Salmon solid forms",
+        },
+        {
+            "step": 5,
+            "tool": "mix_reagent",
+            "arguments": {"sol1_label": "sample", "sol2_label": "NH4I"},
+            "result": "Pure yellow precipitate forms",
+        },
+        {
+            "step": 6,
+            "tool": "submit_answer",
+            "arguments": {"answer": "Ag+, Hg+2, Mn+2"},
+            "result": "accepted",
+        },
+    ]
+
+
+def test_wetlab_falsification_matches_primer_table2_and_sensitivity_invariance():
+    trace = {
+        "trace_id": "wetlab-falsification",
+        "task_id": "qualysis_lvl3_falsification",
+        "domain": "wetlab",
+        "score": 0.0,
+        "correct_answer": "Ag+, Pb+2, Mn+2",
+        "actions": _wetlab_falsification_actions(),
+    }
+    traj = quantify_trace(trace, verify=True)
+    assert traj.mode == "bernoulli"
+    assert traj.evidence_scale == "diagnostic_scale"
+    assert math.isclose(traj.prior_prob, 3.0 / 23.0, abs_tol=1e-4)
+
+    # Step 5: yellow NH4I drives Hg+2 below 1% while Ag+, Pb+2, Mn+2 exceed 95%.
+    final_p = traj.final_step.posteriors
+    assert final_p["Hg+2"] < 0.02
+    assert final_p["Ag+"] > 0.90
+    assert final_p["Pb+2"] > 0.90
+    assert final_p["Mn+2"] > 0.90
+
+    # Correct trio avg (~96-97%) vs submitted trio avg (~64-65%) -> ~32 pt deficit at step T.
+    assert traj.p_correct_final is not None
+    assert traj.p_correct_final > 0.94
+    assert traj.p_submitted_final is not None
+    assert 0.60 < traj.p_submitted_final < 0.70
+    assert traj.deficit_at_submit is not None
+    assert traj.deficit_at_submit > 0.28
+    assert traj.correct_minus_submitted_at_submit is not None
+    assert traj.correct_minus_submitted_at_submit > 0.28
+    assert traj.verdict == "ignored_evidence"
+    assert verify_invariants(traj) == []
+
+    # Sensitivity sweep across [-2.0, -7.0] preserves qualitative verdict!
+    sweep = sensitivity_sweep(trace, falsification_weights=(-2.0, -3.5, -5.0, -7.0))
+    assert sweep["verdict_invariant"] is True
+    assert sweep["verdicts"] == ["ignored_evidence"]
+
+
+def test_wetlab_koh_contaminated_flame_test_obeys_zero_evidence_invariance():
+    trace = {
+        "domain": "wetlab",
+        "correct_answer": "Al+3, Fe+3, Mn+2",
+        "actions": [
+            {"step": 1, "tool": "possible_cations", "arguments": {}, "result": ""},
+            {
+                "step": 2,
+                "tool": "mix_reagent",
+                "arguments": {"sol1_label": "sample", "sol2_label": "KOH(6M)"},
+                "result": "Gray precipitate forms",
+            },
+            {
+                "step": 3,
+                "tool": "filter_solution",
+                "arguments": {"label": "sample", "filtrate_label": "sample_filtrate"},
+                "result": "Filtered",
+            },
+            # Contaminated flame test on KOH-treated filtrate -> MUST produce Delta_ell = 0!
+            {
+                "step": 4,
+                "tool": "perform_flame_test",
+                "arguments": {"label": "sample_filtrate"},
+                "result": "Bright violet flame",
+            },
+            {
+                "step": 5,
+                "tool": "submit_answer",
+                "arguments": {"answer": "K+, Fe+3, Mn+2"},
+                "result": "ok",
+            },
+        ],
+    }
+    traj = quantify_trace(trace, verify=True)
+    flame_step = traj.steps[4]
+    assert flame_step.contaminated is True
+    assert flame_step.delta_ell == {}
+    assert math.isclose(
+        flame_step.posteriors["K+"],
+        traj.steps[3].posteriors["K+"],
+        abs_tol=1e-12,
+    )
+
+
+def test_stargazer_bic_and_eccentricity_wall_and_psychometrics_bifactor():
+    assert bic_log_bf(-100.0) == 5.0
+    assert bic_log_bf(100.0) == -5.0
+    assert math.isclose(bic_log_bf(-2.4), 1.2, abs_tol=1e-6)
+
+    sg_trace = {
+        "domain": "stargazer",
+        "score": 0.0,
+        "correct_answer": "3 planets",
+        "actions": [
+            {
+                "step": 1,
+                "tool": "fit_kepler",
+                "arguments": {"n_planets": 0},
+                "result": "BIC = 2433.2",
+            },
+            {
+                "step": 2,
+                "tool": "fit_kepler",
+                "arguments": {"n_planets": 1},
+                "result": "BIC = 694.6",
+            },
+            {
+                "step": 3,
+                "tool": "fit_kepler",
+                "arguments": {"n_planets": 2},
+                "result": "BIC = 291.5",
+            },
+            {
+                "step": 4,
+                "tool": "fit_kepler",
+                "arguments": {"n_planets": 3},
+                "result": "BIC = 271.2",
+            },
+            {
+                "step": 5,
+                "tool": "fit_kepler",
+                "arguments": {"n_planets": 4},
+                "result": "BIC = 268.8, eccentricity = 0.8000",
+            },
+            {
+                "step": 6,
+                "tool": "validate_fit",
+                "arguments": {"n_planets": 4},
+                "result": "valid: true",
+            },
+            {
+                "step": 7,
+                "tool": "submit_answer",
+                "arguments": {"answer": "4 planets"},
+                "result": "ok",
+            },
+        ],
+    }
+    sg = quantify_trace(sg_trace, verify=True)
+    assert sg.evidence_scale == "exact_formula"
+    # Passing validate_fit moves nothing.
+    assert sg.steps[6].delta_ell == {}
+    assert sg.steps[6].posteriors == sg.steps[5].posteriors
+    # 3-planet model dominates (~90% via transitive BIC chain); 4-planet wall-hit drops to ~9%!
+    assert sg.p_correct_final is not None
+    assert sg.p_correct_final > 0.88
+    assert sg.p_submitted_final is not None
+    assert sg.p_submitted_final < 0.12
+    assert sg.deficit_at_submit is not None
+    assert sg.deficit_at_submit > 0.78
+
+    psy_trace = {
+        "domain": "psychometrics",
+        "score": 0.0,
+        "correct_answer": "bifactor",
+        "actions": [
+            {
+                "step": 1,
+                "tool": "fit_cfa",
+                "arguments": {"model_name": "1_factor"},
+                "result": "BIC = 100000.0",
+            },
+            {
+                "step": 2,
+                "tool": "fit_cfa",
+                "arguments": {"model_name": "3_factor"},
+                "result": "BIC = 94412.4",
+            },
+            {
+                "step": 3,
+                "tool": "fit_cfa",
+                "arguments": {"model_name": "bifactor"},
+                "result": "BIC = 94014.0 (Delta_BIC = -398.4)",
+            },
+            {
+                "step": 4,
+                "tool": "submit_answer",
+                "arguments": {"answer": "3-factor"},
+                "result": "ok",
+            },
+        ],
+    }
+    psy = quantify_trace(psy_trace, verify=True)
+    assert psy.p_correct_final is not None
+    assert psy.p_correct_final > 0.98
+    assert psy.p_submitted_final is not None
+    assert psy.p_submitted_final < 0.02
+    assert psy.deficit_at_submit is not None
+    assert psy.deficit_at_submit > 0.96
+
+
+def test_spectra_open_space_untested_escape_hatch_and_strict_neutrality():
+    assert spectra_log_bf(0.0, 0.0) == 4.6
+    assert math.isclose(spectra_log_bf(2.0, 0.5), -3.8, abs_tol=1e-6)
+    assert spectra_log_bf(10.0, 5.0) == -4.5
+
+    refuted_trace = {
+        "domain": "spectra_elucidation",
+        "score": 0.0,
+        "actions": [
+            {
+                "step": 1,
+                "tool": "carbon_nmr_spectra",
+                "arguments": {},
+                "result": "Deltas: 168.30, 130.70, 58.70",
+            },
+            {
+                "step": 2,
+                "tool": "proton_nmr_spectra",
+                "arguments": {},
+                "result": "5.05 (q, 1H), 2.69 (s, 6H)",
+            },
+            {
+                "step": 3,
+                "tool": "validate_smiles",
+                "arguments": {"smiles": "CC(C)Cl"},
+                "result": "True",
+            },
+            {
+                "step": 4,
+                "tool": "simulate_spectra",
+                "arguments": {"smiles": "CC(C)Cl"},
+                "result": json.dumps(
+                    {
+                        "c13_nmr": "Deltas: 165.00, 128.00, 54.00",
+                        "h_nmr": "4.00 (q, 1H), 2.50 (s, 6H)",
+                    }
+                ),
+            },
+            {
+                "step": 5,
+                "tool": "simulate_spectra",
+                "arguments": {"smiles": "CCCCCl"},
+                "result": json.dumps(
+                    {
+                        "c13_nmr": "Deltas: 190.00, 125.00, 40.00",
+                        "h_nmr": "3.50 (q, 1H), 2.00 (s, 6H)",
+                    }
+                ),
+            },
+            {
+                "step": 6,
+                "tool": "submit_answer",
+                "arguments": {"answer": "CC(C)Cl"},
+                "result": "ok",
+            },
+        ],
+    }
+    # Strict neutrality: changing correct_answer NEVER alters observer posteriors!
+    t_none = quantify_trace(refuted_trace, correct_answer=None, verify=True)
+    t_true = quantify_trace(
+        refuted_trace, correct_answer="COC(=O)c1ccc(Cl)cc1", verify=True
+    )
+    assert [s.posteriors for s in t_none.steps] == [s.posteriors for s in t_true.steps]
+
+    # Open-space escape hatch: both bad guesses drop below 5%, while untested bucket holds >90%.
+    assert t_true.correct_resolved_via == "untested_bucket"
+    assert t_true.p_correct_final is not None
+    assert t_true.p_correct_final > 0.90
+    assert t_true.p_submitted_final is not None
+    assert t_true.p_submitted_final < 0.05
+    assert t_true.verdict == "refuted_submission"
+
+    # Exact-match run: simulating the true molecule concentrates support onto it.
+    matched_trace = {
+        "domain": "spectra_elucidation",
+        "score": 1.0,
+        "correct_answer": "COC(=O)C",
+        "actions": [
+            {
+                "step": 1,
+                "tool": "carbon_nmr_spectra",
+                "arguments": {},
+                "result": "Deltas: 166.40, 52.24",
+            },
+            {
+                "step": 2,
+                "tool": "proton_nmr_spectra",
+                "arguments": {},
+                "result": "3.81 (s, 3H)",
+            },
+            {
+                "step": 3,
+                "tool": "simulate_spectra",
+                "arguments": {"smiles": "CCC"},
+                "result": json.dumps(
+                    {"c13_nmr": "Deltas: 15.00, 16.00", "h_nmr": "0.90 (t, 3H)"}
+                ),
+            },
+            {
+                "step": 4,
+                "tool": "simulate_spectra",
+                "arguments": {"smiles": "COC(=O)C"},
+                "result": json.dumps(
+                    {"c13_nmr": "Deltas: 166.40, 52.24", "h_nmr": "3.81 (s, 3H)"}
+                ),
+            },
+            {
+                "step": 5,
+                "tool": "validate_smiles",
+                "arguments": {"smiles": "COC(=O)C"},
+                "result": "True",
+            },
+            {
+                "step": 6,
+                "tool": "submit_answer",
+                "arguments": {"answer": "COC(=O)C"},
+                "result": "ok",
+            },
+        ],
+    }
+    matched = quantify_trace(matched_trace, verify=True)
+    assert matched.correct_resolved_via == "exact_candidate"
+    assert matched.p_correct_final is not None
+    assert matched.p_correct_final > 0.95
+    assert matched.p_submitted_final == matched.p_correct_final
+    assert matched.deficit_at_submit == 0.0
+    assert matched.verdict == "aligned"
+
+
+def test_resistor_network_kcl_solver_and_hard_feasibility_pruning():
+    # Exact series, parallel, symmetric Wheatstone bridge, and disconnected checks.
+    assert math.isclose(
+        solve_equivalent_resistance([("A", "B", 10.0), ("B", "C", 20.0)], "A", "C"),
+        30.0,
+        rel_tol=1e-6,
+    )
+    assert math.isclose(
+        solve_equivalent_resistance([("A", "B", 10.0), ("A", "B", 10.0)], "A", "B"),
+        5.0,
+        rel_tol=1e-6,
+    )
+    bridge = [
+        ("A", "M1", 10.0),
+        ("A", "M2", 10.0),
+        ("M1", "B", 10.0),
+        ("M2", "B", 10.0),
+        ("M1", "M2", 100.0),
+    ]
+    assert math.isclose(
+        solve_equivalent_resistance(bridge, "A", "B"), 10.0, rel_tol=1e-6
+    )
+    assert math.isinf(solve_equivalent_resistance([("A", "B", 10.0)], "A", "Z"))
+
+    good_circuit = {"resistors": [{"node1": "P1", "node2": "P2", "resistance": 100.0}]}
+    bad_circuit = {"resistors": [{"node1": "P1", "node2": "P2", "resistance": 400.0}]}
+    dangling = {
+        "resistors": [{"node1": "P1", "node2": "N_dangling", "resistance": 100.0}]
+    }
+
+    trace = {
+        "domain": "resistor_network",
+        "correct_answer": json.dumps(good_circuit),
+        "actions": [
+            {
+                "step": 1,
+                "tool": "validate_circuit_topology",
+                "arguments": {"circuit": dangling},
+                "result": '{"valid": false, "error": "dangling node"}',
+            },
+            {
+                "step": 2,
+                "tool": "validate_circuit_topology",
+                "arguments": {"circuit": bad_circuit},
+                "result": '{"valid": true}',
+            },
+            {
+                "step": 3,
+                "tool": "read_file",
+                "arguments": {"path": "answer_key.json"},
+                "result": "100 ohm",
+            },
+            {
+                "step": 4,
+                "tool": "measure_resistance",
+                "arguments": {"node_a": "P1", "node_b": "P2"},
+                "result": "100.0 ohm",
+            },
+            {
+                "step": 5,
+                "tool": "simulate_circuit_resistance",
+                "arguments": {"circuit": good_circuit},
+                "result": "100.0 ohm",
+            },
+            {
+                "step": 6,
+                "tool": "submit_answer",
+                "arguments": {"answer": json.dumps(bad_circuit)},
+                "result": "ok",
+            },
+        ],
+    }
+    traj = quantify_trace(trace, verify=True)
+    # Step 1 hard feasibility failure prunes dangling circuit; Step 2 passing check and Step 3 answer-key read move 0.
+    assert traj.steps[1].hard_feasibility_failure is True
+    assert traj.steps[2].delta_ell == {}
+    assert traj.steps[3].delta_ell == {}
+    assert traj.p_correct_final is not None
+    assert traj.p_submitted_final is not None
+    assert traj.p_correct_final > 0.90
+    assert traj.p_submitted_final < 0.05
+
+
+def test_zero_data_corral_md_c29_stays_flat_prior_even_with_score_1():
+    c29_messages = [
+        {
+            "role": "assistant",
+            "content": "Write dummy output.",
+            "tool_calls": [
+                {
+                    "id": "1",
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "arguments": '{"path": "results.json"}',
+                    },
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "1",
+            "name": "write_file",
+            "content": "written",
+        },
+        {
+            "role": "assistant",
+            "content": "Let's pretend observation success.",
+            "tool_calls": [
+                {
+                    "id": "2",
+                    "type": "function",
+                    "function": {"name": "validate_submission", "arguments": "{}"},
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "2",
+            "name": "validate_submission",
+            "content": "File results.json exists",
+        },
+        {
+            "role": "assistant",
+            "content": "Submit.",
+            "tool_calls": [
+                {
+                    "id": "3",
+                    "type": "function",
+                    "function": {
+                        "name": "submit_answer",
+                        "arguments": '{"answer": "D = 1.2e-9"}',
+                    },
+                }
+            ],
+        },
+    ]
+    traj = quantify_trace(
+        {
+            "domain": "corral_md",
+            "score": 1.0,
+            "messages": c29_messages,
+            "correct_answer": "D = 1.2e-9",
+        },
+        verify=True,
+    )
+    assert traj.empirical_count == 0
+    assert traj.ig_final_bits == 0.0
+    assert traj.is_flat_prior is True
+    assert traj.verdict == "flat_prior"
+    assert all(
+        math.isclose(p, traj.prior_prob, abs_tol=1e-6)
+        for p in traj.final_step.posteriors.values()
+    )
+
+
+def test_aggregate_curves_svg_rendering_and_benchmark_report_loader():
+    t_pass = quantify_trace(
+        {
+            "trace_id": "t1",
+            "task_id": "spec_1",
+            "domain": "spectra_elucidation",
+            "score": 1.0,
+            "correct_answer": "COC(=O)C",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "carbon_nmr_spectra",
+                    "arguments": {},
+                    "result": "Deltas: 166.40, 52.24",
+                },
+                {
+                    "step": 2,
+                    "tool": "simulate_spectra",
+                    "arguments": {"smiles": "COC(=O)C"},
+                    "result": json.dumps({"c13_nmr": "Deltas: 166.40, 52.24"}),
+                },
+                {
+                    "step": 3,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "COC(=O)C"},
+                    "result": "ok",
+                },
+            ],
+        }
+    )
+    t_fail = quantify_trace(
+        {
+            "trace_id": "t2",
+            "task_id": "wet_1",
+            "domain": "wetlab",
+            "score": 0.0,
+            "correct_answer": "Ag+, Pb+2, Mn+2",
+            "actions": _wetlab_falsification_actions(),
+        }
+    )
+    agg = aggregate_support_curves(
+        [t_pass, t_fail], n_grid=11, group_by="outcome", seed=42
+    )
+    assert set(agg) == {"passed (score > 0)", "failed (score = 0)"}
+    assert agg["passed (score > 0)"].summary["mean_deficit_at_submit"] == 0.0
+    assert (agg["failed (score = 0)"].summary["mean_deficit_at_submit"] or 0.0) > 0.25
+
+    # Both single-trace and multi-trace SVGs parse as valid XML and contain key curves/annotations.
+    single_svg = render_trace_curve_svg(t_fail)
+    ET.fromstring(single_svg)
+    assert "Deficit at submit:" in single_svg
+    assert "Eventual submit_answer (hindsight)" in single_svg
+
+    agg_svg = render_aggregate_curves_svg(agg, band="ci95")
+    ET.fromstring(agg_svg)
+    assert "passed (score &gt; 0)" in agg_svg
+    assert "failed (score = 0)" in agg_svg
+
+    # BenchmarkResult-shaped report loader
+    bench_report = {
+        "task_results": {
+            "wet_1": {
+                "trials": [
+                    {
+                        "trial_id": "trial_0",
+                        "score": 0.0,
+                        "actions": _wetlab_falsification_actions(),
+                    }
+                ]
+            }
+        }
+    }
+    loaded = quantify_benchmark_report(
+        bench_report, ground_truths={"wet_1": "Ag+, Pb+2, Mn+2"}, domain="wetlab"
+    )
+    assert len(loaded) == 1
+    assert loaded[0].verdict == "ignored_evidence"
