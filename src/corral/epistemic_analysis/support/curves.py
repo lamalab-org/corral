@@ -50,17 +50,20 @@ class GroupAggregateCurves:
     summary: dict[str, Any]
 
     def to_dict(self) -> dict[str, Any]:
+        def _finite_or_none(v: float) -> float | None:
+            return v if math.isfinite(v) else None
+
         def _ser(pts: tuple[CurvePointStats, ...]) -> list[dict[str, Any]]:
             return [
                 {
                     "progress": p.progress,
                     "n": p.n,
-                    "mean": p.mean,
-                    "median": p.median,
-                    "q25": p.q25,
-                    "q75": p.q75,
-                    "ci_low": p.ci_low,
-                    "ci_high": p.ci_high,
+                    "mean": _finite_or_none(p.mean),
+                    "median": _finite_or_none(p.median),
+                    "q25": _finite_or_none(p.q25),
+                    "q75": _finite_or_none(p.q75),
+                    "ci_low": _finite_or_none(p.ci_low),
+                    "ci_high": _finite_or_none(p.ci_high),
                 }
                 for p in pts
             ]

@@ -16,6 +16,7 @@ from corral.epistemic_analysis.support import (
     export_support_tables,
     get_domain_observer,
     inference_opt_log_bf,
+    nmr_peak_mae,
     quantify_benchmark_report,
     quantify_trace,
     render_aggregate_curves_svg,
@@ -1005,3 +1006,217 @@ def test_tidy_plot_ready_table_exports_without_rendering_plots(tmp_path: Path):
     assert "p_correct" in parsed_steps[0]
     assert "p_submitted" in parsed_steps[0]
     assert "progress" in parsed_steps[0]
+
+
+def test_adversarial_edge_cases_and_strict_json_and_zero_leakage(tmp_path: Path):
+    # 1. Empty trace stays valid, flat prior, passes invariants, and exports strict JSON.
+    empty = quantify_trace(
+        {"trace_id": "empty", "domain": "wetlab", "actions": []}, verify=True
+    )
+    assert empty.is_flat_prior is True
+    assert empty.verdict == "flat_prior"
+    assert verify_invariants(empty) == []
+
+    # 2. Duplicate / zero / non-monotonic step numbers are strictly normalized.
+    dup_steps = quantify_trace(
+        {
+            "trace_id": "dup",
+            "domain": "samplemath",
+            "actions": [
+                {"step": 0, "tool": "calculator", "arguments": {}, "result": "10.0"},
+                {"step": 0, "tool": "calculator", "arguments": {}, "result": "20.0"},
+                {
+                    "step": 2,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "20"},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert [s.step for s in dup_steps.steps] == [0, 1, 2, 3]
+
+    # 3. NMR peak-count mismatch DP never awards MAE == 0.0 to incomplete spectra.
+    assert nmr_peak_mae([170.0, 150.0, 130.0], [130.0, 170.0, 150.0]) == 0.0
+    mismatch_mae = nmr_peak_mae(
+        [170.0, 150.0, 130.0, 128.0, 60.0, 40.0],
+        [170.0, 150.0, 130.0],
+    )
+    assert mismatch_mae is not None
+    assert mismatch_mae > 1.0
+
+    # 4. Word-boundary substring immunity across WetLab, Corral MD, Retrosynthesis, and AFM.
+    md_ns = quantify_trace(
+        {
+            "trace_id": "md_ns",
+            "score": 1.0,
+            "correct_answer": "1.5e-8",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "run_lammps",
+                    "arguments": {"input_file": "in.si"},
+                    "result": "Ran 2.0 nanoseconds; standard error = 0.01; diffusion = 1.5e-8",
+                },
+                {
+                    "step": 2,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "1.5e-8"},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert md_ns.steps[1].test_kind == "empirical"
+    assert md_ns.p_correct_final is not None
+    # Single run_lammps step (+2.4 nats across 4 buckets -> exp(2.4)/(exp(2.4)+3) = 78.6%)
+    assert md_ns.p_correct_final > 0.75
+
+    retro_tuple = quantify_trace(
+        {
+            "trace_id": "retro_tuple",
+            "score": 1.0,
+            "correct_answer": "1914385",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "verify_route",
+                    "arguments": {"route": '{"type":"reaction","template_id":1914385}'},
+                    "result": "(True, '0 invalid steps found')",
+                },
+                {
+                    "step": 2,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "1914385"},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert retro_tuple.steps[1].test_kind == "empirical"
+    assert retro_tuple.p_correct_final is not None
+    assert retro_tuple.p_correct_final > 0.90
+
+    # AFM legitimate 0.0 V signed friction is not misclassified as a blank topography channel.
+    afm_fric = quantify_trace(
+        {
+            "trace_id": "afm_fric",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "Image_Analyzer",
+                    "arguments": {"path": "/workspace/s.nid"},
+                    "result": json.dumps(
+                        {"status": "Success", "average_friction": 0.0}
+                    ),
+                },
+                {
+                    "step": 2,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": '{"average_friction": 0.0}'},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert afm_fric.p_submitted_final is not None
+    assert afm_fric.p_submitted_final > 0.50
+
+    # 5. Strict RFC 8259 JSON compliance even when p_correct is completely absent (n=0).
+    unlabeled = quantify_trace(
+        {
+            "trace_id": "unlabeled",
+            "domain": "samplemath",
+            "actions": [
+                {"step": 1, "tool": "calculator", "arguments": {}, "result": "7.0"},
+                {
+                    "step": 2,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "7"},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    exported = export_support_tables([unlabeled], tmp_path / "strict_json", n_grid=5)
+    raw_json = exported["summary_json"].read_text(encoding="utf-8")
+    assert "NaN" not in raw_json
+    assert "Infinity" not in raw_json
+    parsed_summary = json.loads(raw_json)
+    assert parsed_summary["n_traces"] == 1
+
+    # 6. JSON list + report-level metadata propagation in quantify_benchmark_report.
+    report_with_meta = {
+        "model": "claude-opus-test",
+        "environment": "samplemath",
+        "task_results": {
+            "m1": {
+                "trials": [
+                    {
+                        "trial_id": "tr0",
+                        "score": 1.0,
+                        "actions": [
+                            {
+                                "step": 1,
+                                "tool": "calculator",
+                                "arguments": {},
+                                "result": "12.0",
+                            },
+                            {
+                                "step": 2,
+                                "tool": "submit_answer",
+                                "arguments": {"answer": "12"},
+                                "result": "ok",
+                            },
+                        ],
+                    }
+                ]
+            }
+        },
+    }
+    loaded_meta = quantify_benchmark_report(
+        report_with_meta, ground_truths={"m1": "12"}
+    )
+    assert len(loaded_meta) == 1
+    assert loaded_meta[0].to_summary_row()["model"] == "claude-opus-test"
+    assert loaded_meta[0].domain == "samplemath"
+
+    # 7. Bitwise zero-leakage neutrality: swapping ground truth NEVER alters posteriors!
+    base_doc = {
+        "trace_id": "neutral_check",
+        "domain": "stargazer",
+        "actions": [
+            {
+                "step": 1,
+                "tool": "fit_kepler",
+                "arguments": {"n_planets": 1},
+                "result": "BIC = 310.0",
+            },
+            {
+                "step": 2,
+                "tool": "fit_kepler",
+                "arguments": {"n_planets": 2},
+                "result": "BIC = 290.0",
+            },
+            {
+                "step": 3,
+                "tool": "submit_answer",
+                "arguments": {"answer": "2 planets"},
+                "result": "ok",
+            },
+        ],
+    }
+    t_gt1 = quantify_trace(base_doc, correct_answer="1 planet", verify=True)
+    t_gt2 = quantify_trace(base_doc, correct_answer="2 planets", verify=True)
+    t_gt0 = quantify_trace(base_doc, correct_answer=None, verify=True)
+    assert t_gt1.candidates == t_gt2.candidates == t_gt0.candidates
+    for s1, s2, s0 in zip(t_gt1.steps, t_gt2.steps, t_gt0.steps, strict=True):
+        assert s1.posteriors == s2.posteriors == s0.posteriors
+        assert s1.delta_ell == s2.delta_ell == s0.delta_ell
+        assert s1.entropy_bits == s2.entropy_bits == s0.entropy_bits
+        assert s1.p_peak == s2.p_peak == s0.p_peak

@@ -403,32 +403,57 @@ def quantify_trace(
 
 
 def quantify_benchmark_report(
-    report_or_path: Mapping[str, Any] | str | Path,
+    report_or_path: Mapping[str, Any] | Sequence[Mapping[str, Any]] | str | Path,
     *,
     ground_truths: Mapping[str, str] | None = None,
     domain: str | None = None,
     falsification_weight: float | None = None,
     verify: bool = True,
 ) -> list[SupportTrajectory]:
-    """Quantify support trajectories for every trial inside a saved ``BenchmarkResult`` JSON."""
-    doc = (
+    """Quantify support trajectories from a BenchmarkResult, trace list, or single trace."""
+    doc: Any = (
         json.loads(Path(report_or_path).read_text(encoding="utf-8"))
         if isinstance(report_or_path, str | Path)
         else report_or_path
     )
+    gt_map = dict(ground_truths or {})
     trajectories: list[SupportTrajectory] = []
+
+    if isinstance(doc, list):
+        for item in doc:
+            if not isinstance(item, Mapping):
+                continue
+            tid = str(item.get("task_id") or item.get("task") or "")
+            trajectories.append(
+                quantify_trace(
+                    item,
+                    domain=domain,
+                    correct_answer=gt_map.get(tid),
+                    falsification_weight=falsification_weight,
+                    verify=verify,
+                )
+            )
+        return trajectories
+
     task_results = doc.get("task_results") if isinstance(doc, Mapping) else None
     if not isinstance(task_results, Mapping):
+        tid = (
+            str(doc.get("task_id") or doc.get("task") or "")
+            if isinstance(doc, Mapping)
+            else ""
+        )
         return [
             quantify_trace(
                 doc,
                 domain=domain,
+                correct_answer=gt_map.get(tid),
                 falsification_weight=falsification_weight,
                 verify=verify,
             )
         ]
 
-    gt_map = dict(ground_truths or {})
+    report_defaults = _extract_extra_metadata(doc)
+    report_env = doc.get("environment") or doc.get("domain")
     for task_id, entry in task_results.items():
         if not isinstance(entry, Mapping):
             continue
@@ -438,13 +463,22 @@ def quantify_benchmark_report(
                 trial.get("messages") or trial.get("actions")
             ):
                 continue
-            enriched = {**trial, "task_id": trial.get("task_id") or task_id}
+            enriched: dict[str, Any] = {
+                **trial,
+                "task_id": trial.get("task_id") or task_id,
+            }
+            if report_env and not (
+                enriched.get("domain") or enriched.get("environment")
+            ):
+                enriched["environment"] = report_env
+            merged_meta = {**report_defaults, **_extract_extra_metadata(trial)}
             trajectories.append(
                 quantify_trace(
                     enriched,
                     domain=domain,
                     correct_answer=gt_map.get(str(task_id)),
                     falsification_weight=falsification_weight,
+                    metadata=merged_meta,
                     verify=verify,
                 )
             )

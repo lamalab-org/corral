@@ -300,7 +300,7 @@ def write_jsonl(rows: Sequence[Mapping[str, Any]], path: str | Path) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8") as fh:
         for row in rows:
-            fh.write(json.dumps(dict(row), ensure_ascii=False) + "\n")
+            fh.write(json.dumps(dict(row), ensure_ascii=False, allow_nan=False) + "\n")
     return out
 
 
@@ -357,7 +357,8 @@ def export_support_tables(
         "traces": trace_rows,
     }
     summary_path.write_text(
-        json.dumps(summary_payload, indent=2, ensure_ascii=False) + "\n",
+        json.dumps(summary_payload, indent=2, ensure_ascii=False, allow_nan=False)
+        + "\n",
         encoding="utf-8",
     )
     written["summary_json"] = summary_path

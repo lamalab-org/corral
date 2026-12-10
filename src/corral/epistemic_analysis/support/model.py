@@ -486,7 +486,10 @@ class NeutralObserver:
         )
 
         scales_seen: set[EvidenceScale] = set()
+        prev_step_num = 0
         for obs in actions:
+            step_num = obs.step if obs.step > prev_step_num else prev_step_num + 1
+            prev_step_num = step_num
             update = self.domain.score_action(obs, candidates, state)
             test_kind = (
                 update.test_kind if update.test_kind in TEST_KINDS else "empirical"
@@ -533,7 +536,7 @@ class NeutralObserver:
 
             raw_steps.append(
                 (
-                    obs.step,
+                    step_num,
                     obs.tool,
                     update.step_label or obs.step_label or obs.tool,
                     test_kind,
@@ -667,18 +670,38 @@ def verify_invariants(trajectory: SupportTrajectory) -> list[str]:
             )
 
     prev_post = step0.posteriors
+    prev_step = -1
     any_hard_fail = False
+    is_multi = trajectory.mode == "bernoulli"
+    h0_exact = entropy_bits(list(step0.posteriors.values()), multi=is_multi)
     for st in trajectory.steps:
+        if st.step <= prev_step:
+            violations.append(
+                f"Step indices must be strictly increasing: got {st.step} after {prev_step}."
+            )
+        prev_step = st.step
         probs = list(st.posteriors.values())
-        if any(p < -1e-9 or p > 1.0 + 1e-9 for p in probs):
-            violations.append(f"Step {st.step}: posterior outside [0, 1].")
+        if any(not math.isfinite(p) or p < -1e-9 or p > 1.0 + 1e-9 for p in probs):
+            violations.append(
+                f"Step {st.step}: posterior outside [0, 1] or non-finite."
+            )
         # (i) Every single-answer step sums strictly to 100%.
-        if trajectory.mode == "categorical":
+        if not is_multi:
             total = sum(probs)
             if abs(total - 1.0) > 1e-4:
                 violations.append(
                     f"Step {st.step}: categorical posteriors sum to {total:.6f} != 1.0."
                 )
+        exact_h = entropy_bits(probs, multi=is_multi)
+        if abs(st.entropy_bits - exact_h) > 1e-3:
+            violations.append(
+                f"Step {st.step}: entropy_bits={st.entropy_bits:.6f} != exact {exact_h:.6f}."
+            )
+        expected_ig = max(0.0, h0_exact - exact_h)
+        if abs(st.ig_bits - expected_ig) > 1e-3:
+            violations.append(
+                f"Step {st.step}: ig_bits={st.ig_bits:.6f} != exact {expected_ig:.6f}."
+            )
         if st.step == 0:
             continue
         if st.hard_feasibility_failure:

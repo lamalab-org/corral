@@ -11,6 +11,7 @@ zero-leakage ``DomainObserver``:
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import json
 import math
@@ -98,8 +99,10 @@ def _route_signature(route_obj_or_str: Any) -> str | None:
     """Canonical signature for a retrosynthesis JSON route or template ID."""
     if route_obj_or_str is None:
         return None
-    if isinstance(route_obj_or_str, int | float):
-        return f"tpl:{int(route_obj_or_str)}"
+    if isinstance(route_obj_or_str, int | float) and not isinstance(
+        route_obj_or_str, bool
+    ):
+        return f"route:{int(route_obj_or_str)}"
     if isinstance(route_obj_or_str, str):
         raw = route_obj_or_str.strip()
         if not raw:
@@ -111,7 +114,7 @@ def _route_signature(route_obj_or_str: Any) -> str | None:
         if tids:
             return "route:" + "+".join(tids)
         if re.fullmatch(r"\d+", raw):
-            return f"tpl:{raw}"
+            return f"route:{raw}"
         return f"route:{raw[:64]}"
     if isinstance(route_obj_or_str, dict):
         tids: list[str] = []
@@ -315,14 +318,39 @@ class RetrosynthesisObserver:
         if tool == "verify_route":
             sig = _route_signature(action.arguments.get("route"))
             cids = self._matching_candidate_ids(sig, state)
-            failed = (
-                res_low.startswith(("(false", "false"))
-                or '"valid": false' in res_low
-                or "invalid" in res_low
-            )
-            passed = not failed and (
-                res_low.startswith(("(true", "true")) or '"valid": true' in res_low
-            )
+            parsed_verdict: bool | None = None
+            for loader in (json.loads, ast.literal_eval):
+                try:
+                    parsed = loader(res_strip)
+                except Exception:
+                    continue
+                if isinstance(parsed, bool):
+                    parsed_verdict = parsed
+                    break
+                if (
+                    isinstance(parsed, tuple | list)
+                    and parsed
+                    and isinstance(parsed[0], bool)
+                ):
+                    parsed_verdict = parsed[0]
+                    break
+                if isinstance(parsed, dict) and isinstance(parsed.get("valid"), bool):
+                    parsed_verdict = parsed["valid"]
+                    break
+            if parsed_verdict is not None:
+                passed = parsed_verdict
+                failed = not parsed_verdict
+            else:
+                failed = (
+                    res_low.startswith(("(false", "false"))
+                    or '"valid": false' in res_low
+                    or "'valid': false" in res_low
+                )
+                passed = not failed and (
+                    res_low.startswith(("(true", "true"))
+                    or '"valid": true' in res_low
+                    or "'valid': true" in res_low
+                )
             if failed:
                 deltas = dict.fromkeys(cids, -4.8)
                 return EvidenceUpdate(
@@ -426,6 +454,13 @@ _MD_VALUE_RE = re.compile(
 )
 
 
+_MD_FATAL_RE = re.compile(
+    r"(?:\btraceback\b|\blost atoms\b|\bsegmentation fault\b|\blammps error\b|"
+    r"\bfatal error\b|\bexited with (?:code|status)\s+[1-9]\d*|\bnan\b)",
+    re.IGNORECASE,
+)
+
+
 class CorralMdObserver:
     """Neutral observer for ``tasks/corral_md``.
 
@@ -447,12 +482,10 @@ class CorralMdObserver:
     def _extract_values(self, text: str) -> list[float]:
         vals: list[float] = []
         for m in _MD_VALUE_RE.finditer(text or ""):
-            try:
+            with contextlib.suppress(ValueError):
                 v = float(m.group(1))
                 if math.isfinite(v):
                     vals.append(v)
-            except ValueError:
-                pass
         if not vals:
             parsed = _try_parse_json(text or "")
             if isinstance(parsed, dict):
@@ -587,10 +620,7 @@ class CorralMdObserver:
         res_low = action.result.lower()
 
         if tool in _MD_SIM_TOOLS:
-            if any(
-                err in res_low
-                for err in ("error", "lost atoms", "nan", "failed", "traceback")
-            ):
+            if _MD_FATAL_RE.search(res_low):
                 return EvidenceUpdate(
                     "error", {}, f"{action.tool} failed / diverged (Delta_ell = 0)"
                 )
@@ -921,8 +951,12 @@ class AfmObserver:
                     scale="zero_evidence",
                 )
             vals = list(mets.values())
-            # Blank Z-Axis channel safeguard (all-zero height image refutes 0.0 nm claims!).
-            if all(abs(v) < 1e-12 for v in vals):
+            roughness_vals = [
+                v for k, v in mets.items() if "rough" in k or k in {"rq", "ra"}
+            ]
+            # Blank Z-Axis channel safeguard: all-zero topography roughness refutes 0.0 nm claims
+            # (signed average_friction can legitimately sit near 0.0 V on symmetric scans).
+            if roughness_vals and all(abs(v) < 1e-12 for v in roughness_vals):
                 deltas = {
                     cid: -4.2 for mval, cid in state["metric_cands"] if abs(mval) < 1e-9
                 }

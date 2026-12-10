@@ -101,24 +101,66 @@ def parse_h1_peaks(text: str) -> list[float]:
     return sorted(nums, reverse=True)
 
 
-def nmr_peak_mae(exp: Sequence[float], sim: Sequence[float]) -> float | None:
-    """Mean absolute error (ppm) between sorted experimental and simulated peaks."""
+def nmr_peak_mae(
+    exp: Sequence[float],
+    sim: Sequence[float],
+    *,
+    unmatched_penalty_ppm: float = 2.5,
+) -> float | None:
+    """Mean absolute error (ppm) between sorted experimental and simulated peaks.
+
+    When both spectra have the same peak count, pairs peaks 1-to-1 in descending
+    order (exact 1D Wasserstein-1 distance). When peak counts differ (missing or
+    extra resonances), computes the globally optimal order-preserving injective
+    matching via O(m * n) dynamic programming and adds ``unmatched_penalty_ppm``
+    for each unmatched peak so incomplete spectra can never score an exact 0.0
+    MAE match.
+    """
     if not exp or not sim:
         return None
-    n = min(len(exp), len(sim))
-    return sum(abs(exp[i] - sim[i]) for i in range(n)) / n
+    a = sorted((float(x) for x in exp), reverse=True)
+    b = sorted((float(x) for x in sim), reverse=True)
+    if len(a) == len(b):
+        return sum(abs(x - y) for x, y in zip(a, b, strict=True)) / len(a)
+
+    # Order-preserving optimal assignment of the shorter list into the longer list.
+    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+    m, n = len(short), len(long_)
+    inf = float("inf")
+    # dp[j] = min cost to match short[:i] into long_[:j]
+    dp = [0.0] * (n + 1)
+    for i in range(1, m + 1):
+        new_dp = [inf] * (n + 1)
+        si = short[i - 1]
+        for j in range(i, n - (m - i) + 1):
+            skip = new_dp[j - 1]
+            take = dp[j - 1] + abs(si - long_[j - 1])
+            new_dp[j] = take if take < skip else skip
+        dp = new_dp
+    matched_cost = dp[n]
+    unmatched = n - m
+    return (matched_cost + unmatched * max(0.0, float(unmatched_penalty_ppm))) / n
+
+
+def _try_parse_mapping(text: str) -> dict[str, str] | None:
+    try:
+        parsed = json.loads(text)
+    except Exception:
+        try:
+            parsed = ast.literal_eval(text)
+        except Exception:
+            return None
+    if isinstance(parsed, dict):
+        return {str(k): str(v) for k, v in parsed.items()}
+    return None
 
 
 def _parse_sim_spectra_dict(result: str) -> dict[str, str]:
     if not result:
         return {}
-    for loader in (json.loads, ast.literal_eval):
-        try:
-            parsed = loader(result)
-            if isinstance(parsed, dict):
-                return {str(k): str(v) for k, v in parsed.items()}
-        except Exception:
-            pass
+    parsed = _try_parse_mapping(result)
+    if parsed is not None:
+        return parsed
     return {"c13_nmr": result, "h_nmr": result}
 
 
@@ -661,11 +703,21 @@ def _parse_circuit_edges(raw: Any) -> list[tuple[str, str, float]]:
             u = item.get("node1") or item.get("u") or item.get("from") or item.get("a")
             v = item.get("node2") or item.get("v") or item.get("to") or item.get("b")
             r = item.get("resistance") or item.get("r") or item.get("value")
-            if u is not None and v is not None and isinstance(r, int | float):
+            if (
+                u is not None
+                and v is not None
+                and isinstance(r, int | float)
+                and not isinstance(r, bool)
+                and math.isfinite(r)
+            ):
                 edges.append((str(u), str(v), float(r)))
         elif isinstance(item, list | tuple) and len(item) >= 3:
             u, v, r = item[0], item[1], item[2]
-            if isinstance(r, int | float):
+            if (
+                isinstance(r, int | float)
+                and not isinstance(r, bool)
+                and math.isfinite(r)
+            ):
                 edges.append((str(u), str(v), float(r)))
     return edges
 
@@ -927,6 +979,19 @@ _FLAME_CONTAMINATING_REAGENTS = (
 )
 
 
+def _has_token(text: str, token: str) -> bool:
+    """Case-insensitive token match preventing substring false positives (e.g. 'ki' in 'alkali')."""
+    return bool(
+        re.search(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", text, re.IGNORECASE)
+    )
+
+
+_NEGATIVE_OBS_RE = re.compile(
+    r"(?:\bno\s+(?:red|color|colour|change|precipitate|reaction|visible)\b|\bcolorless\b|\bnegative\b|\bdoes not\b|\babsent\b)",
+    re.IGNORECASE,
+)
+
+
 class WetLabObserver:
     """Per-ion Bernoulli mixture observer for Qualitative Inorganic Analysis.
 
@@ -1041,20 +1106,42 @@ class WetLabObserver:
             return EvidenceUpdate("error", {}, "Tool/label error (Delta_ell = 0)")
         if tool in {"possible_cations", "get_available_reagents", "check_inventory"}:
             return EvidenceUpdate("lookup", {}, f"Bench lookup {tool} (Delta_ell = 0)")
-        if tool == "filter_solution":
-            src = str(args.get("label") or "sample")
+        if tool in {
+            "filter_solution",
+            "create_aliquot",
+            "split_solution",
+            "transfer_solution",
+            "decant",
+        }:
+            src = str(
+                args.get("label")
+                or args.get("source")
+                or args.get("from_label")
+                or "sample"
+            )
             prov = state["aliquot_reagents"]
             inherited = set(prov.get(src, set()))
-            for derived in (
-                str(args.get("filtrate_label") or f"{src}_filtrate"),
-                str(args.get("precipitate_label") or f"{src}_precipitate"),
-            ):
+            derived_labels = [
+                str(args.get(k))
+                for k in (
+                    "filtrate_label",
+                    "precipitate_label",
+                    "new_label",
+                    "output_label",
+                    "name",
+                    "target",
+                )
+                if args.get(k)
+            ]
+            if tool == "filter_solution" and not derived_labels:
+                derived_labels = [f"{src}_filtrate", f"{src}_precipitate"]
+            for derived in derived_labels:
                 prov[derived] = set(inherited)
             return EvidenceUpdate(
                 "preparation",
                 {},
-                f"Filtered '{src}' (Delta_ell = 0)",
-                step_label="Filter",
+                f"Prepared/transferred aliquot from '{src}' (Delta_ell = 0)",
+                step_label="Filter" if tool == "filter_solution" else tool,
             )
 
         reagent = str(
@@ -1149,7 +1236,7 @@ class WetLabObserver:
         label = reagent or tool
         summary = f"Bench reaction {label}"
 
-        if "hcl" in r_low:
+        if _has_token(r_low, "hcl"):
             if "no precipitate" in res_low:
                 for ion in ("Ag+", "Hg2+2", "Pb+2"):
                     if ion in ions_set:
@@ -1164,7 +1251,7 @@ class WetLabObserver:
                 summary = (
                     "White chloride precipitate supports Group I (Ag+, Pb+2, Hg2+2)"
                 )
-        elif "nh3" in r_low:
+        elif _has_token(r_low, "nh3"):
             if "precipitate" in source.lower() and (
                 "persists" in res_low or "does not dissolve" in res_low
             ):
@@ -1191,14 +1278,14 @@ class WetLabObserver:
             if "red" in res_low and "Fe+3" in ions_set:
                 deltas["Fe+3"] = 4.2
                 summary = "Blood-red [Fe(SCN)]2+ confirms Fe+3"
-            elif "no" in res_low and "Fe+3" in ions_set:
+            elif _NEGATIVE_OBS_RE.search(res_low) and "Fe+3" in ions_set:
                 deltas["Fe+3"] = 0.8 * fw
                 summary = "Negative thiocyanate test rules out Fe+3"
         elif "c2o4" in r_low or "oxalate" in r_low:
             if "white" in res_low and "precipitate" in res_low and "Ca+2" in ions_set:
                 deltas["Ca+2"] = 3.2
                 summary = "White CaC2O4 precipitate confirms Ca+2"
-        elif "dmg" in r_low:
+        elif _has_token(r_low, "dmg"):
             if "red" in res_low or "pink" in res_low or "crimson" in res_low:
                 if "Ni+2" in ions_set:
                     deltas["Ni+2"] = 4.5
@@ -1211,7 +1298,7 @@ class WetLabObserver:
                 if "Ni+2" in ions_set:
                     deltas["Ni+2"] = 0.76 * fw
                 summary = "Negative DMG test rules out Ni+2"
-        elif "nh4i" in r_low or "ki" in r_low:
+        elif _has_token(r_low, "nh4i") or _has_token(r_low, "ki"):
             if "yellow" in res_low and "red" not in res_low and "orange" not in res_low:
                 if "Pb+2" in ions_set:
                     deltas["Pb+2"] = 1.6
@@ -1222,7 +1309,7 @@ class WetLabObserver:
                 if "Hg+2" in ions_set:
                     deltas["Hg+2"] = 3.5
                 summary = "Orange-red HgI2 supports Hg+2"
-        elif "h2s" in r_low:
+        elif _has_token(r_low, "h2s"):
             if "no precipitate" in res_low:
                 for ion in ("Hg+2", "Cu+2", "Cd+2", "Pb+2", "Ag+"):
                     if ion in ions_set:
@@ -1265,7 +1352,7 @@ class WetLabObserver:
                 if "Zn+2" in ions_set:
                     deltas["Zn+2"] = 0.8
                 summary = "Alkaline sulfide precipitate raises Group III cations"
-        elif "koh" in r_low and "precipitate" in res_low:
+        elif _has_token(r_low, "koh") and "precipitate" in res_low:
             for ion in ("Mn+2", "Fe+2", "Co+2", "Ni+2", "Mg+2"):
                 if ion in ions_set:
                     deltas[ion] = 0.7
