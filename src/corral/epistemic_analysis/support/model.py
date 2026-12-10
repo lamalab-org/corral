@@ -218,6 +218,18 @@ class SupportTrajectory:
             "ig_bits": [s.ig_bits for s in self.steps],
         }
 
+    def to_summary_row(self) -> dict[str, Any]:
+        """Return one flat, CSV/DataFrame-ready summary row for this trace."""
+        from .tables import trajectory_to_summary_row
+
+        return trajectory_to_summary_row(self)
+
+    def to_step_rows(self) -> list[dict[str, Any]]:
+        """Return flat, CSV/DataFrame-ready per-step rows for easy custom plotting."""
+        from .tables import trajectory_to_step_rows
+
+        return trajectory_to_step_rows(self)
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize trajectory and summary diagnostics to plain JSON-safe types."""
         return {
@@ -355,22 +367,29 @@ class NeutralObserver:
         metadata: Mapping[str, Any] | None = None,
         verify: bool = True,
     ) -> SupportTrajectory:
-        # 1. Extract final submitted answer strictly from the last submit_answer action
-        #    if not supplied explicitly.
+        # 1. Extract final submitted answer strictly from the last submit_answer
+        #    (or inference_opt submit_policy) action if not supplied explicitly.
         submission_step: int | None = None
-        if submitted_answer is None:
-            for obs in actions:
-                if obs.tool == "submit_answer":
+        policy_submitted: str | None = None
+        for obs in actions:
+            if obs.tool == "submit_policy":
+                pp = obs.arguments.get("policy_path")
+                if isinstance(pp, str) and pp.strip():
+                    policy_submitted = pp.strip()
+                submission_step = obs.step
+            elif obs.tool == "submit_answer":
+                if submitted_answer is None:
                     ans = obs.arguments.get("answer")
                     if isinstance(ans, str) and ans.strip():
                         submitted_answer = ans.strip()
                     elif ans is not None:
                         submitted_answer = str(ans).strip()
-                    submission_step = obs.step
-        else:
-            for obs in actions:
-                if obs.tool == "submit_answer":
-                    submission_step = obs.step
+                submission_step = obs.step
+        if policy_submitted and (
+            not submitted_answer
+            or submitted_answer.strip().lower() in {"submission.json", "submitted"}
+        ):
+            submitted_answer = policy_submitted
 
         # 2. Build candidate menu strictly from public trace actions & submission
         #    (ground truth NEVER enters candidate construction or Delta_ell).

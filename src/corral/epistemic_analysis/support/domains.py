@@ -455,7 +455,12 @@ class BicObserver:
             )
         if action.is_error or _is_answer_key_shortcut(action):
             return EvidenceUpdate("error", {}, "Tool error or shortcut (Delta_ell = 0)")
-        if tool in {"validate_fit", "validate_submission", "check_format"}:
+        if tool in {
+            "validate_fit",
+            "validate_submission",
+            "validate_model_syntax",
+            "check_format",
+        }:
             return EvidenceUpdate(
                 "structural_check",
                 {},
@@ -1465,8 +1470,22 @@ class GenericDomainObserver:
 
 
 # ---------------------------------------------------------------------------
-# Auto-detection & Registry
+# Auto-detection & Registry (all 10 Corral environments + generic fallback)
 # ---------------------------------------------------------------------------
+
+SUPPORTED_DOMAINS: tuple[str, ...] = (
+    "wetlab",
+    "spectra_elucidation",
+    "stargazer",
+    "psychometrics",
+    "resistor_network",
+    "retrosynthesis",
+    "corral_md",
+    "afm",
+    "inference_opt",
+    "samplemath",
+    "generic",
+)
 
 
 def detect_domain(
@@ -1483,16 +1502,25 @@ def detect_domain(
             return "spectra_elucidation"
         if "stargazer" in h or "planet" in h or "exoplanet" in h:
             return "stargazer"
-        if "psychometr" in h or "bifactor" in h:
+        if "psychometr" in h or "bifactor" in h or "psy_" in h:
             return "psychometrics"
         if "resistor" in h or "circuit" in h:
             return "resistor_network"
         if "retro" in h:
             return "retrosynthesis"
-        if "md" in h or "molecular_dynamics" in h:
+        if "inference_opt" in h or "inference-opt" in h or "policy_opt" in h:
+            return "inference_opt"
+        if (
+            "corral_md" in h
+            or "corral-md" in h
+            or "molecular_dynamics" in h
+            or re.search(r"(?:^|[_/-])md(?:$|[_/-])", h)
+        ):
             return "corral_md"
-        if "afm" in h:
+        if "afm" in h or "nanosurf" in h:
             return "afm"
+        if "samplemath" in h:
+            return "samplemath"
 
     tools = {a.tool.lower() for a in actions}
     if tools & {
@@ -1517,6 +1545,46 @@ def detect_domain(
         "measure_resistance",
     }:
         return "resistor_network"
+    if tools & {
+        "apply_template",
+        "verify_step",
+        "verify_route",
+        "search_template_catalog_by_criteria",
+        "check_smiles_reaction_template_matching",
+        "is_buyable",
+    }:
+        return "retrosynthesis"
+    if tools & {
+        "evaluate_candidate",
+        "submit_policy",
+        "dry_run_policy",
+        "get_baseline",
+        "reveal_examples",
+        "query_student",
+        "inspect_failures",
+    }:
+        return "inference_opt"
+    if tools & {
+        "image_analyzer",
+        "scan_grain_area",
+        "visualize_grain_boxes",
+        "image_optimizer",
+        "document_retrieval",
+    }:
+        return "afm"
+    if tools & {
+        "run_lammps",
+        "run_verified_md",
+        "convert_structure_to_lammps_data",
+        "get_potential_metadata",
+        "get_structure_from_mp_text",
+        "get_nth_run_log",
+    }:
+        return "corral_md"
+    if tools & {"calculator", "percentage_calculator", "unit_converter"}:
+        return "samplemath"
+    if "validate_model_syntax" in tools:
+        return "psychometrics"
     joined = " ".join(a.tool + " " + a.result[:200] for a in actions).lower()
     if "validate_fit" in tools or ("planet" in joined and "bic" in joined):
         return "stargazer"
@@ -1530,8 +1598,16 @@ def get_domain_observer(
     *,
     falsification_weight: float | None = None,
 ) -> Any:
-    """Instantiate the appropriate ``DomainObserver`` for ``domain``."""
-    key = domain.lower().strip()
+    """Instantiate the appropriate ``DomainObserver`` for any Corral environment."""
+    from .extra_domains import (
+        AfmObserver,
+        CorralMdObserver,
+        InferenceOptObserver,
+        RetrosynthesisObserver,
+        SampleMathObserver,
+    )
+
+    key = domain.lower().strip().replace("-", "_")
     if key == "wetlab":
         return (
             WetLabObserver(falsification_weight=falsification_weight)
@@ -1546,11 +1622,22 @@ def get_domain_observer(
         return BicObserver(sub_domain="psychometrics")
     if key in {"resistor", "resistor_network"}:
         return ResistorObserver()
+    if key == "retrosynthesis":
+        return RetrosynthesisObserver()
+    if key in {"corral_md", "md"}:
+        return CorralMdObserver()
+    if key == "afm":
+        return AfmObserver()
+    if key == "inference_opt":
+        return InferenceOptObserver()
+    if key == "samplemath":
+        return SampleMathObserver()
     return GenericDomainObserver(domain_name=key or "generic")
 
 
 __all__ = [
     "DEFAULT_WETLAB_CATIONS",
+    "SUPPORTED_DOMAINS",
     "BicObserver",
     "GenericDomainObserver",
     "ResistorObserver",

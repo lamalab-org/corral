@@ -1,4 +1,10 @@
-"""CLI to quantify Bayesian empirical support and render correct-vs-submitted SVG curves."""
+"""CLI to quantify Bayesian empirical support and export plot-ready CSV/JSONL/JSON tables.
+
+Emits tidy tabular data by default (``support_traces.csv``, ``support_steps.csv``,
+``support_steps_long.csv``, ``support_curves.csv``, ``support_summary.json``) ready
+for custom plotting in Matplotlib, Seaborn, Plotly, Altair, Polars, or R/ggplot2.
+Built-in SVG rendering is strictly opt-in via ``--plot-svg`` / ``--per-trace-svgs``.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +15,9 @@ import json
 from pathlib import Path
 
 from corral.epistemic_analysis.support import (
+    SUPPORTED_DOMAINS,
     aggregate_support_curves,
+    export_support_tables,
     quantify_benchmark_report,
     render_aggregate_curves_svg,
     render_trace_curve_svg,
@@ -26,7 +34,7 @@ def main() -> None:
     parser.add_argument(
         "--output-dir",
         required=True,
-        help="Directory where support_summary.json and SVG curves are written.",
+        help="Directory where plot-ready CSV/JSON tables (and optional SVGs) are written.",
     )
     parser.add_argument(
         "--ground-truths",
@@ -34,24 +42,45 @@ def main() -> None:
     )
     parser.add_argument(
         "--domain",
-        help="Optional domain override (wetlab, spectra_elucidation, stargazer, psychometrics, resistor_network, generic).",
+        help=f"Optional domain override ({', '.join(SUPPORTED_DOMAINS)}).",
     )
     parser.add_argument(
         "--group-by",
         choices=("outcome", "domain", "verdict"),
         default="outcome",
-        help="Cohort grouping for the aggregate correct-vs-submitted curve plot.",
+        help="Cohort grouping for support_curves.csv (and optional aggregate SVG).",
+    )
+    parser.add_argument(
+        "--n-grid",
+        type=int,
+        default=25,
+        help="Number of normalized progress points in [0, 1] for support_curves.csv.",
+    )
+    parser.add_argument(
+        "--jsonl",
+        action="store_true",
+        help="Also emit JSONL mirrors alongside CSV tables.",
+    )
+    parser.add_argument(
+        "--wide-curves",
+        action="store_true",
+        help="Write support_curves.csv in wide format instead of tidy long form.",
+    )
+    parser.add_argument(
+        "--plot-svg",
+        action="store_true",
+        help="Optionally render an aggregate SVG curve plot in addition to the data tables.",
     )
     parser.add_argument(
         "--band",
         choices=("iqr", "ci95"),
         default="iqr",
-        help="Uncertainty ribbon around aggregate mean curves.",
+        help="Uncertainty ribbon when --plot-svg is enabled.",
     )
     parser.add_argument(
         "--per-trace-svgs",
         action="store_true",
-        help="Also emit an individual Figure-8-style SVG curve for every trace.",
+        help="Optionally render an individual SVG curve for every trace.",
     )
     args = parser.parse_args()
 
@@ -80,28 +109,25 @@ def main() -> None:
         )
 
     out_dir = Path(args.output_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    agg = aggregate_support_curves(trajectories, group_by=args.group_by)
-
-    summary_path = out_dir / "support_summary.json"
-    summary_path.write_text(
-        json.dumps(
-            {
-                "trace_count": len(trajectories),
-                "groups": {k: v.to_dict() for k, v in agg.items()},
-                "trajectories": [t.to_dict() for t in trajectories],
-            },
-            indent=2,
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
+    written = export_support_tables(
+        trajectories,
+        out_dir,
+        group_by=args.group_by,
+        n_grid=args.n_grid,
+        write_jsonl_files=args.jsonl,
+        long_form_curves=not args.wide_curves,
     )
 
-    agg_svg_path = out_dir / "support_curves_aggregate.svg"
-    agg_svg_path.write_text(
-        render_aggregate_curves_svg(agg, band=args.band),
-        encoding="utf-8",
-    )
+    if args.plot_svg:
+        agg = aggregate_support_curves(
+            trajectories, group_by=args.group_by, n_grid=args.n_grid
+        )
+        agg_svg_path = out_dir / "support_curves_aggregate.svg"
+        agg_svg_path.write_text(
+            render_aggregate_curves_svg(agg, band=args.band),
+            encoding="utf-8",
+        )
+        written["aggregate_svg"] = agg_svg_path
 
     if args.per_trace_svgs:
         per_dir = out_dir / "traces"
@@ -113,10 +139,8 @@ def main() -> None:
                 render_trace_curve_svg(traj), encoding="utf-8"
             )
 
-    print(
-        f"Quantified {len(trajectories)} traces across {len(agg)} cohort(s); "
-        f"wrote {summary_path} and {agg_svg_path}"
-    )
+    files_str = ", ".join(p.name for p in written.values())
+    print(f"Quantified {len(trajectories)} traces; wrote {files_str} in {out_dir}")
 
 
 if __name__ == "__main__":

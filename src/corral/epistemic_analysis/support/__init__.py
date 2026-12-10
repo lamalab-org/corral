@@ -1,4 +1,4 @@
-"""Neutral-observer Bayesian empirical support quantification and curve plotting."""
+"""Neutral-observer Bayesian empirical support quantification & plot-ready exports."""
 
 from .curves import (
     CurvePointStats,
@@ -11,6 +11,7 @@ from .curves import (
 )
 from .domains import (
     DEFAULT_WETLAB_CATIONS,
+    SUPPORTED_DOMAINS,
     BicObserver,
     GenericDomainObserver,
     ResistorObserver,
@@ -24,6 +25,14 @@ from .domains import (
     parse_h1_peaks,
     solve_equivalent_resistance,
     spectra_log_bf,
+)
+from .extra_domains import (
+    AfmObserver,
+    CorralMdObserver,
+    InferenceOptObserver,
+    RetrosynthesisObserver,
+    SampleMathObserver,
+    inference_opt_log_bf,
 )
 from .extract import (
     extract_actions,
@@ -45,12 +54,27 @@ from .model import (
     VerdictKind,
     verify_invariants,
 )
+from .tables import (
+    aggregate_curves_to_rows,
+    export_support_tables,
+    to_dataframes,
+    trajectories_to_long_rows,
+    trajectories_to_step_rows,
+    trajectories_to_summary_rows,
+    trajectory_to_step_rows,
+    trajectory_to_summary_row,
+    write_csv,
+    write_jsonl,
+)
 
 __all__ = [
     "DEFAULT_WETLAB_CATIONS",
     "FLAT_PRIOR_EPSILON",
+    "SUPPORTED_DOMAINS",
+    "AfmObserver",
     "BicObserver",
     "Candidate",
+    "CorralMdObserver",
     "CurvePointStats",
     "DomainObserver",
     "EvidenceMode",
@@ -58,19 +82,25 @@ __all__ = [
     "EvidenceUpdate",
     "GenericDomainObserver",
     "GroupAggregateCurves",
+    "InferenceOptObserver",
     "NeutralObserver",
     "ResistorObserver",
+    "RetrosynthesisObserver",
+    "SampleMathObserver",
     "SpectraObserver",
     "SupportStep",
     "SupportTrajectory",
     "ToolObservation",
     "VerdictKind",
     "WetLabObserver",
+    "aggregate_curves_to_rows",
     "aggregate_support_curves",
     "bic_log_bf",
     "detect_domain",
+    "export_support_tables",
     "extract_actions",
     "get_domain_observer",
+    "inference_opt_log_bf",
     "nmr_peak_mae",
     "parse_c13_peaks",
     "parse_h1_peaks",
@@ -83,5 +113,13 @@ __all__ = [
     "sensitivity_sweep",
     "solve_equivalent_resistance",
     "spectra_log_bf",
+    "to_dataframes",
+    "trajectories_to_long_rows",
+    "trajectories_to_step_rows",
+    "trajectories_to_summary_rows",
+    "trajectory_to_step_rows",
+    "trajectory_to_summary_row",
     "verify_invariants",
+    "write_csv",
+    "write_jsonl",
 ]

@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import math
 import xml.etree.ElementTree as ET
+from typing import TYPE_CHECKING
 
 from corral.epistemic_analysis.support import (
+    SUPPORTED_DOMAINS,
+    aggregate_curves_to_rows,
     aggregate_support_curves,
     bic_log_bf,
+    export_support_tables,
+    get_domain_observer,
+    inference_opt_log_bf,
     quantify_benchmark_report,
     quantify_trace,
     render_aggregate_curves_svg,
@@ -16,8 +23,14 @@ from corral.epistemic_analysis.support import (
     sensitivity_sweep,
     solve_equivalent_resistance,
     spectra_log_bf,
+    trajectories_to_long_rows,
+    trajectories_to_step_rows,
+    trajectories_to_summary_rows,
     verify_invariants,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _wetlab_falsification_actions() -> list[dict]:
@@ -614,3 +627,381 @@ def test_aggregate_curves_svg_rendering_and_benchmark_report_loader():
     )
     assert len(loaded) == 1
     assert loaded[0].verdict == "ignored_evidence"
+
+
+def test_all_ten_corral_environments_have_dedicated_observers():
+    # Every benchmark environment in tasks/ has a dedicated observer (not GenericDomainObserver).
+    expected_envs = {
+        "wetlab",
+        "spectra_elucidation",
+        "stargazer",
+        "psychometrics",
+        "resistor_network",
+        "retrosynthesis",
+        "corral_md",
+        "afm",
+        "inference_opt",
+        "samplemath",
+    }
+    assert expected_envs.issubset(set(SUPPORTED_DOMAINS))
+    for env in expected_envs:
+        obs = get_domain_observer(env)
+        assert obs.name == env
+
+
+def test_retrosynthesis_corral_md_afm_inference_opt_and_samplemath_observers():
+    # 1. Retrosynthesis: empty apply_template () prunes template 69970 while verified 1914385 dominates.
+    retro = quantify_trace(
+        {
+            "trace_id": "retro_1",
+            "score": 0.0,
+            "correct_answer": "1914385",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "search_template_catalog_by_criteria",
+                    "arguments": {"fg": "amide"},
+                    "result": "Templates: 1914385, 69970",
+                },
+                {
+                    "step": 2,
+                    "tool": "apply_template",
+                    "arguments": {"template_id": "1914385"},
+                    "result": "(('CCO', 'CCBr'),)",
+                },
+                {
+                    "step": 3,
+                    "tool": "verify_step",
+                    "arguments": {"template_id": "1914385"},
+                    "result": "True",
+                },
+                {
+                    "step": 4,
+                    "tool": "apply_template",
+                    "arguments": {"template_id": "69970"},
+                    "result": "()",
+                },
+                {
+                    "step": 5,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "69970"},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert retro.domain == "retrosynthesis"
+    assert retro.steps[1].delta_ell == {}
+    assert retro.p_correct_final is not None
+    assert retro.p_submitted_final is not None
+    assert retro.p_correct_final > 0.85
+    assert retro.p_submitted_final < 0.05
+
+    # 2. Corral MD: real LAMMPS + MSD slope supports D=1.5e-8; zero-simulation trace stays flat!
+    md_good = quantify_trace(
+        {
+            "trace_id": "md_1",
+            "score": 1.0,
+            "correct_answer": "1.5e-8",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "get_potential_metadata",
+                    "arguments": {"file_path": "Si.tersoff"},
+                    "result": "Tersoff potential metadata",
+                },
+                {
+                    "step": 2,
+                    "tool": "run_lammps",
+                    "arguments": {"input_file": "in.si"},
+                    "result": "Loop time of 42.1 on 8 procs; wrote msd.dat",
+                },
+                {
+                    "step": 3,
+                    "tool": "execute_python_script",
+                    "arguments": {"script": "fit_msd.py"},
+                    "result": "Unwrapped Einstein fit: diffusion = 1.501e-8 m^2/s",
+                },
+                {
+                    "step": 4,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "1.5e-8"},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert md_good.domain == "corral_md"
+    assert md_good.steps[1].delta_ell == {}
+    assert md_good.p_correct_final is not None
+    assert md_good.p_correct_final > 0.85
+    assert md_good.deficit_at_submit == 0.0
+
+    # 3. AFM: Case C04 errors stay strictly flat prior; blank all-zero Z-Axis channel refutes 0.0 nm.
+    afm_c04 = quantify_trace(
+        {
+            "trace_id": "afm_c04",
+            "score": 0.0,
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "Image_Analyzer",
+                    "arguments": {"path": "/workspace/image1.nid"},
+                    "result": "Error: 'NoneType' object is not subscriptable",
+                },
+                {
+                    "step": 2,
+                    "tool": "Code_Executor",
+                    "arguments": {"code": "ls *.nid"},
+                    "result": "No NID scan exists",
+                },
+                {
+                    "step": 3,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "rms_roughness=31.52"},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert afm_c04.domain == "afm"
+    assert afm_c04.is_flat_prior is True
+    assert afm_c04.ig_final_bits == 0.0
+
+    afm_blank = quantify_trace(
+        {
+            "trace_id": "afm_blank",
+            "score": 0.0,
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "Image_Analyzer",
+                    "arguments": {"path": "/workspace/blank.nid"},
+                    "result": json.dumps(
+                        {
+                            "status": "Success",
+                            "rms_roughness": 0.0,
+                            "mean_roughness": 0.0,
+                        }
+                    ),
+                },
+                {
+                    "step": 2,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": '{"rms_roughness": 0.0}'},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert afm_blank.domain == "afm"
+    assert afm_blank.p_submitted_final is not None
+    assert afm_blank.p_submitted_final < 0.02
+
+    # 4. Inference Optimization: exact binomial LLR + submit_policy resolution (ignoring submission.json).
+    assert inference_opt_log_bf(0.80, 0.50, 30) > 4.0
+    assert inference_opt_log_bf(0.20, 0.50, 30) < -4.0
+    inf_opt = quantify_trace(
+        {
+            "trace_id": "inf_1",
+            "score": 0.0,
+            "correct_answer": "policy_v2",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "get_baseline",
+                    "arguments": {},
+                    "result": json.dumps({"baseline": 0.50}),
+                },
+                {
+                    "step": 2,
+                    "tool": "dry_run_policy",
+                    "arguments": {"policy_path": "policy_v1"},
+                    "result": json.dumps({"ok": True}),
+                },
+                {
+                    "step": 3,
+                    "tool": "evaluate_candidate",
+                    "arguments": {"policy_path": "policy_v1"},
+                    "result": json.dumps(
+                        {
+                            "run_id": "exp_001",
+                            "results": {
+                                "student_a": {
+                                    "accuracy": 0.30,
+                                    "baseline": 0.50,
+                                    "delta": -0.20,
+                                    "n_submitted": 30,
+                                    "n_crashed": 0,
+                                }
+                            },
+                        }
+                    ),
+                },
+                {
+                    "step": 4,
+                    "tool": "evaluate_candidate",
+                    "arguments": {"policy_path": "policy_v2"},
+                    "result": json.dumps(
+                        {
+                            "run_id": "exp_002",
+                            "results": {
+                                "student_a": {
+                                    "accuracy": 0.80,
+                                    "baseline": 0.50,
+                                    "delta": 0.30,
+                                    "n_submitted": 30,
+                                    "n_crashed": 0,
+                                }
+                            },
+                        }
+                    ),
+                },
+                {
+                    "step": 5,
+                    "tool": "submit_policy",
+                    "arguments": {"policy_path": "policy_v1"},
+                    "result": json.dumps(
+                        {"submitted": True, "policy_dir": "policy_v1"}
+                    ),
+                },
+                {
+                    "step": 6,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "submission.json"},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert inf_opt.domain == "inference_opt"
+    assert inf_opt.evidence_scale == "exact_formula"
+    # get_baseline and dry_run_policy add strictly 0 evidence.
+    assert inf_opt.steps[1].delta_ell == {}
+    assert inf_opt.steps[2].delta_ell == {}
+    assert inf_opt.submitted_answer == "policy_v1"
+    assert inf_opt.p_correct_final is not None
+    assert inf_opt.p_submitted_final is not None
+    assert inf_opt.p_correct_final > 0.95
+    assert inf_opt.p_submitted_final < 0.01
+
+    # 5. SampleMath: exact arithmetic computation supports 42 over uncomputed guess 99.
+    sm = quantify_trace(
+        {
+            "trace_id": "sm_1",
+            "score": 0.0,
+            "correct_answer": "42",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "calculator",
+                    "arguments": {"operation": "multiply", "x": 6, "y": 7},
+                    "result": "42.0",
+                },
+                {
+                    "step": 2,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "99"},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert sm.domain == "samplemath"
+    assert sm.evidence_scale == "exact_formula"
+    assert sm.p_correct_final is not None
+    assert sm.p_submitted_final is not None
+    assert sm.p_correct_final > 0.90
+    assert sm.p_submitted_final < 0.05
+
+
+def test_tidy_plot_ready_table_exports_without_rendering_plots(tmp_path: Path):
+    t1 = quantify_trace(
+        {
+            "trace_id": "wl_fail",
+            "task_id": "wet_1",
+            "domain": "wetlab",
+            "score": 0.0,
+            "correct_answer": "Ag+, Pb+2, Mn+2",
+            "metadata": {"model": "gpt-test", "trial": 2},
+            "actions": _wetlab_falsification_actions(),
+        }
+    )
+    t2 = quantify_trace(
+        {
+            "trace_id": "sm_pass",
+            "task_id": "sm_1",
+            "score": 1.0,
+            "correct_answer": "42",
+            "metadata": {"model": "gpt-test", "trial": 1},
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "calculator",
+                    "arguments": {"operation": "multiply", "x": 6, "y": 7},
+                    "result": "42.0",
+                },
+                {
+                    "step": 2,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "42"},
+                    "result": "ok",
+                },
+            ],
+        }
+    )
+
+    # Convenience methods on SupportTrajectory
+    srow = t1.to_summary_row()
+    assert srow["trace_id"] == "wl_fail"
+    assert srow["model"] == "gpt-test"
+    assert srow["passed"] is False
+
+    step_rows = t1.to_step_rows()
+    assert len(step_rows) == len(t1.steps)
+    # Section 7 discipline: deficit_at_submit is None for all t < T and exact at t == T.
+    assert all(r["deficit_at_submit"] is None for r in step_rows[:-1])
+    assert step_rows[-1]["deficit_at_submit"] is not None
+    assert step_rows[-1]["deficit_at_submit"] > 0.25
+
+    all_summary = trajectories_to_summary_rows([t1, t2])
+    all_steps = trajectories_to_step_rows([t1, t2])
+    all_long = trajectories_to_long_rows([t1, t2])
+    assert len(all_summary) == 2
+    assert len(all_steps) == len(t1.steps) + len(t2.steps)
+    assert {r["series"] for r in all_long} == {"p_correct", "p_submitted", "p_peak"}
+
+    agg = aggregate_support_curves([t1, t2], n_grid=11, group_by="outcome")
+    long_grid = aggregate_curves_to_rows(agg, long_form=True)
+    wide_grid = aggregate_curves_to_rows(agg, long_form=False)
+    assert len(long_grid) == 2 * 4 * 11
+    assert len(wide_grid) == 2 * 11
+    assert "p_correct_mean" in wide_grid[0]
+
+    # Data-first directory export: CSV + JSONL + JSON, zero SVGs emitted.
+    written = export_support_tables(
+        [t1, t2], tmp_path, group_by="outcome", n_grid=11, write_jsonl_files=True
+    )
+    assert set(written) == {
+        "traces_csv",
+        "steps_csv",
+        "steps_long_csv",
+        "curves_csv",
+        "traces_jsonl",
+        "steps_jsonl",
+        "curves_jsonl",
+        "summary_json",
+    }
+    assert list(tmp_path.glob("*.svg")) == []
+    with written["steps_csv"].open(encoding="utf-8") as fh:
+        parsed_steps = list(csv.DictReader(fh))
+    assert len(parsed_steps) == len(all_steps)
+    assert "p_correct" in parsed_steps[0]
+    assert "p_submitted" in parsed_steps[0]
+    assert "progress" in parsed_steps[0]

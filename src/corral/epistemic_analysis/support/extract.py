@@ -333,6 +333,31 @@ def _optional_float(value: Any) -> float | None:
     return None
 
 
+def _extract_extra_metadata(trace_or_doc: Any) -> dict[str, Any]:
+    """Extract scalar grouping/plotting metadata (model, agent, harness, trial, etc.)."""
+    extra: dict[str, Any] = {}
+    if isinstance(trace_or_doc, NormalizedTrace):
+        g = trace_or_doc.grouping
+        for attr in ("model", "agent", "harness", "level", "trial", "seed"):
+            val = getattr(g, attr, None)
+            if isinstance(val, str | int | float | bool):
+                extra[attr] = val
+        return extra
+    if isinstance(trace_or_doc, Mapping):
+        raw_meta = trace_or_doc.get("metadata")
+        if isinstance(raw_meta, Mapping):
+            for k, v in raw_meta.items():
+                if isinstance(v, str | int | float | bool) or v is None:
+                    extra[str(k)] = v
+        grouping = trace_or_doc.get("grouping")
+        for src in (grouping if isinstance(grouping, Mapping) else {}, trace_or_doc):
+            for key in ("model", "agent", "harness", "level", "trial", "seed"):
+                val = src.get(key)
+                if key not in extra and isinstance(val, str | int | float | bool):
+                    extra[key] = val
+    return extra
+
+
 def quantify_trace(
     trace_or_doc: Any,
     *,
@@ -343,6 +368,7 @@ def quantify_trace(
     mixture_size: int | None = None,
     falsification_weight: float | None = None,
     observer: DomainObserver | None = None,
+    metadata: Mapping[str, Any] | None = None,
     verify: bool = True,
 ) -> SupportTrajectory:
     """Compute a verified Bayesian empirical support trajectory for one Corral trace."""
@@ -353,6 +379,9 @@ def quantify_trace(
     trace_id, task_id, domain_hint, doc_correct, doc_score, doc_submitted = (
         _extract_metadata(trace_or_doc)
     )
+    merged_meta = _extract_extra_metadata(trace_or_doc)
+    if metadata:
+        merged_meta.update(metadata)
     resolved_domain = domain or detect_domain(actions, hint=domain_hint or task_id)
     domain_obs = observer or get_domain_observer(
         resolved_domain, falsification_weight=falsification_weight
@@ -368,6 +397,7 @@ def quantify_trace(
         correct_answer=correct_answer if correct_answer is not None else doc_correct,
         mixture_size=mixture_size,
         score=score if score is not None else doc_score,
+        metadata=merged_meta,
         verify=verify,
     )
 
