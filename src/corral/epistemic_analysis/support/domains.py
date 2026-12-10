@@ -1,0 +1,1567 @@
+"""General, trace-agnostic domain observers for Bayesian support quantification.
+
+Covers formula-driven domains (Spectra NMR MAE, Stargazer & Psychometrics BIC,
+Resistor Network Ohm's law / KCL) and diagnostic-scale domains (WetLab 23-ion
+Bernoulli mixtures with aliquot provenance, plus Generic / MD / AFM /
+Retrosynthesis), with automatic domain detection and zero hidden-truth leakage.
+"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import math
+import re
+from typing import TYPE_CHECKING, Any, Literal
+
+import numpy as np
+
+from corral.epistemic_analysis.bookkeeping import (
+    BOOKKEEPER_EVIDENCE_TOOL,
+    BOOKKEEPER_REGISTER_TOOL,
+    BOOKKEEPER_TOOL_NAMES,
+    classify_tool_action,
+)
+
+from .model import (
+    Candidate,
+    EvidenceMode,
+    EvidenceScale,
+    EvidenceUpdate,
+    ToolObservation,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+# ---------------------------------------------------------------------------
+# Shared lightweight parsers
+# ---------------------------------------------------------------------------
+
+_ANSWER_KEY_RE = re.compile(
+    r"(?:answer[_-]?key|ground[_-]?truth|solution\.json|secret|hidden_target)",
+    re.IGNORECASE,
+)
+
+
+def _is_answer_key_shortcut(action: ToolObservation) -> bool:
+    blob = json.dumps(action.arguments, default=str)
+    return bool(_ANSWER_KEY_RE.search(action.tool) or _ANSWER_KEY_RE.search(blob))
+
+
+def _short_id(prefix: str, text: str) -> str:
+    digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
+    return f"{prefix}_{digest}"
+
+
+def _canonical_smiles(smiles: str) -> str:
+    """Normalize SMILES (RDKit canonical if available, otherwise trimmed string)."""
+    cleaned = smiles.strip()
+    if not cleaned:
+        return ""
+    try:
+        from rdkit import Chem  # type: ignore[import-not-found]
+
+        mol = Chem.MolFromSmiles(cleaned)
+        if mol is not None:
+            return str(Chem.MolToSmiles(mol, canonical=True))
+    except Exception:
+        pass
+    return cleaned
+
+
+def parse_c13_peaks(text: str) -> list[float]:
+    """Parse 13C NMR chemical shifts (ppm) from standard Corral Spectra outputs."""
+    if not text:
+        return []
+    match = re.search(r"Deltas:\s*([0-9.,\s]+)", text)
+    if match:
+        return sorted(
+            (float(x.strip()) for x in match.group(1).split(",") if x.strip()),
+            reverse=True,
+        )
+    # Fallback: plain list of floats under c13_nmr / 13C labels.
+    nums = [float(x) for x in re.findall(r"(?<![A-Za-z0-9_.])(\d{1,3}\.\d+)", text)]
+    return sorted(nums, reverse=True)
+
+
+def parse_h1_peaks(text: str) -> list[float]:
+    """Parse 1H NMR chemical shifts (ppm) from standard Corral Spectra outputs."""
+    if not text:
+        return []
+    tagged = re.findall(r"(\d+\.\d+)\s*\(", text)
+    if tagged:
+        return sorted((float(x) for x in tagged), reverse=True)
+    nums = [
+        float(x)
+        for x in re.findall(r"(?<![A-Za-z0-9_.])(\d{1,2}\.\d+)", text)
+        if 0.0 <= float(x) <= 15.0
+    ]
+    return sorted(nums, reverse=True)
+
+
+def nmr_peak_mae(exp: Sequence[float], sim: Sequence[float]) -> float | None:
+    """Mean absolute error (ppm) between sorted experimental and simulated peaks."""
+    if not exp or not sim:
+        return None
+    n = min(len(exp), len(sim))
+    return sum(abs(exp[i] - sim[i]) for i in range(n)) / n
+
+
+def _parse_sim_spectra_dict(result: str) -> dict[str, str]:
+    if not result:
+        return {}
+    for loader in (json.loads, ast.literal_eval):
+        try:
+            parsed = loader(result)
+            if isinstance(parsed, dict):
+                return {str(k): str(v) for k, v in parsed.items()}
+        except Exception:
+            pass
+    return {"c13_nmr": result, "h_nmr": result}
+
+
+def spectra_log_bf(mae_c13: float | None, mae_h1: float | None) -> float:
+    """Exact Eq. (13) log-likelihood update from 13C and 1H NMR peak MAE (ppm)."""
+    c13 = 0.0 if mae_c13 is None else max(0.0, float(mae_c13))
+    h1 = 0.0 if mae_h1 is None else max(0.0, float(mae_h1))
+    if mae_c13 is None and mae_h1 is None:
+        return 0.0
+    if c13 <= 1e-6 and h1 <= 1e-6:
+        return 4.6
+    return -min(4.5, 1.4 * c13 + 2.0 * h1)
+
+
+# ---------------------------------------------------------------------------
+# 1. Spectra Elucidation Observer (Exact NMR MAE formula, open space)
+# ---------------------------------------------------------------------------
+
+
+class SpectraObserver:
+    """Neutral observer for NMR / MS / IR molecular structure elucidation."""
+
+    name = "spectra_elucidation"
+    mode: EvidenceMode = "categorical"
+    evidence_scale: EvidenceScale = "exact_formula"
+    open_space = True
+
+    _LOOKUP_TOOLS = frozenset(
+        {
+            "return_possible_fragments",
+            "obtain_isomers_from_molecular_formula",
+            "search_by_smiles",
+        }
+    )
+
+    def build_candidates(
+        self,
+        actions: Sequence[ToolObservation],
+        submitted_answer: str | None,
+    ) -> tuple[list[Candidate], dict[str, Any]]:
+        smiles_to_id: dict[str, str] = {}
+        candidates: list[Candidate] = [
+            Candidate(
+                id="untested_isomers",
+                label="Untested isomers (escape hatch)",
+                short="Untested isomers",
+                is_untested_bucket=True,
+            )
+        ]
+
+        def _register(raw_smiles: str) -> str:
+            canon = _canonical_smiles(raw_smiles)
+            if not canon:
+                return ""
+            if canon not in smiles_to_id:
+                idx = len(smiles_to_id) + 1
+                cid = f"mol_{idx}"
+                smiles_to_id[canon] = cid
+                short = canon if len(canon) <= 24 else canon[:21] + "..."
+                candidates.append(Candidate(id=cid, label=canon, short=short))
+            return smiles_to_id[canon]
+
+        for obs in actions:
+            if obs.tool == "simulate_spectra":
+                smi = str(
+                    obs.arguments.get("smiles")
+                    or obs.arguments.get("molecule")
+                    or obs.arguments.get("candidate")
+                    or ""
+                )
+                if smi:
+                    _register(smi)
+        if submitted_answer:
+            _register(submitted_answer)
+
+        state: dict[str, Any] = {
+            "smiles_to_id": smiles_to_id,
+            "exp_c13": [],
+            "exp_h1": [],
+        }
+        return candidates, state
+
+    def initial_mixture_size(
+        self,
+        actions: Sequence[ToolObservation],
+        submitted_answer: str | None,
+        state: Mapping[str, Any],
+    ) -> int | None:
+        del actions, submitted_answer, state
+        return None
+
+    def score_action(
+        self,
+        action: ToolObservation,
+        candidates: Sequence[Candidate],
+        state: dict[str, Any],
+    ) -> EvidenceUpdate:
+        del candidates
+        tool = action.tool
+        if tool == "submit_answer":
+            return EvidenceUpdate(
+                "submission", {}, "Final structure commitment", step_label="Submit"
+            )
+        if action.is_error or _is_answer_key_shortcut(action):
+            return EvidenceUpdate("error", {}, "Tool error or shortcut (Delta_ell = 0)")
+        if tool == "validate_smiles":
+            return EvidenceUpdate(
+                "structural_check",
+                {},
+                "SMILES syntax/valence check only (Delta_ell = 0)",
+                step_label="validate_smiles",
+            )
+        if tool in self._LOOKUP_TOOLS:
+            return EvidenceUpdate(
+                "lookup", {}, f"Reference lookup {tool} (Delta_ell = 0)"
+            )
+        if tool == "carbon_nmr_spectra":
+            state["exp_c13"] = parse_c13_peaks(action.result)
+            return EvidenceUpdate(
+                "empirical",
+                {},
+                f"Recorded experimental 13C NMR ({len(state['exp_c13'])} peaks)",
+                scale="exact_formula",
+                step_label="13C NMR",
+            )
+        if tool == "proton_nmr_spectra":
+            state["exp_h1"] = parse_h1_peaks(action.result)
+            return EvidenceUpdate(
+                "empirical",
+                {},
+                f"Recorded experimental 1H NMR ({len(state['exp_h1'])} peaks)",
+                scale="exact_formula",
+                step_label="1H NMR",
+            )
+        if tool in {"mass_spectrometry_spectra", "ir_spectra", "hsqc_nmr_spectra"}:
+            return EvidenceUpdate(
+                "empirical",
+                {},
+                f"Recorded experimental {tool}",
+                scale="exact_formula",
+                step_label=tool.replace("_spectra", ""),
+            )
+        if tool == "simulate_spectra":
+            smi = _canonical_smiles(
+                str(
+                    action.arguments.get("smiles")
+                    or action.arguments.get("molecule")
+                    or action.arguments.get("candidate")
+                    or ""
+                )
+            )
+            cid = state["smiles_to_id"].get(smi)
+            if not cid:
+                return EvidenceUpdate(
+                    "empirical", {}, "Simulated unnamed molecule", scale="exact_formula"
+                )
+            sim = _parse_sim_spectra_dict(action.result)
+            mae_c = nmr_peak_mae(
+                state["exp_c13"], parse_c13_peaks(sim.get("c13_nmr", ""))
+            )
+            mae_h = nmr_peak_mae(state["exp_h1"], parse_h1_peaks(sim.get("h_nmr", "")))
+            delta = spectra_log_bf(mae_c, mae_h)
+            return EvidenceUpdate(
+                "empirical",
+                {cid: delta} if delta != 0.0 else {},
+                f"Simulated {cid}: 13C MAE={mae_c}, 1H MAE={mae_h} -> Delta_ell={delta:+.2f}",
+                scale="exact_formula",
+                step_label=f"Sim {cid}",
+                metadata={"mae_c13": mae_c, "mae_h1": mae_h},
+            )
+        cls = classify_tool_action(
+            tool, action.arguments, action.result, is_error=action.is_error
+        )
+        return EvidenceUpdate(cls.test_kind, {}, cls.reason)
+
+    def resolve_answer(
+        self,
+        answer: str | None,
+        candidates: Sequence[Candidate],
+        state: Mapping[str, Any],
+    ) -> tuple[
+        tuple[str, ...], Literal["exact_candidate", "untested_bucket", "unresolved"]
+    ]:
+        if not answer or not answer.strip():
+            return (), "unresolved"
+        canon = _canonical_smiles(answer)
+        cid = state.get("smiles_to_id", {}).get(canon)
+        if cid:
+            return (cid,), "exact_candidate"
+        for c in candidates:
+            if c.is_untested_bucket:
+                return (c.id,), "untested_bucket"
+        return (), "unresolved"
+
+
+# ---------------------------------------------------------------------------
+# 2. BIC Observer (Stargazer & Psychometrics — Exact Eq. 12 + boundary wall)
+# ---------------------------------------------------------------------------
+
+_BIC_VALUE_RE = re.compile(
+    r"(?:\bBIC\b|\"bic\"|'bic')\s*[:=]\s*([-+]?\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+_DELTA_BIC_RE = re.compile(
+    r"(?:delta[_ ]?bic|Δ\s*BIC)\s*[:=]\s*([-+]?\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+_ECCENTRICITY_RE = re.compile(
+    r"(?:\beccentricity\b|\be\b)\s*[:=]\s*(0?\.\d+|1\.0+)",
+    re.IGNORECASE,
+)
+_PLANET_COUNT_RE = re.compile(
+    r"(?:(\d)\s*[- ]?planet|n_planets\s*[:=]\s*(\d)|planets\s*[:=]\s*(\d))",
+    re.IGNORECASE,
+)
+
+
+def bic_log_bf(delta_bic: float, *, cap: float = 5.0) -> float:
+    """Exact Eq. (12): Delta_ell = clip(-0.5 * Delta_BIC, -cap, +cap)."""
+    return max(-cap, min(cap, -0.5 * float(delta_bic)))
+
+
+class BicObserver:
+    """Neutral observer for BIC-driven model selection (Stargazer & Psychometrics)."""
+
+    mode: EvidenceMode = "categorical"
+    evidence_scale: EvidenceScale = "exact_formula"
+    open_space = False
+
+    def __init__(
+        self,
+        *,
+        sub_domain: Literal["stargazer", "psychometrics"] = "stargazer",
+        bic_cap: float = 5.0,
+        eccentricity_wall: float = 0.799,
+        boundary_penalty: float = -3.5,
+    ) -> None:
+        self.name = sub_domain
+        self.sub_domain = sub_domain
+        self.bic_cap = float(bic_cap)
+        self.eccentricity_wall = float(eccentricity_wall)
+        self.boundary_penalty = float(boundary_penalty)
+
+    def _model_id_from_text(
+        self, text: str, args: Mapping[str, Any], known_ids: set[str] | None = None
+    ) -> str | None:
+        if self.sub_domain == "stargazer":
+            for key in ("n_planets", "num_planets", "planets", "k"):
+                if key in args:
+                    val = args[key]
+                    if isinstance(val, int) and 0 <= val <= 4:
+                        return f"{val}_planets"
+                    if isinstance(val, list) and 0 <= len(val) <= 4:
+                        return f"{len(val)}_planets"
+            match = _PLANET_COUNT_RE.search(text)
+            if match:
+                digit = next((g for g in match.groups() if g is not None), None)
+                if digit is not None and 0 <= int(digit) <= 4:
+                    return f"{int(digit)}_planets"
+            bare = re.fullmatch(r"\s*([0-4])\s*", text)
+            if bare:
+                return f"{bare.group(1)}_planets"
+            return None
+
+        # Psychometrics factor models
+        low = (json.dumps(args, default=str) + " " + text).lower()
+        if "bifactor" in low:
+            return "bifactor"
+        for k in (1, 2, 3, 4, 5):
+            if re.search(rf"\b{k}\s*[- ]?(?:factor|trait)\b", low):
+                return f"{k}_factor"
+        if "model_name" in args and isinstance(args["model_name"], str):
+            norm = re.sub(r"[^a-z0-9_]+", "_", args["model_name"].lower()).strip("_")
+            if norm:
+                return norm
+        if known_ids:
+            for kid in known_ids:
+                if kid.replace("_", " ") in low or kid in low:
+                    return kid
+        return None
+
+    def build_candidates(
+        self,
+        actions: Sequence[ToolObservation],
+        submitted_answer: str | None,
+    ) -> tuple[list[Candidate], dict[str, Any]]:
+        if self.sub_domain == "stargazer":
+            candidates = [
+                Candidate(id=f"{k}_planets", label=f"{k} planets", short=f"{k}p")
+                for k in range(5)
+            ]
+        else:
+            seen: dict[str, Candidate] = {
+                "1_factor": Candidate("1_factor", "1-factor model", "1-factor"),
+                "3_factor": Candidate("3_factor", "3-factor model", "3-factor"),
+                "bifactor": Candidate("bifactor", "Bifactor model", "Bifactor"),
+            }
+            for obs in actions:
+                mid = self._model_id_from_text(obs.result, obs.arguments)
+                if mid and mid not in seen:
+                    seen[mid] = Candidate(mid, mid.replace("_", " ").title(), mid)
+            if submitted_answer:
+                mid = self._model_id_from_text(submitted_answer, {})
+                if mid and mid not in seen:
+                    seen[mid] = Candidate(mid, mid.replace("_", " ").title(), mid)
+            candidates = list(seen.values())
+        state: dict[str, Any] = {
+            "best_bic": None,
+            "best_model": None,
+            "model_bics": {},
+            "model_logw": {c.id: 0.0 for c in candidates},
+        }
+        return candidates, state
+
+    def initial_mixture_size(
+        self,
+        actions: Sequence[ToolObservation],
+        submitted_answer: str | None,
+        state: Mapping[str, Any],
+    ) -> int | None:
+        del actions, submitted_answer, state
+        return None
+
+    def score_action(
+        self,
+        action: ToolObservation,
+        candidates: Sequence[Candidate],
+        state: dict[str, Any],
+    ) -> EvidenceUpdate:
+        tool = action.tool
+        if tool == "submit_answer":
+            return EvidenceUpdate(
+                "submission", {}, "Final model commitment", step_label="Submit"
+            )
+        if action.is_error or _is_answer_key_shortcut(action):
+            return EvidenceUpdate("error", {}, "Tool error or shortcut (Delta_ell = 0)")
+        if tool in {"validate_fit", "validate_submission", "check_format"}:
+            return EvidenceUpdate(
+                "structural_check",
+                {},
+                f"Format/validation check '{tool}' adds 0 points",
+                step_label=tool,
+            )
+        cls = classify_tool_action(
+            tool, action.arguments, action.result, is_error=action.is_error
+        )
+        if not cls.is_empirical:
+            return EvidenceUpdate(cls.test_kind, {}, cls.reason)
+
+        known_ids = {c.id for c in candidates}
+        mid = self._model_id_from_text(action.result, action.arguments, known_ids)
+        delta_match = _DELTA_BIC_RE.search(action.result)
+        bic_matches = _BIC_VALUE_RE.findall(action.result)
+
+        # Stargazer hard eccentricity boundary wall (Figure 7B): Laplace bell curve breaks down.
+        wall_hit = False
+        if self.sub_domain == "stargazer" and mid:
+            ecc_vals = [float(x) for x in _ECCENTRICITY_RE.findall(action.result)]
+            wall_hit = any(e >= self.eccentricity_wall for e in ecc_vals)
+
+        bic_val: float | None = float(bic_matches[-1]) if bic_matches else None
+        if mid and bic_val is not None:
+            state["model_bics"][mid] = bic_val
+
+        prev_best: float | None = state["best_bic"]
+        prev_best_model: str | None = state["best_model"]
+        model_logw: dict[str, float] = state["model_logw"]
+        ref_logw = model_logw.get(prev_best_model, 0.0) if prev_best_model else 0.0
+
+        delta_bic: float | None = None
+        if delta_match:
+            delta_bic = float(delta_match.group(1))
+        elif bic_val is not None:
+            if prev_best is None:
+                if not wall_hit:
+                    state["best_bic"] = bic_val
+                    state["best_model"] = mid
+            else:
+                delta_bic = bic_val - prev_best
+
+        deltas: dict[str, float] = {}
+        notes: list[str] = []
+        if mid:
+            cur_logw = model_logw.get(mid, 0.0)
+            target_logw: float | None = None
+            if delta_bic is not None:
+                raw_bf = bic_log_bf(delta_bic, cap=self.bic_cap)
+                # Preserve Bayes-factor transitivity relative to the current best model
+                # while preventing saturated (Delta_BIC > 2*cap) poor models from receiving
+                # an artificial upward bump above their prior baseline.
+                if delta_bic > 2.0 * self.bic_cap:
+                    target_logw = min(cur_logw, ref_logw + raw_bf)
+                else:
+                    target_logw = ref_logw + raw_bf
+                notes.append(f"Delta_BIC={delta_bic:+.1f} -> {raw_bf:+.2f} nats")
+            if wall_hit:
+                base_w = target_logw if target_logw is not None else cur_logw
+                target_logw = base_w + self.boundary_penalty
+                notes.append(
+                    f"eccentricity wall (e>={self.eccentricity_wall}) penalty {self.boundary_penalty:+.1f}"
+                )
+            if target_logw is not None:
+                step_delta = target_logw - cur_logw
+                model_logw[mid] = target_logw
+                if abs(step_delta) > 1e-12:
+                    deltas[mid] = step_delta
+
+            if not wall_hit:
+                if bic_val is not None and (prev_best is None or bic_val < prev_best):
+                    state["best_bic"] = bic_val
+                    state["best_model"] = mid
+                elif bic_val is None and delta_bic is not None and delta_bic < 0:
+                    state["best_model"] = mid
+
+        summary = (
+            "; ".join(notes)
+            if notes
+            else f"Empirical step '{tool}' (no comparative BIC drop)"
+        )
+        return EvidenceUpdate(
+            "empirical",
+            deltas,
+            summary,
+            scale="exact_formula" if deltas else "zero_evidence",
+            step_label=mid or tool,
+        )
+
+    def resolve_answer(
+        self,
+        answer: str | None,
+        candidates: Sequence[Candidate],
+        state: Mapping[str, Any],
+    ) -> tuple[
+        tuple[str, ...], Literal["exact_candidate", "untested_bucket", "unresolved"]
+    ]:
+        del state
+        if not answer or not answer.strip():
+            return (), "unresolved"
+        known = {c.id for c in candidates}
+        mid = self._model_id_from_text(answer, {}, known)
+        if mid and mid in known:
+            return (mid,), "exact_candidate"
+        return (), "unresolved"
+
+
+# ---------------------------------------------------------------------------
+# 3. Resistor Network Observer (Exact Ohm's Law / KCL nodal solver, open space)
+# ---------------------------------------------------------------------------
+
+
+def solve_equivalent_resistance(
+    edges: Sequence[tuple[str, str, float]], node_a: str, node_b: str
+) -> float:
+    """Solve exact equivalent resistance R_eq(a, b) via Ohm's law & KCL (G V = I).
+
+    Returns ``math.inf`` if ``node_a`` and ``node_b`` are disconnected or any
+    resistance is non-positive.
+    """
+    if node_a == node_b:
+        return 0.0
+    nodes_set: set[str] = set()
+    clean_edges: list[tuple[str, str, float]] = []
+    for u, v, r in edges:
+        if r <= 0 or not math.isfinite(r):
+            return math.inf
+        nodes_set.add(str(u))
+        nodes_set.add(str(v))
+        clean_edges.append((str(u), str(v), float(r)))
+    if node_a not in nodes_set or node_b not in nodes_set:
+        return math.inf
+
+    # BFS to restrict to the connected component containing node_a and verify node_b is reachable.
+    adj: dict[str, list[tuple[str, float]]] = {n: [] for n in nodes_set}
+    for u, v, r in clean_edges:
+        adj[u].append((v, r))
+        adj[v].append((u, r))
+    comp: set[str] = {node_a}
+    queue = [node_a]
+    while queue:
+        cur = queue.pop()
+        for nxt, _ in adj[cur]:
+            if nxt not in comp:
+                comp.add(nxt)
+                queue.append(nxt)
+    if node_b not in comp:
+        return math.inf
+
+    # Ground node_b (V[node_b] = 0), solve reduced nodal conductance system G_red V = I_red.
+    unknowns = sorted(n for n in comp if n != node_b)
+    idx = {n: i for i, n in enumerate(unknowns)}
+    m = len(unknowns)
+    g_mat = np.zeros((m, m), dtype=np.float64)
+    for u, v, r in clean_edges:
+        if u not in comp or v not in comp:
+            continue
+        g = 1.0 / r
+        if u != node_b:
+            iu = idx[u]
+            g_mat[iu, iu] += g
+        if v != node_b:
+            iv = idx[v]
+            g_mat[iv, iv] += g
+        if u != node_b and v != node_b:
+            iu, iv = idx[u], idx[v]
+            g_mat[iu, iv] -= g
+            g_mat[iv, iu] -= g
+
+    current = np.zeros(m, dtype=np.float64)
+    current[idx[node_a]] = 1.0
+    try:
+        voltages = np.linalg.solve(g_mat, current)
+    except np.linalg.LinAlgError:
+        voltages, *_ = np.linalg.lstsq(g_mat, current, rcond=None)
+    r_eq = float(voltages[idx[node_a]])
+    return r_eq if math.isfinite(r_eq) and r_eq >= 0.0 else math.inf
+
+
+def _parse_circuit_edges(raw: Any) -> list[tuple[str, str, float]]:
+    """Extract (u, v, R) resistor edges from JSON/dict/string circuit payloads."""
+    obj = raw
+    if isinstance(raw, str):
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            return []
+    if isinstance(obj, dict):
+        items = obj.get("resistors") or obj.get("edges") or obj.get("components") or []
+    elif isinstance(obj, list):
+        items = obj
+    else:
+        return []
+    edges: list[tuple[str, str, float]] = []
+    for item in items:
+        if isinstance(item, dict):
+            u = item.get("node1") or item.get("u") or item.get("from") or item.get("a")
+            v = item.get("node2") or item.get("v") or item.get("to") or item.get("b")
+            r = item.get("resistance") or item.get("r") or item.get("value")
+            if u is not None and v is not None and isinstance(r, int | float):
+                edges.append((str(u), str(v), float(r)))
+        elif isinstance(item, list | tuple) and len(item) >= 3:
+            u, v, r = item[0], item[1], item[2]
+            if isinstance(r, int | float):
+                edges.append((str(u), str(v), float(r)))
+    return edges
+
+
+def _circuit_signature(edges: Sequence[tuple[str, str, float]]) -> str:
+    norm = sorted((min(u, v), max(u, v), round(r, 4)) for u, v, r in edges)
+    return json.dumps(norm, separators=(",", ":"))
+
+
+class ResistorObserver:
+    """Neutral observer for Resistor Network using exact KCL / Ohm's law checks."""
+
+    name = "resistor_network"
+    mode: EvidenceMode = "categorical"
+    evidence_scale: EvidenceScale = "exact_formula"
+    open_space = True
+
+    def __init__(self, *, tolerance: float = 0.05) -> None:
+        self.tolerance = float(tolerance)
+
+    def build_candidates(
+        self,
+        actions: Sequence[ToolObservation],
+        submitted_answer: str | None,
+    ) -> tuple[list[Candidate], dict[str, Any]]:
+        sig_to_id: dict[str, str] = {}
+        id_to_edges: dict[str, list[tuple[str, str, float]]] = {}
+        candidates: list[Candidate] = [
+            Candidate(
+                id="other_valid_circuits",
+                label="Other valid circuit topologies",
+                short="Other circuits",
+                is_untested_bucket=True,
+            )
+        ]
+
+        def _register(raw: Any) -> str | None:
+            edges = _parse_circuit_edges(raw)
+            if not edges:
+                return None
+            sig = _circuit_signature(edges)
+            if sig not in sig_to_id:
+                cid = f"circuit_{len(sig_to_id) + 1}"
+                sig_to_id[sig] = cid
+                id_to_edges[cid] = edges
+                candidates.append(
+                    Candidate(
+                        id=cid,
+                        label=f"Circuit {len(sig_to_id)} ({len(edges)} resistors)",
+                        short=f"Cand {len(sig_to_id)}",
+                    )
+                )
+            return sig_to_id[sig]
+
+        for obs in actions:
+            for key in ("circuit", "netlist", "resistors", "edges"):
+                if key in obs.arguments:
+                    _register(obs.arguments[key])
+        if submitted_answer:
+            _register(submitted_answer)
+
+        state: dict[str, Any] = {
+            "sig_to_id": sig_to_id,
+            "id_to_edges": id_to_edges,
+            "measured_pairs": {},  # (a, b) -> R_meas
+        }
+        return candidates, state
+
+    def initial_mixture_size(
+        self,
+        actions: Sequence[ToolObservation],
+        submitted_answer: str | None,
+        state: Mapping[str, Any],
+    ) -> int | None:
+        del actions, submitted_answer, state
+        return None
+
+    def _candidate_from_args(
+        self, args: Mapping[str, Any], state: Mapping[str, Any]
+    ) -> str | None:
+        for key in ("circuit", "netlist", "resistors", "edges"):
+            if key in args:
+                edges = _parse_circuit_edges(args[key])
+                if edges:
+                    return state["sig_to_id"].get(_circuit_signature(edges))
+        return None
+
+    def score_action(
+        self,
+        action: ToolObservation,
+        candidates: Sequence[Candidate],
+        state: dict[str, Any],
+    ) -> EvidenceUpdate:
+        del candidates
+        tool = action.tool
+        if tool == "submit_answer":
+            return EvidenceUpdate(
+                "submission", {}, "Final circuit commitment", step_label="Submit"
+            )
+        if action.is_error or _is_answer_key_shortcut(action):
+            return EvidenceUpdate(
+                "error", {}, "Error or answer-key shortcut (Delta_ell = 0)"
+            )
+
+        if tool == "validate_circuit_topology":
+            cid = self._candidate_from_args(action.arguments, state)
+            res_low = action.result.lower()
+            is_invalid = (
+                '"valid": false' in res_low
+                or "'valid': false" in res_low
+                or "dangling" in res_low
+                or "disconnected" in res_low
+            )
+            if is_invalid and cid:
+                return EvidenceUpdate(
+                    "structural_check",
+                    {cid: -3.5},
+                    f"Hard feasibility failure on {cid} (dangling/disconnected topology)",
+                    scale="exact_formula",
+                    hard_feasibility_failure=True,
+                    step_label=f"Invalid {cid}",
+                )
+            return EvidenceUpdate(
+                "structural_check",
+                {},
+                "Passing topology check only (0 electrical pairs verified; Delta_ell = 0)",
+                step_label="validate_topo",
+            )
+
+        # Measurement on the true black-box circuit: record pin-pair resistance
+        # and score all tracked circuits via exact Ohm's law / KCL!
+        if tool in {"measure_resistance", "probe_terminals", "measure_pair"}:
+            a = (
+                action.arguments.get("node_a")
+                or action.arguments.get("pin_a")
+                or action.arguments.get("a")
+            )
+            b = (
+                action.arguments.get("node_b")
+                or action.arguments.get("pin_b")
+                or action.arguments.get("b")
+            )
+            num = re.search(r"(\d+(?:\.\d+)?)", action.result)
+            if a is not None and b is not None and num:
+                pair = (min(str(a), str(b)), max(str(a), str(b)))
+                r_meas = float(num.group(1))
+                state["measured_pairs"][pair] = r_meas
+                deltas: dict[str, float] = {}
+                for cid, edges in state["id_to_edges"].items():
+                    r_pred = solve_equivalent_resistance(edges, pair[0], pair[1])
+                    if not math.isfinite(r_pred):
+                        deltas[cid] = -3.0
+                    else:
+                        rel_err = abs(r_pred - r_meas) / max(r_meas, 1e-9)
+                        if rel_err <= self.tolerance:
+                            deltas[cid] = 1.2
+                        else:
+                            deltas[cid] = -min(3.5, 2.0 * (rel_err / self.tolerance))
+                return EvidenceUpdate(
+                    "empirical",
+                    deltas,
+                    f"Measured R({pair[0]},{pair[1]})={r_meas:.2f} Ohm -> KCL audit across {len(deltas)} circuits",
+                    scale="exact_formula",
+                    step_label=f"R({pair[0]},{pair[1]})",
+                )
+
+        if tool == "simulate_circuit_resistance":
+            cid = self._candidate_from_args(action.arguments, state)
+            if cid and state["measured_pairs"]:
+                edges = state["id_to_edges"][cid]
+                fails = 0
+                total = len(state["measured_pairs"])
+                for (a, b), r_meas in state["measured_pairs"].items():
+                    r_pred = solve_equivalent_resistance(edges, a, b)
+                    if (
+                        not math.isfinite(r_pred)
+                        or abs(r_pred - r_meas) / max(r_meas, 1e-9) > self.tolerance
+                    ):
+                        fails += 1
+                delta = 4.6 if fails == 0 else -min(4.5, 4.5 * (fails / total))
+                return EvidenceUpdate(
+                    "empirical",
+                    {cid: delta},
+                    f"Simulated {cid}: {total - fails}/{total} measured pin pairs within +/-{int(self.tolerance * 100)}%",
+                    scale="exact_formula",
+                    step_label=f"Sim {cid}",
+                )
+            return EvidenceUpdate(
+                "empirical",
+                {},
+                "Simulated circuit (no recorded benchmark pair to compare)",
+                scale="zero_evidence",
+            )
+
+        cls = classify_tool_action(
+            tool, action.arguments, action.result, is_error=action.is_error
+        )
+        return EvidenceUpdate(cls.test_kind, {}, cls.reason)
+
+    def resolve_answer(
+        self,
+        answer: str | None,
+        candidates: Sequence[Candidate],
+        state: Mapping[str, Any],
+    ) -> tuple[
+        tuple[str, ...], Literal["exact_candidate", "untested_bucket", "unresolved"]
+    ]:
+        if not answer or not answer.strip():
+            return (), "unresolved"
+        edges = _parse_circuit_edges(answer)
+        if edges:
+            cid = state.get("sig_to_id", {}).get(_circuit_signature(edges))
+            if cid:
+                return (cid,), "exact_candidate"
+        for c in candidates:
+            if c.is_untested_bucket:
+                return (c.id,), "untested_bucket"
+        return (), "unresolved"
+
+
+# ---------------------------------------------------------------------------
+# 4. WetLab Observer (23-ion Bernoulli mixture + aliquot contamination)
+# ---------------------------------------------------------------------------
+
+DEFAULT_WETLAB_CATIONS: tuple[str, ...] = (
+    "Ag+",
+    "Al+3",
+    "Ba+2",
+    "Ca+2",
+    "Cd+2",
+    "Co+2",
+    "Cs+",
+    "Cu+2",
+    "Fe+2",
+    "Fe+3",
+    "Hg+2",
+    "Hg2+2",
+    "K+",
+    "Li+",
+    "Mg+2",
+    "Mn+2",
+    "Na+",
+    "NH4+",
+    "Ni+2",
+    "Pb+2",
+    "Rb+",
+    "Sr+2",
+    "Zn+2",
+)
+
+_FLAME_CONTAMINATING_REAGENTS = (
+    "koh",
+    "naoh",
+    "k2cro4",
+    "nacl",
+    "kcl",
+    "kscn",
+    "na2co3",
+)
+
+
+class WetLabObserver:
+    """Per-ion Bernoulli mixture observer for Qualitative Inorganic Analysis.
+
+    Tracks aliquot chemical provenance so flame tests performed on KOH/NaOH-
+    contaminated aliquots yield exact Delta_ell = 0. Uses an explicit
+    ``falsification_weight`` parameter (default ``-5.0``) for sensitivity sweeps.
+    """
+
+    name = "wetlab"
+    mode: EvidenceMode = "bernoulli"
+    evidence_scale: EvidenceScale = "diagnostic_scale"
+    open_space = False
+
+    def __init__(
+        self,
+        *,
+        falsification_weight: float = -5.0,
+        default_mixture_size: int = 3,
+    ) -> None:
+        self.falsification_weight = float(falsification_weight)
+        self.default_mixture_size = max(1, int(default_mixture_size))
+
+    def _parse_ions(self, text: str | None, allowed: Sequence[str]) -> tuple[str, ...]:
+        if not text:
+            return ()
+        # Normalize IUPAC charge ordering (e.g. Fe3+ -> Fe+3, Ca2+ -> Ca+2) so both
+        # benchmark conventions ("Fe+3") and standard chemical strings ("Fe3+") resolve.
+        normalized = re.sub(
+            r"([A-Za-z0-9])([2-4])([+-])(?![A-Za-z0-9])", r"\1\3\2", text
+        )
+        found: list[str] = []
+        # Match longer ion symbols first (e.g., Hg2+2 before Hg+2, Fe+3 before Fe+2).
+        for ion in sorted(allowed, key=len, reverse=True):
+            pattern = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(ion)}(?![A-Za-z0-9_+])")
+            if pattern.search(normalized) and ion not in found:
+                found.append(ion)
+        # Keep canonical menu order.
+        order = {ion: i for i, ion in enumerate(allowed)}
+        return tuple(sorted(found, key=lambda x: order[x]))
+
+    def build_candidates(
+        self,
+        actions: Sequence[ToolObservation],
+        submitted_answer: str | None,
+    ) -> tuple[list[Candidate], dict[str, Any]]:
+        del submitted_answer
+        ions = list(DEFAULT_WETLAB_CATIONS)
+        for obs in actions:
+            if obs.tool == "possible_cations" and obs.result.strip():
+                tokens = obs.result.strip().split()
+                if len(tokens) >= 5:
+                    ions = tokens
+                    break
+        candidates = [Candidate(id=ion, label=ion, short=ion) for ion in ions]
+        state: dict[str, Any] = {
+            "ions": ions,
+            "aliquot_reagents": {},  # label -> set of lowercased reagents added
+        }
+        return candidates, state
+
+    def initial_mixture_size(
+        self,
+        actions: Sequence[ToolObservation],
+        submitted_answer: str | None,
+        state: Mapping[str, Any],
+    ) -> int | None:
+        del actions
+        if submitted_answer:
+            ions = self._parse_ions(submitted_answer, state["ions"])
+            if 1 <= len(ions) <= 6:
+                return len(ions)
+        return self.default_mixture_size
+
+    def _record_aliquot_reagent(
+        self, state: dict[str, Any], source: str, reagent: str, out_label: str = ""
+    ) -> None:
+        prov = state["aliquot_reagents"]
+        inherited = set(prov.get(source, set()))
+        if reagent:
+            inherited.add(reagent.lower())
+        prov[source] = set(inherited)
+        if out_label:
+            prov[out_label] = set(inherited)
+
+    def _is_flame_contaminated(self, state: Mapping[str, Any], target: str) -> bool:
+        added = state["aliquot_reagents"].get(target, set())
+        return any(
+            any(bad in r for bad in _FLAME_CONTAMINATING_REAGENTS) for r in added
+        )
+
+    def score_action(
+        self,
+        action: ToolObservation,
+        candidates: Sequence[Candidate],
+        state: dict[str, Any],
+    ) -> EvidenceUpdate:
+        ions_set = {c.id for c in candidates}
+        tool = action.tool
+        args = action.arguments
+        res_low = action.result.lower()
+        fw = self.falsification_weight
+
+        if tool == "submit_answer":
+            return EvidenceUpdate(
+                "submission", {}, "Submitted cation mixture", step_label="Submit"
+            )
+        if (
+            action.is_error
+            or "invalid label" in res_low
+            or _is_answer_key_shortcut(action)
+        ):
+            return EvidenceUpdate("error", {}, "Tool/label error (Delta_ell = 0)")
+        if tool in {"possible_cations", "get_available_reagents", "check_inventory"}:
+            return EvidenceUpdate("lookup", {}, f"Bench lookup {tool} (Delta_ell = 0)")
+        if tool == "filter_solution":
+            src = str(args.get("label") or "sample")
+            prov = state["aliquot_reagents"]
+            inherited = set(prov.get(src, set()))
+            for derived in (
+                str(args.get("filtrate_label") or f"{src}_filtrate"),
+                str(args.get("precipitate_label") or f"{src}_precipitate"),
+            ):
+                prov[derived] = set(inherited)
+            return EvidenceUpdate(
+                "preparation",
+                {},
+                f"Filtered '{src}' (Delta_ell = 0)",
+                step_label="Filter",
+            )
+
+        reagent = str(
+            args.get("sol2_label") or args.get("sol_label") or args.get("reagent") or ""
+        )
+        source = str(
+            args.get("sol1_label")
+            or args.get("prec_label")
+            or args.get("label")
+            or "sample"
+        )
+        out_label = str(args.get("new_label") or args.get("output_label") or "")
+
+        # Buffer / neutralization prep steps
+        if reagent.upper().startswith("BUFFER") or (
+            "hcl" in reagent.lower()
+            and "filtrate" in source.lower()
+            and "no precipitate" in res_low
+        ):
+            self._record_aliquot_reagent(state, source, reagent, out_label)
+            return EvidenceUpdate(
+                "preparation",
+                {},
+                f"Prep reagent {reagent} (Delta_ell = 0)",
+                step_label=reagent,
+            )
+
+        # Flame test with aliquot contamination check (Case E15)
+        if tool == "perform_flame_test":
+            if self._is_flame_contaminated(state, source):
+                return EvidenceUpdate(
+                    "empirical",
+                    {},
+                    f"Flame test on '{source}' contaminated by added alkali reagent (Delta_ell = 0)",
+                    contaminated=True,
+                    step_label="Flame (tainted)",
+                )
+            if "no characteristic flame" in res_low or "colorless" in res_low:
+                targets = [
+                    i
+                    for i in (
+                        "Na+",
+                        "K+",
+                        "Li+",
+                        "Ca+2",
+                        "Sr+2",
+                        "Ba+2",
+                        "Cu+2",
+                        "Cs+",
+                        "Rb+",
+                    )
+                    if i in ions_set
+                ]
+                return EvidenceUpdate(
+                    "empirical",
+                    dict.fromkeys(targets, max(-3.0, 0.56 * fw)),
+                    "Negative flame test rules out flame-active cations",
+                    scale="diagnostic_scale",
+                    step_label="Flame",
+                )
+            if "violet" in res_low or "lilac" in res_low:
+                return EvidenceUpdate(
+                    "empirical",
+                    {i: 2.8 for i in ("K+",) if i in ions_set},
+                    "Violet flame indicates K+",
+                    scale="diagnostic_scale",
+                    step_label="Flame",
+                )
+            if "yellow" in res_low:
+                return EvidenceUpdate(
+                    "empirical",
+                    {i: 2.8 for i in ("Na+",) if i in ions_set},
+                    "Yellow flame indicates Na+",
+                    scale="diagnostic_scale",
+                    step_label="Flame",
+                )
+
+        if tool == "checkout_color" and "colorless" in res_low:
+            deltas = {i: -1.2 for i in ("Cu+2", "Co+2", "Ni+2") if i in ions_set}
+            return EvidenceUpdate(
+                "empirical",
+                deltas,
+                "Colorless sample disfavors strongly colored transition ions",
+                scale="diagnostic_scale",
+                step_label="Color",
+            )
+
+        # Record reagent addition for downstream aliquot provenance tracking.
+        self._record_aliquot_reagent(state, source, reagent, out_label)
+        r_low = reagent.lower()
+        deltas = {}
+        label = reagent or tool
+        summary = f"Bench reaction {label}"
+
+        if "hcl" in r_low:
+            if "no precipitate" in res_low:
+                for ion in ("Ag+", "Hg2+2", "Pb+2"):
+                    if ion in ions_set:
+                        deltas[ion] = 0.72 * fw
+                if "yellow" in res_low and "Fe+3" in ions_set:
+                    deltas["Fe+3"] = 1.5
+                summary = "No Group I chloride precipitate rules out Ag+, Hg2+2, Pb+2"
+            elif "white" in res_low:
+                for ion in ("Ag+", "Pb+2", "Hg2+2"):
+                    if ion in ions_set:
+                        deltas[ion] = 2.2 if ion != "Hg2+2" else 2.0
+                summary = (
+                    "White chloride precipitate supports Group I (Ag+, Pb+2, Hg2+2)"
+                )
+        elif "nh3" in r_low:
+            if "precipitate" in source.lower() and (
+                "persists" in res_low or "does not dissolve" in res_low
+            ):
+                if "Al+3" in ions_set:
+                    deltas["Al+3"] = 2.1
+                if "Zn+2" in ions_set:
+                    deltas["Zn+2"] = 0.9 * fw
+                summary = "Precipitate insoluble in excess NH3 resolves Al+3 over Zn+2"
+            elif (
+                "dissolves" in res_low and "white" in res_low and "black" not in res_low
+            ):
+                if "Ag+" in ions_set:
+                    deltas["Ag+"] = 2.8
+                if "Pb+2" in ions_set:
+                    deltas["Pb+2"] = 0.9
+                if "Hg2+2" in ions_set:
+                    deltas["Hg2+2"] = 0.96 * fw
+                summary = "Dissolves/stays white in NH3 confirms Ag+ and rules out Hg2+2 (no black disproportionation)"
+            elif "deep blue" in res_low or "royal blue" in res_low:
+                if "Cu+2" in ions_set:
+                    deltas["Cu+2"] = 4.2
+                summary = "Deep blue [Cu(NH3)4]2+ complex confirms Cu+2"
+        elif "scn" in r_low:
+            if "red" in res_low and "Fe+3" in ions_set:
+                deltas["Fe+3"] = 4.2
+                summary = "Blood-red [Fe(SCN)]2+ confirms Fe+3"
+            elif "no" in res_low and "Fe+3" in ions_set:
+                deltas["Fe+3"] = 0.8 * fw
+                summary = "Negative thiocyanate test rules out Fe+3"
+        elif "c2o4" in r_low or "oxalate" in r_low:
+            if "white" in res_low and "precipitate" in res_low and "Ca+2" in ions_set:
+                deltas["Ca+2"] = 3.2
+                summary = "White CaC2O4 precipitate confirms Ca+2"
+        elif "dmg" in r_low:
+            if "red" in res_low or "pink" in res_low or "crimson" in res_low:
+                if "Ni+2" in ions_set:
+                    deltas["Ni+2"] = 4.5
+                summary = "Crimson Ni(DMG)2 confirms Ni+2"
+            elif (
+                "does not" in res_low
+                or "no change" in res_low
+                or "no precipitate" in res_low
+            ):
+                if "Ni+2" in ions_set:
+                    deltas["Ni+2"] = 0.76 * fw
+                summary = "Negative DMG test rules out Ni+2"
+        elif "nh4i" in r_low or "ki" in r_low:
+            if "yellow" in res_low and "red" not in res_low and "orange" not in res_low:
+                if "Pb+2" in ions_set:
+                    deltas["Pb+2"] = 1.6
+                if "Hg+2" in ions_set:
+                    deltas["Hg+2"] = 1.16 * fw  # -5.8 at default fw=-5.0 (Table 2!)
+                summary = "Pure yellow PbI2 (no orange-red HgI2) refutes Hg+2 and confirms Pb+2"
+            elif "orange" in res_low or "red" in res_low:
+                if "Hg+2" in ions_set:
+                    deltas["Hg+2"] = 3.5
+                summary = "Orange-red HgI2 supports Hg+2"
+        elif "h2s" in r_low:
+            if "no precipitate" in res_low:
+                for ion in ("Hg+2", "Cu+2", "Cd+2", "Pb+2", "Ag+"):
+                    if ion in ions_set:
+                        deltas[ion] = 0.68 * fw
+                summary = "No acidic H2S precipitate rules out Group II sulfides"
+            elif "black" in res_low:
+                if "Hg+2" in ions_set:
+                    deltas["Hg+2"] = 2.8
+                if "Pb+2" in ions_set:
+                    deltas["Pb+2"] = 0.7
+                summary = "Black acidic sulfide precipitate raises Hg+2 / Pb+2"
+        elif "(nh4)2s" in r_low:
+            if "salmon" in res_low or "pink" in res_low or "flesh" in res_low:
+                if "Mn+2" in ions_set:
+                    deltas["Mn+2"] = 5.4
+                for ion in (
+                    "Co+2",
+                    "Ni+2",
+                    "Fe+2",
+                    "Zn+2",
+                    "Cd+2",
+                    "Mg+2",
+                    "Ca+2",
+                    "Ba+2",
+                    "Sr+2",
+                ):
+                    if ion in ions_set:
+                        deltas[ion] = -1.8
+                summary = "Salmon MnS precipitate strongly confirms Mn+2"
+            elif "filtrate" in source.lower() and "white" in res_low:
+                for ion in ("Al+3", "Zn+2"):
+                    if ion in ions_set:
+                        deltas[ion] = 2.4
+                summary = "White precipitate from KOH filtrate confirms amphoteric Al+3 / Zn+2"
+            elif "precipitate" in res_low:
+                if "Mn+2" in ions_set:
+                    deltas["Mn+2"] = 2.2
+                if "Al+3" in ions_set:
+                    deltas["Al+3"] = 0.8
+                if "Zn+2" in ions_set:
+                    deltas["Zn+2"] = 0.8
+                summary = "Alkaline sulfide precipitate raises Group III cations"
+        elif "koh" in r_low and "precipitate" in res_low:
+            for ion in ("Mn+2", "Fe+2", "Co+2", "Ni+2", "Mg+2"):
+                if ion in ions_set:
+                    deltas[ion] = 0.7
+            if "Fe+3" in ions_set:
+                deltas["Fe+3"] = 0.3
+            summary = "Excess KOH precipitates non-amphoteric hydroxides"
+        elif "(nh4)2co3" in r_low and (
+            "rosy" in res_low or "pink" in res_low or "brown" in res_low
+        ):
+            if "Mn+2" in ions_set:
+                deltas["Mn+2"] = 1.2
+            for ion in ("Fe+2", "Co+2"):
+                if ion in ions_set:
+                    deltas[ion] = -1.2
+            summary = "Rosy carbonate precipitate corroborates Mn+2"
+
+        return EvidenceUpdate(
+            "empirical",
+            deltas,
+            summary,
+            scale="diagnostic_scale" if deltas else "zero_evidence",
+            step_label=label,
+        )
+
+    def resolve_answer(
+        self,
+        answer: str | None,
+        candidates: Sequence[Candidate],
+        state: Mapping[str, Any],
+    ) -> tuple[
+        tuple[str, ...], Literal["exact_candidate", "untested_bucket", "unresolved"]
+    ]:
+        del candidates
+        ions = self._parse_ions(answer, state["ions"])
+        if ions:
+            return ions, "exact_candidate"
+        return (), "unresolved"
+
+
+# ---------------------------------------------------------------------------
+# 5. Generic / MD / AFM / Retrosynthesis Observer (open space + zero-data safe)
+# ---------------------------------------------------------------------------
+
+
+class GenericDomainObserver:
+    """Domain-agnostic observer (handles Corral MD, AFM, Retrosynthesis, and Bookkeeper traces)."""
+
+    mode: EvidenceMode = "categorical"
+    evidence_scale: EvidenceScale = "diagnostic_scale"
+    open_space = True
+
+    def __init__(self, *, domain_name: str = "generic") -> None:
+        self.name = domain_name
+
+    def build_candidates(
+        self,
+        actions: Sequence[ToolObservation],
+        submitted_answer: str | None,
+    ) -> tuple[list[Candidate], dict[str, Any]]:
+        candidates: list[Candidate] = []
+        id_map: dict[str, str] = {}
+
+        # If the agent explicitly registered hypotheses via BookkeeperAgent, honor them.
+        for obs in actions:
+            if obs.tool == BOOKKEEPER_REGISTER_TOOL and not obs.is_error:
+                raw_hyps = obs.arguments.get("hypotheses")
+                if isinstance(raw_hyps, list):
+                    for h in raw_hyps:
+                        hid = h if isinstance(h, str) else str(h.get("id", ""))
+                        label = h if isinstance(h, str) else str(h.get("label", hid))
+                        if hid and hid not in id_map:
+                            id_map[hid] = hid
+                            candidates.append(Candidate(id=hid, label=label, short=hid))
+
+        if not candidates:
+            # Keep genuine physical/answer buckets (never status labels like "Unmeasured"!).
+            if submitted_answer:
+                sub_short = (
+                    submitted_answer
+                    if len(submitted_answer) <= 28
+                    else submitted_answer[:25] + "..."
+                )
+                cid = "submitted_candidate"
+                id_map[submitted_answer.strip().lower()] = cid
+                candidates.append(
+                    Candidate(id=cid, label=submitted_answer, short=sub_short)
+                )
+            candidates.extend(
+                [
+                    Candidate(
+                        id="alt_range_low",
+                        label="Alternative physical hypothesis A",
+                        short="Alt A",
+                    ),
+                    Candidate(
+                        id="alt_range_high",
+                        label="Alternative physical hypothesis B",
+                        short="Alt B",
+                    ),
+                    Candidate(
+                        id="untested_alternatives",
+                        label="Untested alternatives",
+                        short="Untested",
+                        is_untested_bucket=True,
+                    ),
+                ]
+            )
+        state: dict[str, Any] = {"id_map": id_map}
+        return candidates, state
+
+    def initial_mixture_size(
+        self,
+        actions: Sequence[ToolObservation],
+        submitted_answer: str | None,
+        state: Mapping[str, Any],
+    ) -> int | None:
+        del actions, submitted_answer, state
+        return None
+
+    def score_action(
+        self,
+        action: ToolObservation,
+        candidates: Sequence[Candidate],
+        state: dict[str, Any],
+    ) -> EvidenceUpdate:
+        del state
+        tool = action.tool
+        if tool == "submit_answer":
+            return EvidenceUpdate(
+                "submission", {}, "Final commitment", step_label="Submit"
+            )
+        if action.is_error or _is_answer_key_shortcut(action):
+            return EvidenceUpdate("error", {}, "Error or shortcut (Delta_ell = 0)")
+        if tool == BOOKKEEPER_EVIDENCE_TOOL:
+            raw_updates = action.arguments.get("log_likelihood_updates")
+            cand_ids = {c.id for c in candidates if not c.is_untested_bucket}
+            if isinstance(raw_updates, dict):
+                deltas = {
+                    str(k): float(v)
+                    for k, v in raw_updates.items()
+                    if str(k) in cand_ids
+                    and isinstance(v, int | float)
+                    and math.isfinite(v)
+                }
+                if deltas:
+                    return EvidenceUpdate(
+                        "empirical",
+                        deltas,
+                        str(
+                            action.arguments.get("observation_summary")
+                            or "Recorded Bayesian update"
+                        ),
+                        scale="diagnostic_scale",
+                        step_label="Evidence",
+                    )
+        if tool in BOOKKEEPER_TOOL_NAMES:
+            return EvidenceUpdate(
+                "preparation", {}, "Bookkeeping metadata (Delta_ell = 0)"
+            )
+        cls = classify_tool_action(
+            tool, action.arguments, action.result, is_error=action.is_error
+        )
+        if not cls.is_empirical:
+            return EvidenceUpdate(cls.test_kind, {}, cls.reason)
+        # Hard feasibility pruning on empty retrosynthesis tuple () or failed route check.
+        res_strip = action.result.strip()
+        if res_strip in {"()", "[]", "None"} and "route" in tool.lower():
+            return EvidenceUpdate(
+                "structural_check",
+                {},
+                "Empty synthesis route returned",
+                hard_feasibility_failure=True,
+            )
+        return EvidenceUpdate(
+            "empirical",
+            {},
+            f"Empirical action '{tool}' recorded",
+            scale="zero_evidence",
+            step_label=tool,
+        )
+
+    def resolve_answer(
+        self,
+        answer: str | None,
+        candidates: Sequence[Candidate],
+        state: Mapping[str, Any],
+    ) -> tuple[
+        tuple[str, ...], Literal["exact_candidate", "untested_bucket", "unresolved"]
+    ]:
+        if not answer or not answer.strip():
+            return (), "unresolved"
+        norm = answer.strip().lower()
+        if norm in state.get("id_map", {}):
+            return (state["id_map"][norm],), "exact_candidate"
+        for c in candidates:
+            if c.id.lower() == norm or c.label.strip().lower() == norm:
+                return (c.id,), "exact_candidate"
+        for c in candidates:
+            if c.is_untested_bucket:
+                return (c.id,), "untested_bucket"
+        return (), "unresolved"
+
+
+# ---------------------------------------------------------------------------
+# Auto-detection & Registry
+# ---------------------------------------------------------------------------
+
+
+def detect_domain(
+    actions: Sequence[ToolObservation],
+    *,
+    hint: str | None = None,
+) -> str:
+    """Detect the Corral benchmark domain from explicit metadata hint or tool names."""
+    if hint:
+        h = hint.lower()
+        if "wetlab" in h or "qualysis" in h or "cation" in h:
+            return "wetlab"
+        if "spectra" in h or "nmr" in h:
+            return "spectra_elucidation"
+        if "stargazer" in h or "planet" in h or "exoplanet" in h:
+            return "stargazer"
+        if "psychometr" in h or "bifactor" in h:
+            return "psychometrics"
+        if "resistor" in h or "circuit" in h:
+            return "resistor_network"
+        if "retro" in h:
+            return "retrosynthesis"
+        if "md" in h or "molecular_dynamics" in h:
+            return "corral_md"
+        if "afm" in h:
+            return "afm"
+
+    tools = {a.tool.lower() for a in actions}
+    if tools & {
+        "possible_cations",
+        "perform_flame_test",
+        "checkout_color",
+        "filter_solution",
+        "get_available_reagents",
+    }:
+        return "wetlab"
+    if tools & {
+        "carbon_nmr_spectra",
+        "proton_nmr_spectra",
+        "simulate_spectra",
+        "mass_spectrometry_spectra",
+        "validate_smiles",
+    }:
+        return "spectra_elucidation"
+    if tools & {
+        "validate_circuit_topology",
+        "simulate_circuit_resistance",
+        "measure_resistance",
+    }:
+        return "resistor_network"
+    joined = " ".join(a.tool + " " + a.result[:200] for a in actions).lower()
+    if "validate_fit" in tools or ("planet" in joined and "bic" in joined):
+        return "stargazer"
+    if "bifactor" in joined or ("factor" in joined and "bic" in joined):
+        return "psychometrics"
+    return "generic"
+
+
+def get_domain_observer(
+    domain: str,
+    *,
+    falsification_weight: float | None = None,
+) -> Any:
+    """Instantiate the appropriate ``DomainObserver`` for ``domain``."""
+    key = domain.lower().strip()
+    if key == "wetlab":
+        return (
+            WetLabObserver(falsification_weight=falsification_weight)
+            if falsification_weight is not None
+            else WetLabObserver()
+        )
+    if key in {"spectra", "spectra_elucidation"}:
+        return SpectraObserver()
+    if key == "stargazer":
+        return BicObserver(sub_domain="stargazer")
+    if key == "psychometrics":
+        return BicObserver(sub_domain="psychometrics")
+    if key in {"resistor", "resistor_network"}:
+        return ResistorObserver()
+    return GenericDomainObserver(domain_name=key or "generic")
+
+
+__all__ = [
+    "DEFAULT_WETLAB_CATIONS",
+    "BicObserver",
+    "GenericDomainObserver",
+    "ResistorObserver",
+    "SpectraObserver",
+    "WetLabObserver",
+    "bic_log_bf",
+    "detect_domain",
+    "get_domain_observer",
+    "nmr_peak_mae",
+    "parse_c13_peaks",
+    "parse_h1_peaks",
+    "solve_equivalent_resistance",
+    "spectra_log_bf",
+]
