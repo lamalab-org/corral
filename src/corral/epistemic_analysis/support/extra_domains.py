@@ -465,7 +465,12 @@ _MD_PREP_LOOKUP_TOOLS = frozenset(
 )
 _MD_SIM_TOOLS = frozenset({"run_lammps", "run_verified_md"})
 _MD_VALUE_RE = re.compile(
-    r"(?:diffusion|(?:\bD\b)|(?:\bTg\b)|glass[_\s]+transition|heat[_\s]+capacity|(?:\bCp\b)|slope|temperature|energy|density|lattice)"
+    r"(?:diffusion(?:\s+coeff(?:icient)?)?|(?:\bD\b)|(?:\bTg\b)|(?:\bTm\b)|"
+    r"glass[_\s]+transition(?:[_\s]+temp(?:erature)?)?|"
+    r"melting[_\s]+(?:point|temp(?:erature)?)?|"
+    r"heat[_\s]+capacity|(?:\bCp\b)|(?:\bCv\b)|thermal[_\s]+conductivity|"
+    r"viscosity|bulk[_\s]+modulus|slope|density|lattice(?:\s+(?:constant|param(?:eter)?))?|"
+    r"(?:cohesive|binding|formation|potential)[_\s]+energy)"
     r"\s*(?:=|:|is|approx|~)\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)",
     re.IGNORECASE,
 )
@@ -516,9 +521,17 @@ class CorralMdObserver:
                             for tok in (
                                 "diff",
                                 "tg",
+                                "tm",
+                                "glass",
+                                "melt",
                                 "cp",
-                                "temp",
+                                "cv",
                                 "heat",
+                                "conduct",
+                                "viscos",
+                                "bulk_mod",
+                                "dens",
+                                "lattice",
                                 "val",
                                 "slope",
                                 "d_",

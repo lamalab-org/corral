@@ -317,6 +317,12 @@ def _smiles_equivalence_key(smiles: str) -> str:
     return wl or cleaned
 
 
+_NON_NMR_VALUE_RE = re.compile(
+    r"(?:\bJ\s*=\s*[0-9.,\s]+(?:Hz)?|\b(?:MW|m/z|mass|temp(?:erature)?|freq(?:uency)?)\s*[:=]\s*[-+]?\d+(?:\.\d+)?|\b\d+(?:\.\d+)?\s*(?:MHz|Hz|K|Da|g/mol)\b)",
+    re.IGNORECASE,
+)
+
+
 def parse_c13_peaks(text: str) -> list[float]:
     """Parse 13C NMR chemical shifts (ppm) from standard Corral Spectra outputs."""
     if not text:
@@ -327,8 +333,14 @@ def parse_c13_peaks(text: str) -> list[float]:
             (float(x.strip()) for x in match.group(1).split(",") if x.strip()),
             reverse=True,
         )
-    # Fallback: plain list of floats under c13_nmr / 13C labels.
-    nums = [float(x) for x in re.findall(r"(?<![A-Za-z0-9_.])(\d{1,3}\.\d+)", text)]
+    # Fallback: strip J-couplings, MW, m/z, frequency, and temperature spans,
+    # and enforce physical 13C shift bounds (0..240 ppm).
+    cleaned = _NON_NMR_VALUE_RE.sub(" ", text)
+    nums = [
+        float(x)
+        for x in re.findall(r"(?<![A-Za-z0-9_.])(\d{1,3}\.\d+)", cleaned)
+        if 0.0 <= float(x) <= 240.0
+    ]
     return sorted(nums, reverse=True)
 
 
@@ -408,9 +420,10 @@ def parse_h1_multiplets(text: str) -> list[H1Multiplet]:
             key=lambda x: (x.shift, x.n_protons, x.multiplicity),
             reverse=True,
         )
+    cleaned = _NON_NMR_VALUE_RE.sub(" ", text)
     nums = [
         float(x)
-        for x in re.findall(r"(?<![A-Za-z0-9_.])(\d{1,2}\.\d+)", text)
+        for x in re.findall(r"(?<![A-Za-z0-9_.])(\d{1,2}\.\d+)", cleaned)
         if 0.0 <= float(x) <= 15.0
     ]
     return [H1Multiplet(shift=v) for v in sorted(nums, reverse=True)]
@@ -1051,22 +1064,24 @@ class BicObserver:
             return None
 
         # Psychometrics factor models (including lavaan/semopy model_syntax with =~ lines)
+        code_arg = str(args.get("code") or args.get("input_code") or "")
         low = (json.dumps(args, default=str) + " " + text).lower()
         if "bifactor" in low:
             return "bifactor"
-        if "=~" in text:
-            lhs = {
-                m.group(1).strip().lower()
-                for m in re.finditer(r"([A-Za-z_][A-Za-z0-9_]*)\s*=~", text)
-            }
-            if lhs:
-                if (
-                    any(f in {"g", "general", "gen", "global"} for f in lhs)
-                    and len(lhs) >= 3
-                ):
-                    return "bifactor"
-                if 1 <= len(lhs) <= 5:
-                    return f"{len(lhs)}_factor"
+        for src_syntax in (text, code_arg):
+            if "=~" in src_syntax:
+                lhs = {
+                    m.group(1).strip().lower()
+                    for m in re.finditer(r"([A-Za-z_][A-Za-z0-9_]*)\s*=~", src_syntax)
+                }
+                if lhs:
+                    if (
+                        any(f in {"g", "general", "gen", "global"} for f in lhs)
+                        and len(lhs) >= 3
+                    ):
+                        return "bifactor"
+                    if 1 <= len(lhs) <= 5:
+                        return f"{len(lhs)}_factor"
         for k in (1, 2, 3, 4, 5):
             if re.search(rf"\b{k}\s*[- ]?(?:factor|trait)\b", low):
                 return f"{k}_factor"
@@ -1082,6 +1097,101 @@ class BicObserver:
                 if kid.replace("_", " ") in low or kid in low:
                     return kid
         return None
+
+    @staticmethod
+    def _extract_semopy_schwarz_bic(text: str, sample_n: int) -> float | None:
+        """Parse semopy.calc_stats() DataFrame tables and compute exact Schwarz BIC.
+
+        Computes ``chi2 - DoF * ln(N)`` directly from the aligned ``chi2`` and ``DoF``
+        columns rather than trusting ``semopy``'s per-observation ``BIC`` column.
+        """
+        lines = text.splitlines()
+        for idx in range(len(lines) - 1):
+            hdr = lines[idx]
+            if "chi2" not in hdr.lower() or "dof" not in hdr.lower():
+                continue
+            norm_hdr = re.sub(
+                r"\b(DoF|chi2)\s+(Baseline|p-value)\b",
+                r"\1_\2",
+                hdr,
+                flags=re.IGNORECASE,
+            )
+            # Strip leading non-column prefix tokens (e.g. "one True", "BASE FIT", "train")
+            cols = [c.lower() for c in norm_hdr.split()]
+            try:
+                pos_chi2 = cols.index("chi2")
+                pos_dof = cols.index("dof")
+            except ValueError:
+                continue
+            # Find where the actual numeric stats columns begin
+            first_col = min(pos_chi2, pos_dof)
+            # Count how many known stats headers precede first_col
+            stat_headers = {
+                "dof",
+                "dof_baseline",
+                "chi2",
+                "chi2_p-value",
+                "chi2_baseline",
+                "cfi",
+                "gfi",
+                "agfi",
+                "nfi",
+                "tli",
+                "rmsea",
+                "aic",
+                "bic",
+                "loglik",
+            }
+            start_col = first_col
+            while start_col > 0 and cols[start_col - 1] in stat_headers:
+                start_col -= 1
+            rel_chi2 = pos_chi2 - start_col
+            rel_dof = pos_dof - start_col
+            row_tokens = lines[idx + 1].split()
+            if row_tokens and row_tokens[0].lower() in {"value", "val", "0"}:
+                row_tokens = row_tokens[1:]
+            nums: list[float] = []
+            for tok in row_tokens:
+                if not re.fullmatch(
+                    r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?", tok
+                ):
+                    break
+                nums.append(float(tok))
+            if len(nums) > max(rel_chi2, rel_dof):
+                chi2_v = nums[rel_chi2]
+                dof_v = nums[rel_dof]
+                if (
+                    math.isfinite(chi2_v)
+                    and math.isfinite(dof_v)
+                    and chi2_v >= 0.0
+                    and dof_v >= 0.0
+                ):
+                    return chi2_v - dof_v * math.log(float(max(10, sample_n)))
+        return None
+
+    def _extract_line_scoped_bics(
+        self, text: str, known_ids: set[str], sample_n: int
+    ) -> list[tuple[str, float]]:
+        """Extract unambiguous (model_id, bic) pairs when each line labels its own model."""
+        pairs: list[tuple[str, float]] = []
+        seen_mids: set[str] = set()
+        for line in text.splitlines():
+            mid = self._model_id_from_text(line, {}, known_ids)
+            if not mid or mid in seen_mids:
+                continue
+            b_hits = _BIC_VALUE_RE.findall(line)
+            bic_v: float | None = float(b_hits[-1]) if len(b_hits) == 1 else None
+            if bic_v is None and self.sub_domain == "psychometrics":
+                c_m = _CHI2_RE.search(line)
+                d_m = _DOF_RE.search(line)
+                if c_m and d_m:
+                    bic_v = float(c_m.group(1)) - float(d_m.group(1)) * math.log(
+                        float(max(10, sample_n))
+                    )
+            if bic_v is not None and math.isfinite(bic_v):
+                pairs.append((mid, bic_v))
+                seen_mids.add(mid)
+        return pairs
 
     def build_candidates(
         self,
@@ -1166,10 +1276,10 @@ class BicObserver:
                 return EvidenceUpdate(cls.test_kind, {}, cls.reason)
 
         known_ids = {c.id for c in candidates}
-        mid = self._model_id_from_text(action.result, action.arguments, known_ids)
         n_match = _SAMPLE_N_RE.search(action.result)
         if n_match:
             state["sample_n"] = max(10, int(n_match.group(1)))
+        sample_n = int(state.get("sample_n", 1000))
 
         null_bic_match = _NULL_BIC_RE.search(action.result)
         if (
@@ -1183,6 +1293,50 @@ class BicObserver:
             state["best_model"] = "0_planets"
             state["model_bics"]["0_planets"] = nb
 
+        # 1. Multi-model line-scoped table: if >= 2 distinct models each carry their
+        #    own BIC/(chi2,DoF) on the same line, update all unambiguously without
+        #    cross-binding Model 1's label to Model K's BIC.
+        line_pairs = self._extract_line_scoped_bics(action.result, known_ids, sample_n)
+        if len(line_pairs) >= 2:
+            model_logw: dict[str, float] = state["model_logw"]
+            deltas: dict[str, float] = {}
+            notes: list[str] = []
+            for p_mid, p_bic in line_pairs:
+                state["model_bics"][p_mid] = p_bic
+                prev_best: float | None = state["best_bic"]
+                prev_best_model: str | None = state["best_model"]
+                ref_logw = (
+                    model_logw.get(prev_best_model, 0.0) if prev_best_model else 0.0
+                )
+                if prev_best is None:
+                    state["best_bic"] = p_bic
+                    state["best_model"] = p_mid
+                    continue
+                d_bic = p_bic - prev_best
+                raw_bf = bic_log_bf(d_bic, cap=self.bic_cap)
+                cur_w = model_logw.get(p_mid, 0.0)
+                tgt_w = (
+                    min(cur_w, ref_logw + raw_bf)
+                    if d_bic > 2.0 * self.bic_cap
+                    else ref_logw + raw_bf
+                )
+                step_d = tgt_w - cur_w
+                model_logw[p_mid] = tgt_w
+                if abs(step_d) > 1e-12:
+                    deltas[p_mid] = deltas.get(p_mid, 0.0) + step_d
+                notes.append(f"{p_mid}: Delta_BIC={d_bic:+.1f}")
+                if p_bic < prev_best:
+                    state["best_bic"] = p_bic
+                    state["best_model"] = p_mid
+            return EvidenceUpdate(
+                "empirical",
+                deltas,
+                "; ".join(notes) if notes else "Multi-model BIC table",
+                scale="exact_formula" if deltas else "zero_evidence",
+                step_label=f"BIC table ({len(line_pairs)})",
+            )
+
+        mid = self._model_id_from_text(action.result, action.arguments, known_ids)
         delta_match = _DELTA_BIC_RE.search(action.result)
         bic_matches = _BIC_VALUE_RE.findall(action.result)
 
@@ -1192,14 +1346,24 @@ class BicObserver:
             ecc_vals = [float(x) for x in _ECCENTRICITY_RE.findall(action.result)]
             wall_hit = any(e >= self.eccentricity_wall for e in ecc_vals)
 
-        bic_val: float | None = float(bic_matches[-1]) if bic_matches else None
-        # Exact Schwarz BIC from CFA chi2 & DoF (BIC = chi2 - DoF * ln(N) up to constant)
+        # In psychometrics, prefer exact Schwarz BIC = chi2 - DoF*ln(N) from semopy tables
+        # over semopy's per-observation BIC column. Otherwise accept a single unambiguous BIC
+        # (refusing to guess when multiple distinct unlabeled BIC values appear in one stdout).
+        bic_val: float | None = None
+        if self.sub_domain == "psychometrics":
+            bic_val = self._extract_semopy_schwarz_bic(action.result, sample_n)
+        if bic_val is None:
+            unique_bics = list(dict.fromkeys(float(x) for x in bic_matches))
+            if len(unique_bics) == 1:
+                bic_val = unique_bics[0]
+            elif len(unique_bics) > 1 and tool == "validate_fit":
+                bic_val = unique_bics[-1]
         if bic_val is None and self.sub_domain == "psychometrics":
             chi2_m = _CHI2_RE.search(action.result)
             dof_m = _DOF_RE.search(action.result)
             if chi2_m and dof_m:
                 bic_val = float(chi2_m.group(1)) - float(dof_m.group(1)) * math.log(
-                    float(state.get("sample_n", 1000))
+                    float(sample_n)
                 )
         if mid and bic_val is not None:
             state["model_bics"][mid] = bic_val
@@ -1609,14 +1773,28 @@ class ResistorObserver:
 
         if tool == "terminal":
             # Real Corral resistor_network tasks supply pin-pair resistance tables that
-            # agents inspect/print in terminal (e.g. "N2-N6: 13.144", "A-B: 110.5").
+            # agents inspect/print in terminal (e.g. "N2-N6: 13.144", "N10-N12: 1.5 kOhm").
             pair_hits = re.findall(
-                r"\b([A-Za-z]\d?)\s*-\s*([A-Za-z]\d?)\s*:\s*(\d+(?:\.\d+)?)\b",
+                r"\b([A-Za-z][A-Za-z0-9_]{0,7})\s*-\s*([A-Za-z][A-Za-z0-9_]{0,7})\s*:\s*"
+                r"(\d+(?:\.\d+)?)\s*(M|k)?(?:\s*(?:ohm|ohms|Ω))?\b",
                 action.result,
+                re.IGNORECASE,
             )
-            for pa, pb, val_s in pair_hits:
-                if pa != pb:
-                    state["measured_pairs"][(min(pa, pb), max(pa, pb))] = float(val_s)
+            for pa, pb, val_s, unit in pair_hits:
+                # Filter ordinary hyphenated English prose (require digits or <=2-char pins)
+                if pa == pb:
+                    continue
+                if not (
+                    (len(pa) <= 2 or any(ch.isdigit() for ch in pa))
+                    and (len(pb) <= 2 or any(ch.isdigit() for ch in pb))
+                ):
+                    continue
+                val = float(val_s)
+                if unit in {"k", "K"}:
+                    val *= 1e3
+                elif unit == "M":
+                    val *= 1e6
+                state["measured_pairs"][(min(pa, pb), max(pa, pb))] = val
 
         cls = classify_tool_action(
             tool, action.arguments, action.result, is_error=action.is_error
@@ -1696,6 +1874,29 @@ _NEGATIVE_OBS_RE = re.compile(
     r"(?:\bno\s+(?:red|color|colour|change|precipitate|reaction|visible)\b|\bcolorless\b|\bnegative\b|\bdoes not\b|\babsent\b)",
     re.IGNORECASE,
 )
+_POSITIVE_PPT_RE = re.compile(
+    r"(?<!\bno\s)\bprecipitate\b(?!\s+(?:not|did not|does not|absent|dissolv))",
+    re.IGNORECASE,
+)
+
+
+def _is_negative_observation(
+    text: str, *, require_no_precipitate: bool = False
+) -> bool:
+    """Clause-scoped negation check preventing compound-sentence false negatives.
+
+    Avoids misclassifying compound observations like
+    ``"white precipitate formed, no yellow color"`` as an overall negative result.
+    """
+    clauses = [c.strip() for c in re.split(r"[.;,\n]+", text) if c.strip()]
+    if not clauses:
+        return False
+    if require_no_precipitate and any(
+        _POSITIVE_PPT_RE.search(c) and "no precipitate" not in c.lower()
+        for c in clauses
+    ):
+        return False
+    return any(_NEGATIVE_OBS_RE.search(c) for c in clauses)
 
 
 class WetLabObserver:
@@ -1764,11 +1965,9 @@ class WetLabObserver:
         submitted_answer: str | None,
         state: Mapping[str, Any],
     ) -> int | None:
-        del actions
-        if submitted_answer:
-            ions = self._parse_ions(submitted_answer, state["ions"])
-            if 1 <= len(ions) <= 6:
-                return len(ions)
+        # Strictly forward-only prior cardinality: NEVER peek at submitted_answer
+        # (callers may still pass an explicit mixture_size from the task prompt).
+        del actions, submitted_answer, state
         return self.default_mixture_size
 
     def _record_aliquot_reagent(
@@ -1920,11 +2119,27 @@ class WetLabObserver:
                     scale="diagnostic_scale",
                     step_label="Flame",
                 )
+            if "blue-violet" in res_low or "blue violet" in res_low:
+                return EvidenceUpdate(
+                    "empirical",
+                    {i: 2.8 for i in ("Cs+",) if i in ions_set},
+                    "Blue-violet flame indicates Cs+",
+                    scale="diagnostic_scale",
+                    step_label="Flame",
+                )
+            if "red-violet" in res_low or "red violet" in res_low:
+                return EvidenceUpdate(
+                    "empirical",
+                    {i: 2.8 for i in ("Rb+",) if i in ions_set},
+                    "Red-violet flame indicates Rb+",
+                    scale="diagnostic_scale",
+                    step_label="Flame",
+                )
             if "violet" in res_low or "lilac" in res_low:
                 return EvidenceUpdate(
                     "empirical",
                     {i: 2.8 for i in ("K+",) if i in ions_set},
-                    "Violet flame indicates K+",
+                    "Pale violet flame indicates K+",
                     scale="diagnostic_scale",
                     step_label="Flame",
                 )
@@ -2074,10 +2289,13 @@ class WetLabObserver:
                     deltas["Cu+2"] = 4.2
                 summary = "Deep blue [Cu(NH3)4]2+ complex confirms Cu+2"
         elif "scn" in r_low:
-            if "red" in res_low and "Fe+3" in ions_set:
+            if "red" in res_low and "no red" not in res_low and "Fe+3" in ions_set:
                 deltas["Fe+3"] = 4.2
                 summary = "Blood-red [Fe(SCN)]2+ confirms Fe+3"
-            elif _NEGATIVE_OBS_RE.search(res_low) and "Fe+3" in ions_set:
+            elif (
+                _is_negative_observation(res_low, require_no_precipitate=True)
+                and "Fe+3" in ions_set
+            ):
                 deltas["Fe+3"] = 0.8 * fw
                 summary = "Negative thiocyanate test rules out Fe+3"
         elif "c2o4" in r_low or "oxalate" in r_low:
@@ -2151,13 +2369,104 @@ class WetLabObserver:
                 if "Zn+2" in ions_set:
                     deltas["Zn+2"] = 0.8
                 summary = "Alkaline sulfide precipitate raises Group III cations"
-        elif _has_token(r_low, "koh") and "precipitate" in res_low:
-            for ion in ("Mn+2", "Fe+2", "Co+2", "Ni+2", "Mg+2"):
-                if ion in ions_set:
-                    deltas[ion] = 0.7
-            if "Fe+3" in ions_set:
-                deltas["Fe+3"] = 0.3
-            summary = "Excess KOH precipitates non-amphoteric hydroxides"
+        elif _has_token(r_low, "koh") or _has_token(r_low, "naoh"):
+            if _is_negative_observation(res_low, require_no_precipitate=True):
+                for ion in ("Fe+3", "Cu+2", "Ni+2", "Co+2", "Mn+2", "Mg+2", "Cd+2"):
+                    if ion in ions_set:
+                        deltas[ion] = 0.56 * fw
+                summary = f"No hydroxide precipitate in {reagent} rules out insoluble heavy hydroxides"
+            elif "precipitate" in res_low:
+                # Simulator-aligned colors from tasks/wetlab/wetlab/colors.py
+                if "reddish brown" in res_low and "Fe+3" in ions_set:
+                    deltas["Fe+3"] = 2.6
+                elif "pale olive" in res_low and "Fe+2" in ions_set:
+                    deltas["Fe+2"] = 2.6
+                elif "dark brown" in res_low and "Ag+" in ions_set:
+                    deltas["Ag+"] = 2.4
+                elif "blue" in res_low:
+                    for ion in ("Cu+2", "Co+2"):
+                        if ion in ions_set:
+                            deltas[ion] = 2.0
+                elif "pale green" in res_low and "Ni+2" in ions_set:
+                    deltas["Ni+2"] = 2.4
+                elif "pale pink" in res_low and "Mn+2" in ions_set:
+                    deltas["Mn+2"] = 2.4
+                elif (
+                    "yellowish orange" in res_low or "orange" in res_low
+                ) and "Hg+2" in ions_set:
+                    deltas["Hg+2"] = 2.4
+                elif "black" in res_low and "Hg2+2" in ions_set:
+                    deltas["Hg2+2"] = 2.4
+                elif _has_token(r_low, "koh"):
+                    for ion in ("Mn+2", "Fe+2", "Co+2", "Ni+2", "Mg+2"):
+                        if ion in ions_set:
+                            deltas[ion] = 0.7
+                    if "Fe+3" in ions_set:
+                        deltas["Fe+3"] = 0.3
+                else:
+                    for ion in ("Al+3", "Cd+2", "Mg+2", "Pb+2", "Zn+2"):
+                        if ion in ions_set:
+                            deltas[ion] = 0.7
+                summary = f"Hydroxide precipitate in {reagent} updates cation posterior"
+        elif "cro4" in r_low or "chromate" in r_low:
+            # Chromate precipitates aligned with tasks/wetlab/wetlab/colors.py
+            if _is_negative_observation(res_low, require_no_precipitate=True):
+                for ion in ("Ag+", "Ba+2", "Pb+2", "Hg2+2"):
+                    if ion in ions_set:
+                        deltas[ion] = 0.64 * fw
+                summary = "No chromate precipitate rules out Ag+, Ba+2, Pb+2, Hg2+2"
+            elif "brick red" in res_low:
+                for ion in ("Ag+", "Hg2+2"):
+                    if ion in ions_set:
+                        deltas[ion] = 2.8
+                summary = "Brick-red chromate precipitate supports Ag+ / Hg2+2"
+            elif "reddish brown" in res_low and "Cu+2" in ions_set:
+                deltas["Cu+2"] = 2.8
+                summary = "Reddish-brown CuCrO4 supports Cu+2"
+            elif "maroon" in res_low and "Ni+2" in ions_set:
+                deltas["Ni+2"] = 2.8
+                summary = "Maroon NiCrO4 supports Ni+2"
+            elif "yellow" in res_low and "precipitate" in res_low:
+                for ion in ("Ba+2", "Ca+2", "Cd+2", "Pb+2", "Sr+2", "Zn+2"):
+                    if ion in ions_set:
+                        deltas[ion] = 1.2
+                summary = (
+                    "Yellow chromate precipitate supports Ba+2/Pb+2/Sr+2/Ca+2/Cd+2/Zn+2"
+                )
+        elif "so4" in r_low or "sulfate" in r_low:
+            if _is_negative_observation(res_low, require_no_precipitate=True):
+                for ion in ("Ba+2", "Pb+2", "Sr+2"):
+                    if ion in ions_set:
+                        deltas[ion] = 0.68 * fw
+                summary = "No sulfate precipitate rules out Ba+2, Pb+2, Sr+2"
+            elif "white" in res_low and "precipitate" in res_low:
+                for ion in ("Ba+2", "Pb+2", "Sr+2", "Ca+2"):
+                    if ion in ions_set:
+                        deltas[ion] = 1.8
+                summary = "White sulfate precipitate supports Ba+2 / Pb+2 / Sr+2 / Ca+2"
+        elif "po4" in r_low or "phosphate" in r_low:
+            if "lavender" in res_low and "Co+2" in ions_set:
+                deltas["Co+2"] = 2.8
+                summary = "Lavender Co3(PO4)2 supports Co+2"
+            elif "turquoise" in res_low and "Cu+2" in ions_set:
+                deltas["Cu+2"] = 2.8
+                summary = "Turquoise Cu3(PO4)2 supports Cu+2"
+            elif "dirty yellow" in res_low:
+                for ion in ("Ag+", "Fe+3"):
+                    if ion in ions_set:
+                        deltas[ion] = 2.0
+                summary = "Dirty-yellow phosphate precipitate supports Ag+ / Fe+3"
+            elif "pale green" in res_low and "Ni+2" in ions_set:
+                deltas["Ni+2"] = 2.4
+                summary = "Pale-green Ni3(PO4)2 supports Ni+2"
+            elif (
+                "pale pink" in res_low or "thistle" in res_low
+            ) and "Mn+2" in ions_set:
+                deltas["Mn+2"] = 2.4
+                summary = "Pink/thistle manganese phosphate supports Mn+2"
+            elif "pale yellow" in res_low and "Hg+2" in ions_set:
+                deltas["Hg+2"] = 2.4
+                summary = "Pale-yellow Hg3(PO4)2 supports Hg+2"
         elif "(nh4)2co3" in r_low and (
             "rosy" in res_low or "pink" in res_low or "brown" in res_low
         ):
@@ -2167,6 +2476,31 @@ class WetLabObserver:
                 if ion in ions_set:
                     deltas[ion] = -1.2
             summary = "Rosy carbonate precipitate corroborates Mn+2"
+        elif "co3" in r_low or "carbonate" in r_low:
+            if _is_negative_observation(res_low, require_no_precipitate=True):
+                for ion in ("Ba+2", "Ca+2", "Sr+2", "Mg+2", "Pb+2", "Cd+2", "Zn+2"):
+                    if ion in ions_set:
+                        deltas[ion] = 0.52 * fw
+                summary = "No carbonate precipitate rules out alkaline-earth / Group II-III carbonates"
+            elif "turquoise" in res_low or "dark blue" in res_low:
+                if "Cu+2" in ions_set:
+                    deltas["Cu+2"] = 2.6
+                summary = "Turquoise/dark-blue copper carbonate supports Cu+2"
+            elif "pink" in res_low and "Co+2" in ions_set:
+                deltas["Co+2"] = 2.4
+                summary = "Pink CoCO3 supports Co+2"
+            elif "pale green" in res_low and "Ni+2" in ions_set:
+                deltas["Ni+2"] = 2.4
+                summary = "Pale-green NiCO3 supports Ni+2"
+            elif "pale yellow" in res_low and "Ag+" in ions_set:
+                deltas["Ag+"] = 2.2
+                summary = "Pale-yellow Ag2CO3 supports Ag+"
+            elif "yellow" in res_low and "Hg2+2" in ions_set:
+                deltas["Hg2+2"] = 2.2
+                summary = "Yellow Hg2CO3 supports Hg2+2"
+            elif "brown" in res_low and "Hg+2" in ions_set:
+                deltas["Hg+2"] = 2.2
+                summary = "Brown HgCO3 supports Hg+2"
 
         return EvidenceUpdate(
             "empirical",

@@ -1667,3 +1667,294 @@ def test_real_github_report_schemas_and_smiles_equivalence(tmp_path):
     )
     assert res_arg_err.is_flat_prior is True
     assert res_arg_err.deficit_at_submit == 0.0
+
+
+def test_hardened_parsers_and_no_hindsight_prior():
+    """Verify fixes for WetLab prior leak, BIC multi-model/semopy, MD thermostat, and regexes."""
+    from corral.epistemic_analysis.support.domains import (
+        _is_negative_observation,
+        parse_c13_peaks,
+        parse_h1_multiplets,
+    )
+    from corral.epistemic_analysis.support.extract import extract_actions
+
+    # 1. WetLab prior cardinality MUST NOT peek at submitted_answer (strictly forward-only!)
+    wl_1 = quantify_trace(
+        {
+            "trace_id": "wl_1",
+            "domain": "wetlab",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "Ag+"},
+                    "result": "ok",
+                }
+            ],
+        },
+        verify=True,
+    )
+    wl_5 = quantify_trace(
+        {
+            "trace_id": "wl_5",
+            "domain": "wetlab",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "Ag+, Pb+2, Mn+2, Cu+2, Fe+3"},
+                    "result": "ok",
+                }
+            ],
+        },
+        verify=True,
+    )
+    assert abs(wl_1.prior_prob - wl_5.prior_prob) < 1e-12
+    assert abs(wl_1.prior_prob - 3.0 / 23.0) < 1e-6
+
+    # 2. WetLab clause-scoped negation & simulator-derived reagents (K2CrO4, Cs+ flame)
+    assert (
+        _is_negative_observation(
+            "white precipitate formed, no yellow color", require_no_precipitate=True
+        )
+        is False
+    )
+    assert (
+        _is_negative_observation("no precipitate formed", require_no_precipitate=True)
+        is True
+    )
+    wl_sim = quantify_trace(
+        {
+            "trace_id": "wl_sim",
+            "domain": "wetlab",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "perform_flame_test",
+                    "arguments": {"label": "sample"},
+                    "result": "Blue-violet flame observed.",
+                },
+                {
+                    "step": 2,
+                    "tool": "mix_solutions",
+                    "arguments": {"sol1_label": "sample", "sol2_label": "K2CrO4"},
+                    "result": "Brick red precipitate formed.",
+                },
+                {
+                    "step": 3,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "Ag+, Cs+"},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert wl_sim.steps[-1].posteriors["Cs+"] > 0.6
+    assert wl_sim.steps[-1].posteriors["Ag+"] > 0.6
+
+    # 3a. BicObserver refuses to cross-bind ambiguous unlabeled multi-BIC stdout
+    bic_ambig = quantify_trace(
+        {
+            "trace_id": "bic_ambig",
+            "domain": "psychometrics",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "PythonREPL",
+                    "arguments": {"code": "print('1-factor summary')"},
+                    "result": "1-factor summary\nBIC: 500.0\nBIC: 420.0",
+                },
+                {
+                    "step": 2,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "1-factor"},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert bic_ambig.is_flat_prior is True
+
+    # 3b. BicObserver parses per-line labeled multi-model BIC table accurately
+    bic_table = quantify_trace(
+        {
+            "trace_id": "bic_table",
+            "domain": "psychometrics",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "PythonREPL",
+                    "arguments": {"code": "compare()"},
+                    "result": "1-factor model BIC: 500.0\n2-factor model BIC: 440.0",
+                },
+                {
+                    "step": 2,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "2-factor"},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert bic_table.steps[-1].posteriors["2_factor"] > 0.90
+    assert bic_table.deficit_at_submit == 0.0
+
+    # 3c. BicObserver prefers exact Schwarz BIC (chi2 - DoF*ln N) over buggy semopy BIC column!
+    semopy_1f = (
+        "GROUP 1 N 13872\n"
+        "       DoF  DoF Baseline        chi2  chi2 p-value  chi2 Baseline      CFI        BIC\n"
+        "Value   43            56  5536.12608           0.0   31261.438224  0.823969  215.108537\n"
+    )
+    semopy_2f = (
+        "       DoF  DoF Baseline       chi2  chi2 p-value  chi2 Baseline      CFI        BIC\n"
+        "Value   38            56  32.142415      0.736412   31261.438224  1.000188  262.989177\n"
+    )
+    bic_semopy = quantify_trace(
+        {
+            "trace_id": "bic_semopy",
+            "domain": "psychometrics",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "PythonREPL",
+                    "arguments": {"code": "desc = 'F1 =~ HSNS1 + HSNS2 + HSNS3'"},
+                    "result": semopy_1f,
+                },
+                {
+                    "step": 2,
+                    "tool": "PythonREPL",
+                    "arguments": {
+                        "code": "desc = 'Sensitivity =~ HSNS2 + HSNS3\\nEgocentrism =~ HSNS1 + HSNS4'"
+                    },
+                    "result": semopy_2f,
+                },
+                {
+                    "step": 3,
+                    "tool": "submit_answer",
+                    "arguments": {
+                        "answer": json.dumps(
+                            {
+                                "model_syntax": "Sensitivity =~ HSNS2 + HSNS3\nEgocentrism =~ HSNS1 + HSNS4"
+                            }
+                        )
+                    },
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    # Exact Schwarz BIC cleanly selects 2_factor (chi2=32.1) even though semopy's BIC column was 262.99 > 215.11!
+    assert bic_semopy.steps[-1].posteriors["2_factor"] > 0.90
+    assert bic_semopy.deficit_at_submit == 0.0
+
+    # 4. CorralMdObserver ignores thermostat temperature=300 and tracks glass_transition=412.5
+    md_obs = quantify_trace(
+        {
+            "trace_id": "md_tg",
+            "domain": "corral_md",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "run_lammps",
+                    "arguments": {"input_file": "in.glass"},
+                    "result": "Loop time of 18.2 on 4 procs; temperature = 300 K; glass_transition = 412.5",
+                },
+                {
+                    "step": 2,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "412.5"},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert md_obs.deficit_at_submit == 0.0
+    assert not any("300" in c.label for c in md_obs.candidates)
+
+    # 5. Narrow regexes: Resistor kOhm + multi-digit nodes, Spectra non-NMR stripping, prose error guard
+    res_k = quantify_trace(
+        {
+            "trace_id": "res_kohm",
+            "domain": "resistor_network",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "terminal",
+                    "arguments": {"command": "cat table.txt"},
+                    "result": "non-linear: 42\nN10-N12: 1.5 kOhm",
+                },
+                {
+                    "step": 2,
+                    "tool": "simulate_circuit_resistance",
+                    "arguments": {
+                        "topology": json.dumps(
+                            {
+                                "resistors": {"R1": 1000.0, "R2": 500.0},
+                                "connections": [
+                                    ["N10", "N11", "R1"],
+                                    ["N11", "N12", "R2"],
+                                ],
+                            }
+                        )
+                    },
+                    "result": "ok",
+                },
+                {
+                    "step": 3,
+                    "tool": "submit_answer",
+                    "arguments": {
+                        "topology": json.dumps(
+                            {
+                                "resistors": {"R1": 1000.0, "R2": 500.0},
+                                "connections": [
+                                    ["N10", "N11", "R1"],
+                                    ["N11", "N12", "R2"],
+                                ],
+                            }
+                        )
+                    },
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert res_k.deficit_at_submit == 0.0
+    assert (res_k.p_submitted_final or 0.0) > 0.95
+
+    assert parse_c13_peaks(
+        "MW = 211.08 Da, temp = 298.15 K, 400.0 MHz, 166.40, 52.24"
+    ) == [
+        166.4,
+        52.24,
+    ]
+    assert [m.shift for m in parse_h1_multiplets("J = 7.1 Hz, 3.81, 1.20")] == [
+        3.81,
+        1.2,
+    ]
+
+    prose_acts = extract_actions(
+        {
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "PythonREPL",
+                    "arguments": {},
+                    "result": "Error analysis shows RMSE = 0.02 across 10 folds.",
+                },
+                {
+                    "step": 2,
+                    "tool": "PythonREPL",
+                    "arguments": {},
+                    "result": "Error: invalid label 'foo'",
+                },
+            ]
+        }
+    )
+    assert prose_acts[0].is_error is False
+    assert prose_acts[1].is_error is True

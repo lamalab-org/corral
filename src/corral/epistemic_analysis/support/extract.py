@@ -29,7 +29,10 @@ _REACT_ACTION_RE = re.compile(
     re.DOTALL,
 )
 _ERROR_PREFIX_RE = re.compile(
-    r"^\s*(?:error|exception|traceback|invalid\b|failed\b|tool error)",
+    r"^\s*(?:(?:tool\s+)?error\s*:|exception\s*:|"
+    r"traceback\s*\(most recent call last\)|"
+    r"invalid\s+(?:label|argument|input|smiles|topology|syntax|json)\b|"
+    r"failed\s+to\b|command\s+failed\b)",
     re.IGNORECASE,
 )
 
