@@ -16,6 +16,7 @@ Implements the Neutral Bench Observer model:
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
@@ -379,9 +380,21 @@ class NeutralObserver:
                 submission_step = obs.step
             elif obs.tool == "submit_answer":
                 if submitted_answer is None:
-                    ans = obs.arguments.get("answer")
+                    ans = None
+                    for key in (
+                        "answer",
+                        "topology",
+                        "solution",
+                        "smiles",
+                        "final_answer",
+                    ):
+                        if obs.arguments.get(key) is not None:
+                            ans = obs.arguments[key]
+                            break
                     if isinstance(ans, str) and ans.strip():
                         submitted_answer = ans.strip()
+                    elif isinstance(ans, dict | list):
+                        submitted_answer = json.dumps(ans, ensure_ascii=False)
                     elif ans is not None:
                         submitted_answer = str(ans).strip()
                 submission_step = obs.step
@@ -559,6 +572,21 @@ class NeutralObserver:
         correct_ids, cor_via = self.domain.resolve_answer(
             correct_answer, candidates, state
         )
+        # On a verified 100%-passing trial (score >= 0.999), the benchmark evaluator
+        # has proven submitted_answer is a valid solution. In multi-solution domains
+        # (e.g. alternative valid retrosynthesis routes) or per-trial artifact domains
+        # (e.g. per-trial AFM .nid paths or inference_opt exp-k IDs), a single
+        # cross-trial ground-truth string can miss the trial's own valid solution and
+        # fall into the untested bucket. Strictly offline (after P^(0)..P^(T) are
+        # frozen), promote submitted_ids as correct_ids ONLY when score >= 0.999.
+        if (
+            score is not None
+            and score >= 0.999
+            and submitted_ids
+            and (not correct_ids or all(cid in untested_ids for cid in correct_ids))
+        ):
+            correct_ids = submitted_ids
+            cor_via = "exact_candidate"
 
         # In Bernoulli mode, if correct/submitted mixture size differs from default,
         # peak readout uses the submitted/true mixture cardinality m.

@@ -1330,3 +1330,294 @@ def test_dp4_student_t_nmr_likelihood_and_h1_integration_multiplicity():
     )
     assert t_mae.p_submitted_final is not None
     assert t_mae.p_submitted_final > 0.95
+
+
+def test_real_github_report_schemas_and_smiles_equivalence(tmp_path):
+    """Regression suite covering real Corral GitHub report schemas & SMILES WL matching."""
+    import gzip
+
+    from corral.epistemic_analysis.support.domains import _smiles_wl_key
+
+    # 1. Pure-Python WL constitutional SMILES equivalence: Kekule vs aromatic & traversal
+    assert _smiles_wl_key("CC(Cl)C1=CC=CC=C1C(=O)N(C)C") == _smiles_wl_key(
+        "CN(C)C(=O)c1ccccc1C(C)Cl"
+    )
+    assert _smiles_wl_key("COC(=O)C1=CC=C(C(C)CN)C=C1") == _smiles_wl_key(
+        "COC(=O)c1ccc(cc1)C(C)CN"
+    )
+    assert _smiles_wl_key("c1ccc2ccccc2c1") == _smiles_wl_key("C1=CC=C2C=CC=CC2=C1")
+    # Distinct positional isomers MUST NOT collide
+    assert _smiles_wl_key("COC(=O)c1ccc(C(C)CN)cc1") != _smiles_wl_key(
+        "COC(=O)c1cccc(C(C)CN)c1"
+    )
+    assert _smiles_wl_key("COC(=O)c1ccc(C(C)CN)cc1") != _smiles_wl_key(
+        "COC(=O)c1ccccc1C(C)CN"
+    )
+
+    # 2. Gzipped Corral schema v1 report with by_task metadata + Kekule/aromatic SMILES match
+    exp_c = "Deltas: 166.40, 144.78, 132.00, 130.07, 130.07, 127.80, 127.80, 52.24, 49.55, 43.55, 19.23"
+    report_doc = {
+        "schema_version": 1,
+        "metadata": {
+            "benchmark_run_id": "spectra_elucidation-mini-v2-l1-react-test",
+            "model": {"by_task": {"task_66": "moonshotai/kimi-k2.5"}},
+            "agent": {"by_task": {"task_66": {"id": "react"}}},
+            "environment": {
+                "by_task": {
+                    "task_66": {
+                        "runtime": {
+                            "name": "spectra_elucidation",
+                            "options": {"level": 1},
+                        }
+                    }
+                }
+            },
+        },
+        "task_results": {
+            "task_66": {
+                "trials": [
+                    {
+                        "trial_id": "t_0",
+                        "score": 1.0,
+                        "output": {"answer": "COC(=O)C1=CC=C(C(C)CN)C=C1"},
+                        "actions": [
+                            {
+                                "step": 1,
+                                "tool": "carbon_nmr_spectra",
+                                "arguments": {},
+                                "result": exp_c,
+                            },
+                            {
+                                "step": 2,
+                                "tool": "simulate_spectra",
+                                "arguments": {"smiles": "COC(=O)c1ccc(cc1)C(C)CN"},
+                                "result": json.dumps({"c13_nmr": exp_c}),
+                            },
+                            {
+                                "step": 3,
+                                "tool": "submit_answer",
+                                "arguments": {"answer": "COC(=O)C1=CC=C(C(C)CN)C=C1"},
+                                "result": "ok",
+                            },
+                        ],
+                    }
+                ]
+            }
+        },
+    }
+    gz_path = tmp_path / "report.json.gz"
+    with gzip.open(gz_path, "wt", encoding="utf-8") as fh:
+        json.dump(report_doc, fh)
+
+    trajs = quantify_benchmark_report(
+        gz_path,
+        ground_truths={"task_66": "COC(=O)c1ccc(C(C)CN)cc1"},
+        verify=True,
+    )
+    assert len(trajs) == 1
+    tr = trajs[0]
+    assert tr.domain == "spectra_elucidation"
+    assert tr.metadata["model"] == "moonshotai/kimi-k2.5"
+    assert tr.metadata["agent"] == "react"
+    assert tr.metadata["level"] == 1
+    assert tr.p_correct_final is not None
+    assert tr.p_submitted_final is not None
+    assert abs(tr.p_correct_final - tr.p_submitted_final) < 1e-6
+    assert tr.p_correct_final > 0.95
+    assert tr.deficit_at_submit == 0.0
+
+    # 3. Verified-pass multi-solution equivalence (retrosynthesis): score=1.0 resolves own valid route,
+    #    while score=0.0 NEVER promotes submitted_ids to correct_ids!
+    retro_actions = [
+        {
+            "step": 1,
+            "tool": "apply_template",
+            "arguments": {"template_id": "1914385"},
+            "result": "(('CCO', 'CCBr'),)",
+        },
+        {
+            "step": 2,
+            "tool": "verify_step",
+            "arguments": {"template_id": "1914385"},
+            "result": "True",
+        },
+        {
+            "step": 3,
+            "tool": "submit_answer",
+            "arguments": {"answer": "1914385"},
+            "result": "ok",
+        },
+    ]
+    retro_pass = quantify_trace(
+        {
+            "trace_id": "rp",
+            "domain": "retrosynthesis",
+            "score": 1.0,
+            "correct_answer": "9999999",
+            "actions": retro_actions,
+        },
+        verify=True,
+    )
+    assert retro_pass.p_correct_final == retro_pass.p_submitted_final
+    assert (retro_pass.p_correct_final or 0.0) > 0.85
+
+    retro_fail = quantify_trace(
+        {
+            "trace_id": "rf",
+            "domain": "retrosynthesis",
+            "score": 0.0,
+            "correct_answer": "9999999",
+            "actions": retro_actions,
+        },
+        verify=True,
+    )
+    assert retro_fail.correct_ids == ("untested_routes",)
+    assert (retro_fail.p_correct_final or 1.0) < 0.15
+
+    # 4. Native Corral resistor_network topology schema + terminal pin-pair measurement
+    res_topo = json.dumps(
+        {
+            "resistors": {"R1": 100.0, "R2": 200.0},
+            "connections": [["N0", "N1", "R1"], ["N1", "N2", "R2"]],
+        }
+    )
+    res_bad = json.dumps(
+        {
+            "resistors": {"R1": 500.0, "R2": 500.0},
+            "connections": [["N0", "N1", "R1"], ["N1", "N2", "R2"]],
+        }
+    )
+    res_traj = quantify_trace(
+        {
+            "trace_id": "res_native",
+            "domain": "resistor_network",
+            "score": 0.0,
+            "correct_answer": res_topo,
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "terminal",
+                    "arguments": {"command": "cat measurements.txt"},
+                    "result": "Measured resistance N0-N2: 300.0 Ohm",
+                },
+                {
+                    "step": 2,
+                    "tool": "simulate_circuit_resistance",
+                    "arguments": {"topology": res_bad},
+                    "result": "Simulated N0-N2: 1000.0 Ohm",
+                },
+                {
+                    "step": 3,
+                    "tool": "submit_answer",
+                    "arguments": {"topology": res_bad},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert res_traj.p_correct_final is not None
+    assert res_traj.p_submitted_final is not None
+    assert res_traj.p_correct_final > res_traj.p_submitted_final
+
+    # 5. inference_opt summary-prefixed JSON + submit_policy linking via latest_by_path
+    io_traj = quantify_trace(
+        {
+            "trace_id": "io_real",
+            "domain": "inference_opt",
+            "score": 1.0,
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "get_baseline",
+                    "arguments": {},
+                    "result": 'Baseline ready.\n{"accuracy": 0.40, "n_items": 30}',
+                },
+                {
+                    "step": 2,
+                    "tool": "evaluate_candidate",
+                    "arguments": {"policy_path": "policy"},
+                    "result": 'Completed exp-1 cleanly.\n{"run_id": "exp-1", "accuracy": 0.45, "n_items": 30}',
+                },
+                {
+                    "step": 3,
+                    "tool": "evaluate_candidate",
+                    "arguments": {"policy_path": "policy"},
+                    "result": 'Completed exp-2 cleanly.\n{"run_id": "exp-2", "accuracy": 0.85, "n_items": 30}',
+                },
+                {
+                    "step": 4,
+                    "tool": "submit_policy",
+                    "arguments": {"policy_path": "policy"},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert io_traj.submitted_ids == ("exp_2",)
+    assert io_traj.deficit_at_submit == 0.0
+
+    # 6. Stargazer JSON {"planets": [...]} + quoted "bic": & AFM Windows/POSIX .nid normalization
+    sg_traj = quantify_trace(
+        {
+            "trace_id": "sg_json",
+            "domain": "stargazer",
+            "score": 1.0,
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "validate_fit",
+                    "arguments": {
+                        "candidate": {"planets": [{"period": 12.1}, {"period": 45.2}]}
+                    },
+                    "result": '{"null_bic": 1200.0, "bic": 1150.0, "valid": true}',
+                },
+                {
+                    "step": 2,
+                    "tool": "submit_answer",
+                    "arguments": {
+                        "answer": json.dumps(
+                            {"planets": [{"period": 12.1}, {"period": 45.2}]}
+                        )
+                    },
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert sg_traj.submitted_ids == ("2_planets",)
+    assert (sg_traj.p_submitted_final or 0.0) > 0.90
+
+    afm_traj = quantify_trace(
+        {
+            "trace_id": "afm_win",
+            "domain": "afm",
+            "score": 1.0,
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "Image_Analyzer",
+                    "arguments": {"path": "C:\\data\\lfm_test02288.nid"},
+                    "result": json.dumps(
+                        {
+                            "status": "Success",
+                            "rms_roughness": 12.4,
+                            "mean_roughness": 9.1,
+                        }
+                    ),
+                },
+                {
+                    "step": 2,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "/workspace/lfm_test02288.nid"},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert afm_traj.submitted_resolved_via == "exact_candidate"
+    assert afm_traj.deficit_at_submit == 0.0
+    assert (afm_traj.p_submitted_final or 0.0) > afm_traj.prior_prob

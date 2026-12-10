@@ -50,12 +50,20 @@ def _try_parse_json(text: str) -> Any | None:
     if not text:
         return None
     stripped = text.strip()
-    if not stripped or stripped[0] not in "{[":
+    if not stripped:
         return None
-    try:
-        return json.loads(stripped)
-    except Exception:
-        return None
+    if stripped[0] in "{[":
+        with contextlib.suppress(Exception):
+            return json.loads(stripped)
+    # Handle Corral tool returns that prepend a 1-line human summary before a JSON block
+    # (e.g. inference_opt's "Experiment exp-1 on 30 train questions...\n{...}").
+    brace = stripped.find("{")
+    if brace >= 0:
+        decoder = json.JSONDecoder()
+        with contextlib.suppress(Exception):
+            obj, _ = decoder.raw_decode(stripped, brace)
+            return obj
+    return None
 
 
 def _extract_first_float(text: str | None) -> float | None:
@@ -599,7 +607,6 @@ class CorralMdObserver:
         candidates: Sequence[Candidate],
         state: dict[str, Any],
     ) -> EvidenceUpdate:
-        del candidates
         tool = action.tool.lower()
         if tool == "submit_answer":
             return EvidenceUpdate(
@@ -643,16 +650,54 @@ class CorralMdObserver:
                 step_label=action.tool,
             )
 
-        # Analysis / log-inspection tools only move posteriors once an actual simulation has run!
+        # Analysis / simulation-script execution & output inspection
         if tool in {
             "execute_python_script",
             "terminal",
             "read_file",
+            "file_info",
             "get_nth_run_log",
             "keyword_log_extractor",
         }:
+            if tool == "execute_python_script":
+                parsed_exec = _try_parse_json(action.result)
+                exec_ok = (
+                    isinstance(parsed_exec, dict)
+                    and parsed_exec.get("success") is True
+                    and parsed_exec.get("return_code", 0) == 0
+                )
+                if exec_ok and (
+                    parsed_exec.get("backend") in {"local_gpu", "modal", "gpu"}
+                    or any(
+                        tok in str(action.arguments.get("script_path", "")).lower()
+                        for tok in (
+                            "md",
+                            "lammps",
+                            "mace",
+                            "sim",
+                            "equil",
+                            "prod",
+                            "nvt",
+                            "npt",
+                            "dataset",
+                            "phonon",
+                        )
+                    )
+                ):
+                    state["has_simulation"] = True
+                    deltas_sim = {
+                        c.id: 1.8 for c in candidates if c.id == "submitted_claim"
+                    }
+                    return EvidenceUpdate(
+                        "empirical",
+                        deltas_sim,
+                        "Executed verified MD simulation script successfully",
+                        scale="diagnostic_scale" if deltas_sim else "zero_evidence",
+                        step_label="MD script",
+                    )
+
             if not state["has_simulation"]:
-                # Allow terminal/script if it directly ran lammps/mace and produced real thermo output.
+                # Allow terminal/script/read_file if it directly contains real MD trajectory/thermo data.
                 if any(
                     tok in res_low
                     for tok in (
@@ -660,6 +705,10 @@ class CorralMdObserver:
                         "loop time of",
                         "msd.dat",
                         "mace-mp",
+                        "potential_energy_ev",
+                        "nvt md",
+                        "npt md",
+                        "production_steps",
                         "run_id",
                     )
                 ):
@@ -688,13 +737,26 @@ class CorralMdObserver:
             elif wrapped_bug:
                 for _, cid in state["val_to_id"]:
                     deltas[cid] = -2.0
+            elif any(
+                tok in res_low
+                for tok in (
+                    "potential_energy_ev",
+                    "production_steps",
+                    "nvt md",
+                    "npt md",
+                    ".extxyz",
+                )
+            ):
+                for c in candidates:
+                    if c.id == "submitted_claim":
+                        deltas[c.id] = 2.4
             summary = (
                 "Wrapped-coordinate artifact penalizes estimate"
                 if wrapped_bug
                 else (
                     f"Simulation readout ({', '.join(f'{v:.3g}' for v in vals[:2])}) updates MD posterior"
                     if vals
-                    else f"Simulation inspection via {action.tool} (no numeric readout)"
+                    else f"Simulation inspection via {action.tool}"
                 )
             )
             return EvidenceUpdate(
@@ -817,14 +879,17 @@ class AfmObserver:
             )
             return cid
 
+        def _norm_nid(path: str) -> str:
+            cleaned = path.strip().replace("\\", "/")
+            return cleaned.rsplit("/", 1)[-1].lower()
+
         def _add_nid(path: str) -> str:
-            norm = path.strip()
+            norm = _norm_nid(path)
             if norm in nid_cands:
                 return nid_cands[norm]
             cid = f"afm_scan_{len(nid_cands) + 1}"
             nid_cands[norm] = cid
-            short = norm.rsplit("/", 1)[-1][:22]
-            candidates.append(Candidate(id=cid, label=f"Scan {norm}", short=short))
+            candidates.append(Candidate(id=cid, label=f"Scan {norm}", short=norm[:22]))
             return cid
 
         for obs in actions:
@@ -921,12 +986,20 @@ class AfmObserver:
             )
 
         if tool in {"scan_grain_area", "code_executor"}:
-            nids = _NID_PATH_RE.findall(action.result)
+            if "script failed" in res_low or "traceback" in res_low:
+                return EvidenceUpdate(
+                    "error", {}, f"{action.tool} failed (Delta_ell = 0)"
+                )
+            nids = [
+                p.strip().replace("\\", "/").rsplit("/", 1)[-1].lower()
+                for p in _NID_PATH_RE.findall(action.result)
+            ]
             if nids:
                 state["has_scan"] = True
+                nid_set = set(nids)
                 deltas = {
-                    cid: 2.6 if path in nids else -1.0
-                    for path, cid in state["nid_cands"].items()
+                    cid: 3.0 if name in nid_set else -0.8
+                    for name, cid in state["nid_cands"].items()
                 }
                 return EvidenceUpdate(
                     "empirical",
@@ -934,6 +1007,16 @@ class AfmObserver:
                     f"Acquired verified AFM scan ({nids[0]})",
                     scale="diagnostic_scale" if deltas else "zero_evidence",
                     step_label="AFM scan",
+                )
+            if "operating mode set" in res_low and "scan area" in res_low:
+                state["has_scan"] = True
+                deltas = dict.fromkeys(state["nid_cands"].values(), 2.2)
+                return EvidenceUpdate(
+                    "empirical",
+                    deltas,
+                    "Configured and executed physical AFM scan acquisition",
+                    scale="diagnostic_scale" if deltas else "zero_evidence",
+                    step_label="AFM acquire",
                 )
             return EvidenceUpdate(
                 "preparation",
@@ -943,7 +1026,27 @@ class AfmObserver:
 
         if tool == "image_analyzer":
             mets = self._extract_metrics(action.result)
+            analyzed_nids = {
+                p.strip().replace("\\", "/").rsplit("/", 1)[-1].lower()
+                for p in _NID_PATH_RE.findall(
+                    str(action.arguments.get("path") or "") + " " + action.result
+                )
+            }
             if not mets:
+                if analyzed_nids and "success" in res_low:
+                    state["has_scan"] = True
+                    deltas_nid = {
+                        cid: 2.4
+                        for name, cid in state["nid_cands"].items()
+                        if name in analyzed_nids
+                    }
+                    return EvidenceUpdate(
+                        "empirical",
+                        deltas_nid,
+                        "Image_Analyzer verified readable .nid scan",
+                        scale="diagnostic_scale" if deltas_nid else "zero_evidence",
+                        step_label="Image_Analyzer",
+                    )
                 return EvidenceUpdate(
                     "empirical",
                     {},
@@ -975,6 +1078,9 @@ class AfmObserver:
                     deltas[cid] = 3.5
                 else:
                     deltas[cid] = -3.2
+            for name, cid in state["nid_cands"].items():
+                if name in analyzed_nids:
+                    deltas[cid] = 3.5
             return EvidenceUpdate(
                 "empirical",
                 deltas,
@@ -998,15 +1104,18 @@ class AfmObserver:
     ]:
         if not answer or not answer.strip():
             return (), "unresolved"
+        nids = [
+            p.strip().replace("\\", "/").rsplit("/", 1)[-1].lower()
+            for p in _NID_PATH_RE.findall(answer)
+        ]
+        if nids and nids[0] in state["nid_cands"]:
+            return (state["nid_cands"][nids[0]],), "exact_candidate"
         mets = self._extract_metrics(answer)
         val = next(iter(mets.values())) if mets else _extract_first_float(answer)
         if val is not None:
             for mval, cid in state["metric_cands"]:
                 if _numeric_close(mval, val, rel_tol=self.rel_tol):
                     return (cid,), "exact_candidate"
-        nids = _NID_PATH_RE.findall(answer)
-        if nids and nids[0] in state["nid_cands"]:
-            return (state["nid_cands"][nids[0]],), "exact_candidate"
         for c in candidates:
             if c.is_untested_bucket:
                 return (c.id,), "untested_bucket"
@@ -1084,11 +1193,13 @@ class InferenceOptObserver:
         path = str(
             args.get("policy_path") or (parsed_res or {}).get("policy_dir") or ""
         ).strip()
-        if path:
-            return path
         run_id = str((parsed_res or {}).get("run_id") or "").strip()
+        if path and path != "policy":
+            return path
         if run_id:
             return run_id
+        if path:
+            return path
         return "policy"
 
     def build_candidates(
@@ -1115,19 +1226,39 @@ class InferenceOptObserver:
             )
             return cid
 
+        latest_by_path: dict[str, str] = {}
         for obs in actions:
             tool = obs.tool.lower()
-            if tool in {"evaluate_candidate", "submit_policy"}:
+            if tool == "evaluate_candidate":
                 parsed = _try_parse_json(obs.result)
+                raw_path = str(
+                    obs.arguments.get("policy_path")
+                    or (parsed.get("policy_dir") if isinstance(parsed, dict) else "")
+                    or "policy"
+                ).strip()
                 key = self._policy_key(
                     obs.arguments, parsed if isinstance(parsed, dict) else None
                 )
-                _register(key)
+                cid = _register(key)
+                latest_by_path[raw_path] = cid
+            elif tool == "submit_policy":
+                parsed = _try_parse_json(obs.result)
+                raw_path = str(
+                    obs.arguments.get("policy_path")
+                    or (parsed.get("policy_dir") if isinstance(parsed, dict) else "")
+                    or "policy"
+                ).strip()
+                if raw_path not in latest_by_path:
+                    key = self._policy_key(
+                        obs.arguments, parsed if isinstance(parsed, dict) else None
+                    )
+                    latest_by_path[raw_path] = _register(key)
 
-        if submitted_answer and submitted_answer.strip().lower() not in {
-            "submission.json",
-            "submitted",
-        }:
+        if (
+            submitted_answer
+            and submitted_answer.strip().lower() not in {"submission.json", "submitted"}
+            and submitted_answer.strip() not in latest_by_path
+        ):
             _register(submitted_answer.strip())
 
         if not candidates:
@@ -1143,6 +1274,7 @@ class InferenceOptObserver:
         )
         return candidates, {
             "key_to_id": key_to_id,
+            "latest_by_path": latest_by_path,
             "policy_logw": {c.id: 0.0 for c in candidates},
             "best_delta": None,
             "best_cid": None,
@@ -1274,6 +1406,8 @@ class InferenceOptObserver:
         norm = answer.strip()
         if norm in state["key_to_id"]:
             return (state["key_to_id"][norm],), "exact_candidate"
+        if norm in state.get("latest_by_path", {}):
+            return (state["latest_by_path"][norm],), "exact_candidate"
         for k, cid in state["key_to_id"].items():
             if k.lower() == norm.lower() or cid.lower() == norm.lower():
                 return (cid,), "exact_candidate"

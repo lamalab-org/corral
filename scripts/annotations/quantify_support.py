@@ -93,7 +93,8 @@ def main() -> None:
     for raw in args.inputs:
         p = Path(raw)
         if p.is_dir():
-            paths.extend(sorted(p.rglob("*.json")))
+            for pat in ("*.json", "*.json.gz", "*.json.xz"):
+                paths.extend(sorted(p.rglob(pat)))
         elif p.is_file():
             paths.append(p)
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gzip
 import json
+import lzma
 import re
 from collections.abc import Mapping
 from pathlib import Path
@@ -358,6 +360,19 @@ def _extract_extra_metadata(trace_or_doc: Any) -> dict[str, Any]:
     return extra
 
 
+def _load_json_path(path: str | Path) -> Any:
+    """Load plain ``.json``, gzip-compressed ``.json.gz``, or xz ``.json.xz`` files."""
+    p = Path(path)
+    name = p.name.lower()
+    if name.endswith(".gz"):
+        with gzip.open(p, "rt", encoding="utf-8") as fh:
+            return json.load(fh)
+    if name.endswith(".xz"):
+        with lzma.open(p, "rt", encoding="utf-8") as fh:
+            return json.load(fh)
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
 def quantify_trace(
     trace_or_doc: Any,
     *,
@@ -373,7 +388,7 @@ def quantify_trace(
 ) -> SupportTrajectory:
     """Compute a verified Bayesian empirical support trajectory for one Corral trace."""
     if isinstance(trace_or_doc, str | Path):
-        trace_or_doc = json.loads(Path(trace_or_doc).read_text(encoding="utf-8"))
+        trace_or_doc = _load_json_path(trace_or_doc)
 
     actions = extract_actions(trace_or_doc)
     trace_id, task_id, domain_hint, doc_correct, doc_score, doc_submitted = (
@@ -412,7 +427,7 @@ def quantify_benchmark_report(
 ) -> list[SupportTrajectory]:
     """Quantify support trajectories from a BenchmarkResult, trace list, or single trace."""
     doc: Any = (
-        json.loads(Path(report_or_path).read_text(encoding="utf-8"))
+        _load_json_path(report_or_path)
         if isinstance(report_or_path, str | Path)
         else report_or_path
     )
@@ -452,11 +467,64 @@ def quantify_benchmark_report(
             )
         ]
 
+    doc_meta = doc.get("metadata") if isinstance(doc.get("metadata"), Mapping) else {}
     report_defaults = _extract_extra_metadata(doc)
-    report_env = doc.get("environment") or doc.get("domain")
+    report_env = (
+        doc.get("environment")
+        or (
+            doc_meta.get("environment")
+            if isinstance(doc_meta.get("environment"), str)
+            else None
+        )
+        or doc.get("domain")
+        or (doc_meta.get("domain") if isinstance(doc_meta.get("domain"), str) else None)
+    )
+    model_by_task = (
+        doc_meta.get("model", {}).get("by_task")
+        if isinstance(doc_meta.get("model"), Mapping)
+        else None
+    )
+    agent_by_task = (
+        doc_meta.get("agent", {}).get("by_task")
+        if isinstance(doc_meta.get("agent"), Mapping)
+        else None
+    )
+    env_by_task = (
+        doc_meta.get("environment", {}).get("by_task")
+        if isinstance(doc_meta.get("environment"), Mapping)
+        else None
+    )
     for task_id, entry in task_results.items():
         if not isinstance(entry, Mapping):
             continue
+        task_meta: dict[str, Any] = {}
+        if isinstance(model_by_task, Mapping) and isinstance(
+            model_by_task.get(task_id), str
+        ):
+            task_meta["model"] = model_by_task[task_id]
+        if isinstance(agent_by_task, Mapping) and isinstance(
+            agent_by_task.get(task_id), Mapping
+        ):
+            ag_info = agent_by_task[task_id]
+            if isinstance(ag_info.get("id"), str):
+                task_meta["agent"] = ag_info["id"]
+            if "model" not in task_meta and isinstance(ag_info.get("runtime"), Mapping):
+                rt_model = ag_info["runtime"].get("model")
+                if isinstance(rt_model, str):
+                    task_meta["model"] = rt_model
+        task_env = report_env
+        if isinstance(env_by_task, Mapping) and isinstance(
+            env_by_task.get(task_id), Mapping
+        ):
+            rt = env_by_task[task_id].get("runtime")
+            if isinstance(rt, Mapping):
+                if isinstance(rt.get("name"), str):
+                    task_env = rt["name"]
+                opts = rt.get("options")
+                if isinstance(opts, Mapping) and isinstance(
+                    opts.get("level"), int | str
+                ):
+                    task_meta["level"] = opts["level"]
         trials = entry.get("trials") or []
         for trial in trials:
             if not isinstance(trial, Mapping) or not (
@@ -467,11 +535,13 @@ def quantify_benchmark_report(
                 **trial,
                 "task_id": trial.get("task_id") or task_id,
             }
-            if report_env and not (
-                enriched.get("domain") or enriched.get("environment")
-            ):
-                enriched["environment"] = report_env
-            merged_meta = {**report_defaults, **_extract_extra_metadata(trial)}
+            if task_env and not (enriched.get("domain") or enriched.get("environment")):
+                enriched["environment"] = task_env
+            merged_meta = {
+                **report_defaults,
+                **task_meta,
+                **_extract_extra_metadata(trial),
+            }
             trajectories.append(
                 quantify_trace(
                     enriched,

@@ -313,12 +313,18 @@ def render_trace_curve_svg(
         f'<line x1="{ml}" y1="{mt + ph}" x2="{ml + pw}" y2="{mt + ph}" stroke="#334155" stroke-width="1.2"/>'
     )
 
-    # X-axis ticks (thin out cleanly when T > 12)
-    stride = max(1, math.ceil(n / 10))
+    # X-axis ticks (show all steps when n <= 12; otherwise thin cleanly while
+    # always labeling decisive steps that carry non-zero empirical updates).
+    stride = 1 if n <= 12 else max(1, math.ceil(n / 10))
+    labeled_x: list[float] = []
     for i, st in enumerate(steps):
-        if i != 0 and i != n - 1 and i % stride != 0:
+        is_key = bool(st.delta_ell)
+        if i != 0 and i != n - 1 and i % stride != 0 and not is_key:
             continue
         xv = x_of(i)
+        if labeled_x and i != n - 1 and (xv - labeled_x[-1]) < 42.0 and not is_key:
+            continue
+        labeled_x.append(xv)
         lbl = st.step_label if len(st.step_label) <= 12 else st.step_label[:11] + "…"
         parts.append(
             f'<line x1="{xv:.1f}" y1="{mt + ph}" x2="{xv:.1f}" y2="{mt + ph + 4}" stroke="#334155"/>'

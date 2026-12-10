@@ -56,6 +56,234 @@ def _short_id(prefix: str, text: str) -> str:
     return f"{prefix}_{digest}"
 
 
+_SMILES_TWO_CHAR_ELEMENTS = frozenset(
+    {
+        "Cl",
+        "Br",
+        "Si",
+        "Na",
+        "Li",
+        "Mg",
+        "Al",
+        "Ca",
+        "Fe",
+        "Cu",
+        "Zn",
+        "Se",
+        "Sn",
+        "Ag",
+        "Hg",
+        "Pb",
+        "As",
+    }
+)
+_SMILES_AROM_ATOMS = frozenset({"b", "c", "n", "o", "p", "s"})
+_SMILES_BONDS = {"-": 1.0, "=": 2.0, "#": 3.0, ":": 1.5, "/": 1.0, "\\": 1.0}
+
+
+def _smiles_wl_key(smiles: str) -> str:
+    """Zero-dependency Weisfeiler-Lehman constitutional graph key for SMILES.
+
+    Used only as a fallback when RDKit is unavailable so Kekulé vs. aromatic
+    and differently traversed SMILES of the same molecule map to the same
+    hypothesis ID without collapsing distinct constitutional isomers.
+    """
+    s = smiles.strip()
+    if not s:
+        return ""
+    atoms: list[tuple[str, int, bool]] = []
+    adj: list[dict[int, float]] = []
+    stack: list[int] = []
+    ring_open: dict[int, tuple[int, float | None]] = {}
+    prev: int | None = None
+    pending_bond: float | None = None
+    i = 0
+    n = len(s)
+
+    def _add_atom(elem: str, charge: int, arom: bool) -> None:
+        nonlocal prev, pending_bond
+        idx = len(atoms)
+        atoms.append((elem.upper(), charge, arom))
+        adj.append({})
+        if prev is not None:
+            bo = (
+                pending_bond
+                if pending_bond is not None
+                else (1.5 if (arom and atoms[prev][2]) else 1.0)
+            )
+            adj[prev][idx] = bo
+            adj[idx][prev] = bo
+        prev = idx
+        pending_bond = None
+
+    while i < n:
+        ch = s[i]
+        if ch == "(":
+            if prev is not None:
+                stack.append(prev)
+            i += 1
+        elif ch == ")":
+            prev = stack.pop() if stack else None
+            pending_bond = None
+            i += 1
+        elif ch == ".":
+            prev = None
+            pending_bond = None
+            i += 1
+        elif ch in _SMILES_BONDS:
+            pending_bond = _SMILES_BONDS[ch]
+            i += 1
+        elif ch == "%" or ch.isdigit():
+            if ch == "%" and i + 2 < n and s[i + 1 : i + 3].isdigit():
+                rnum = int(s[i + 1 : i + 3])
+                i += 3
+            elif ch.isdigit():
+                rnum = int(ch)
+                i += 1
+            else:
+                return ""
+            if prev is None:
+                return ""
+            if rnum in ring_open:
+                other, open_bo = ring_open.pop(rnum)
+                if other == prev:
+                    return ""
+                bo = (
+                    pending_bond
+                    or open_bo
+                    or (1.5 if (atoms[prev][2] and atoms[other][2]) else 1.0)
+                )
+                adj[prev][other] = bo
+                adj[other][prev] = bo
+            else:
+                ring_open[rnum] = (prev, pending_bond)
+            pending_bond = None
+        elif ch == "[":
+            end = s.find("]", i + 1)
+            if end == -1:
+                return ""
+            inner = s[i + 1 : end]
+            m = re.match(r"^\d*([A-Z][a-z]?|[bcnops])", inner)
+            if not m:
+                return ""
+            sym = m.group(1)
+            arom = sym in _SMILES_AROM_ATOMS
+            charge = 0
+            cm = re.search(r"([+-])(\d*|[+-]*)", inner[m.end() :])
+            if cm:
+                sign = 1 if cm.group(1) == "+" else -1
+                rest = cm.group(2)
+                charge = sign * (int(rest) if rest.isdigit() else (1 + len(rest)))
+            _add_atom(sym, charge, arom)
+            i = end + 1
+        elif i + 1 < n and s[i : i + 2] in _SMILES_TWO_CHAR_ELEMENTS:
+            _add_atom(s[i : i + 2], 0, False)
+            i += 2
+        elif ch in _SMILES_AROM_ATOMS:
+            _add_atom(ch, 0, True)
+            i += 1
+        elif ch.isupper():
+            _add_atom(ch, 0, False)
+            i += 1
+        else:
+            return ""
+
+    if not atoms or ring_open:
+        return ""
+
+    # Normalize Kekule 6-rings (2 passes handle fused rings like naphthalene)
+    # and 5-membered heterocycles (furan/pyrrole/thiophene) to aromatic 1.5 bonds.
+    num_a = len(atoms)
+    for _ in range(2):
+        arom_edges: set[tuple[int, int]] = set()
+        for start in range(num_a):
+            if atoms[start][0] not in {"C", "N"}:
+                continue
+
+            def _dfs6(
+                curr: int,
+                path: list[int],
+                bonds: list[float],
+                root: int = start,
+                edges: set[tuple[int, int]] = arom_edges,
+            ) -> None:
+                if len(path) == 6:
+                    if root in adj[curr]:
+                        all_b = [*bonds, adj[curr][root]]
+                        if all(b in (1.0, 2.0, 1.5) for b in all_b):
+                            n_dbl = sum(1 for b in all_b if b == 2.0)
+                            n_ar = sum(1 for b in all_b if b == 1.5)
+                            alt = all(all_b[k] != all_b[(k + 1) % 6] for k in range(6))
+                            if (n_dbl == 3 and alt) or (
+                                n_ar >= 1 and n_dbl >= 2 and n_ar + n_dbl <= 4
+                            ):
+                                for k in range(6):
+                                    u, v = path[k], path[(k + 1) % 6]
+                                    edges.add((min(u, v), max(u, v)))
+                    return
+                for nxt, bo in adj[curr].items():
+                    if nxt <= root or nxt in path:
+                        continue
+                    if atoms[nxt][0] not in {"C", "N"} or bo not in (1.0, 2.0, 1.5):
+                        continue
+                    if bonds and bo != 1.5 and bonds[-1] != 1.5 and bo == bonds[-1]:
+                        continue
+                    _dfs6(nxt, [*path, nxt], [*bonds, bo], root, edges)
+
+            _dfs6(start, [start], [])
+
+        for start in range(num_a):
+            if atoms[start][0] not in {"O", "S", "N"}:
+                continue
+            for a, b1 in adj[start].items():
+                if b1 != 1.0 or atoms[a][0] not in {"C", "N"}:
+                    continue
+                for b, b2 in adj[a].items():
+                    if b == start or b2 != 2.0 or atoms[b][0] not in {"C", "N"}:
+                        continue
+                    for c, b3 in adj[b].items():
+                        if (
+                            c in (start, a)
+                            or b3 != 1.0
+                            or atoms[c][0] not in {"C", "N"}
+                        ):
+                            continue
+                        for d, b4 in adj[c].items():
+                            if (
+                                d in (start, a, b)
+                                or b4 != 2.0
+                                or atoms[d][0] not in {"C", "N"}
+                            ):
+                                continue
+                            if start in adj[d] and adj[d][start] == 1.0:
+                                ring = (start, a, b, c, d)
+                                for k in range(5):
+                                    u, v = ring[k], ring[(k + 1) % 5]
+                                    arom_edges.add((min(u, v), max(u, v)))
+
+        if not arom_edges:
+            break
+        for u, v in arom_edges:
+            adj[u][v] = 1.5
+            adj[v][u] = 1.5
+
+    # 4 rounds of Weisfeiler-Lehman refinement
+    colors = [
+        f"{atoms[idx][0]}:{atoms[idx][1]}:{len(adj[idx])}:{round(sum(adj[idx].values()), 1)}"
+        for idx in range(num_a)
+    ]
+    for _ in range(4):
+        new_colors: list[str] = []
+        for idx in range(num_a):
+            nbrs = sorted(f"{bo:.1f}:{colors[u]}" for u, bo in adj[idx].items())
+            sig = colors[idx] + "|" + ",".join(nbrs)
+            new_colors.append(hashlib.sha1(sig.encode("utf-8")).hexdigest()[:16])
+        colors = new_colors
+    return (
+        "wl:" + hashlib.sha1("|".join(sorted(colors)).encode("utf-8")).hexdigest()[:20]
+    )
+
+
 def _canonical_smiles(smiles: str) -> str:
     """Normalize SMILES (RDKit canonical if available, otherwise trimmed string)."""
     cleaned = smiles.strip()
@@ -70,6 +298,23 @@ def _canonical_smiles(smiles: str) -> str:
     except Exception:
         pass
     return cleaned
+
+
+def _smiles_equivalence_key(smiles: str) -> str:
+    """Graph-canonical equivalence key for SMILES matching (RDKit -> WL fallback)."""
+    cleaned = smiles.strip()
+    if not cleaned:
+        return ""
+    try:
+        from rdkit import Chem  # type: ignore[import-not-found]
+
+        mol = Chem.MolFromSmiles(cleaned)
+        if mol is not None:
+            return str(Chem.MolToSmiles(mol, canonical=True))
+    except Exception:
+        pass
+    wl = _smiles_wl_key(cleaned)
+    return wl or cleaned
 
 
 def parse_c13_peaks(text: str) -> list[float]:
@@ -464,6 +709,10 @@ class SpectraObserver:
             "return_possible_fragments",
             "obtain_isomers_from_molecular_formula",
             "search_by_smiles",
+            "get_formula_from_smiles",
+            "retrieve_carbon_shifts",
+            "retrieve_protons_shifts",
+            "retrieve_aromatic_protons_shifts",
         }
     )
 
@@ -484,15 +733,16 @@ class SpectraObserver:
 
         def _register(raw_smiles: str) -> str:
             canon = _canonical_smiles(raw_smiles)
-            if not canon:
+            key = _smiles_equivalence_key(raw_smiles)
+            if not key:
                 return ""
-            if canon not in smiles_to_id:
+            if key not in smiles_to_id:
                 idx = len(smiles_to_id) + 1
                 cid = f"mol_{idx}"
-                smiles_to_id[canon] = cid
+                smiles_to_id[key] = cid
                 short = canon if len(canon) <= 24 else canon[:21] + "..."
                 candidates.append(Candidate(id=cid, label=canon, short=short))
-            return smiles_to_id[canon]
+            return smiles_to_id[key]
 
         for obs in actions:
             if obs.tool == "simulate_spectra":
@@ -578,7 +828,7 @@ class SpectraObserver:
                 step_label=tool.replace("_spectra", ""),
             )
         if tool == "simulate_spectra":
-            smi = _canonical_smiles(
+            smi_key = _smiles_equivalence_key(
                 str(
                     action.arguments.get("smiles")
                     or action.arguments.get("molecule")
@@ -586,7 +836,7 @@ class SpectraObserver:
                     or ""
                 )
             )
-            cid = state["smiles_to_id"].get(smi)
+            cid = state["smiles_to_id"].get(smi_key)
             if not cid:
                 return EvidenceUpdate(
                     "empirical", {}, "Simulated unnamed molecule", scale="exact_formula"
@@ -656,8 +906,8 @@ class SpectraObserver:
     ]:
         if not answer or not answer.strip():
             return (), "unresolved"
-        canon = _canonical_smiles(answer)
-        cid = state.get("smiles_to_id", {}).get(canon)
+        key = _smiles_equivalence_key(answer)
+        cid = state.get("smiles_to_id", {}).get(key)
         if cid:
             return (cid,), "exact_candidate"
         for c in candidates:
@@ -671,21 +921,46 @@ class SpectraObserver:
 # ---------------------------------------------------------------------------
 
 _BIC_VALUE_RE = re.compile(
-    r"(?:\bBIC\b|\"bic\"|'bic')\s*[:=]\s*([-+]?\d+(?:\.\d+)?)",
+    r'(?<![a-zA-Z0-9_])["\']?\bBIC\b["\']?\s*(?:[:=]|\s)\s*([-+]?\d+(?:\.\d+)?)',
+    re.IGNORECASE,
+)
+_NULL_BIC_RE = re.compile(
+    r'["\']?\bnull_bic\b["\']?\s*(?:[:=]|\s)\s*([-+]?\d+(?:\.\d+)?)',
     re.IGNORECASE,
 )
 _DELTA_BIC_RE = re.compile(
-    r"(?:delta[_ ]?bic|Δ\s*BIC)\s*[:=]\s*([-+]?\d+(?:\.\d+)?)",
+    r'["\']?(?:delta[_ ]?bic|Δ\s*BIC)["\']?\s*[:=]\s*([-+]?\d+(?:\.\d+)?)',
+    re.IGNORECASE,
+)
+_CHI2_RE = re.compile(
+    r'(?<![a-zA-Z0-9_])["\']?\bchi2\b["\']?\s*(?:[:=]|\s)\s*(\d+(?:\.\d+)?)',
+    re.IGNORECASE,
+)
+_DOF_RE = re.compile(
+    r'(?<![a-zA-Z0-9_])["\']?\bDoF\b["\']?\s*(?:[:=]|\s)\s*(\d+(?:\.\d+)?)',
+    re.IGNORECASE,
+)
+_SAMPLE_N_RE = re.compile(
+    r"(?:sample\s+size(?:\s+for\s+\w+)?|complete\s+cases|\bN\b)\s*[:=]\s*(\d{2,7})",
     re.IGNORECASE,
 )
 _ECCENTRICITY_RE = re.compile(
-    r"(?:\beccentricity\b|\be\b)\s*[:=]\s*(0?\.\d+|1\.0+)",
+    r'(?:["\']?\beccentricity\b["\']?|(?<![a-zA-Z_])["\']?\be\b["\']?)\s*[:=]\s*(0?\.\d+|1\.0+)',
     re.IGNORECASE,
 )
 _PLANET_COUNT_RE = re.compile(
-    r"(?:(\d)\s*[- ]?planet|n_planets\s*[:=]\s*(\d)|planets\s*[:=]\s*(\d))",
+    r"\b([0-4])\s*[- ]?planets?\b|\b(single|one|two|three|four)\s*[- ]?planets?\b|\bn_planets\s*[:=]\s*([0-4])\b",
     re.IGNORECASE,
 )
+_WORD_TO_INT = {
+    "zero": 0,
+    "single": 1,
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+}
 
 
 def bic_log_bf(delta_bic: float, *, cap: float = 5.0) -> float:
@@ -721,26 +996,82 @@ class BicObserver:
             for key in ("n_planets", "num_planets", "planets", "k"):
                 if key in args:
                     val = args[key]
-                    if isinstance(val, int) and 0 <= val <= 4:
+                    if (
+                        isinstance(val, int)
+                        and not isinstance(val, bool)
+                        and 0 <= val <= 4
+                    ):
                         return f"{val}_planets"
                     if isinstance(val, list) and 0 <= len(val) <= 4:
                         return f"{len(val)}_planets"
-            match = _PLANET_COUNT_RE.search(text)
+            cand_arg = args.get("candidate")
+            if isinstance(cand_arg, dict):
+                pl = cand_arg.get("planets")
+                if isinstance(pl, list) and 0 <= len(pl) <= 4:
+                    return f"{len(pl)}_planets"
+            elif isinstance(cand_arg, str) and '"planets"' in cand_arg:
+                try:
+                    parsed_c = json.loads(cand_arg)
+                    if isinstance(parsed_c, dict):
+                        pl = parsed_c.get("planets")
+                        if isinstance(pl, list) and 0 <= len(pl) <= 4:
+                            return f"{len(pl)}_planets"
+                except Exception:
+                    pass
+            # Parse JSON answer / validate_fit payload containing {"planets": [...]}
+            stripped = text.strip()
+            if '"planets"' in stripped:
+                brace = stripped.find("{")
+                if brace >= 0:
+                    try:
+                        parsed, _ = json.JSONDecoder().raw_decode(stripped, brace)
+                        if isinstance(parsed, dict):
+                            pl = parsed.get("planets")
+                            if pl is None and isinstance(parsed.get("candidate"), dict):
+                                pl = parsed["candidate"].get("planets")
+                            if isinstance(pl, list) and 0 <= len(pl) <= 4:
+                                return f"{len(pl)}_planets"
+                    except Exception:
+                        pass
+            code_and_text = str(args.get("input_code") or "") + "\n" + text
+            match = _PLANET_COUNT_RE.search(code_and_text)
             if match:
-                digit = next((g for g in match.groups() if g is not None), None)
-                if digit is not None and 0 <= int(digit) <= 4:
-                    return f"{int(digit)}_planets"
+                g1, g2, g3 = match.groups()
+                if g1 is not None and 0 <= int(g1) <= 4:
+                    return f"{int(g1)}_planets"
+                if g2 is not None:
+                    k_val = _WORD_TO_INT.get(g2.lower())
+                    if k_val is not None and 0 <= k_val <= 4:
+                        return f"{k_val}_planets"
+                if g3 is not None and 0 <= int(g3) <= 4:
+                    return f"{int(g3)}_planets"
             bare = re.fullmatch(r"\s*([0-4])\s*", text)
             if bare:
                 return f"{bare.group(1)}_planets"
             return None
 
-        # Psychometrics factor models
+        # Psychometrics factor models (including lavaan/semopy model_syntax with =~ lines)
         low = (json.dumps(args, default=str) + " " + text).lower()
         if "bifactor" in low:
             return "bifactor"
+        if "=~" in text:
+            lhs = {
+                m.group(1).strip().lower()
+                for m in re.finditer(r"([A-Za-z_][A-Za-z0-9_]*)\s*=~", text)
+            }
+            if lhs:
+                if (
+                    any(f in {"g", "general", "gen", "global"} for f in lhs)
+                    and len(lhs) >= 3
+                ):
+                    return "bifactor"
+                if 1 <= len(lhs) <= 5:
+                    return f"{len(lhs)}_factor"
         for k in (1, 2, 3, 4, 5):
             if re.search(rf"\b{k}\s*[- ]?(?:factor|trait)\b", low):
+                return f"{k}_factor"
+        for word, k in (("one", 1), ("two", 2), ("three", 3), ("four", 4), ("five", 5)):
+            if re.search(rf"\b{word}\s*[- ]?(?:factor|trait)\b", low):
                 return f"{k}_factor"
         if "model_name" in args and isinstance(args["model_name"], str):
             norm = re.sub(r"[^a-z0-9_]+", "_", args["model_name"].lower()).strip("_")
@@ -782,6 +1113,7 @@ class BicObserver:
             "best_model": None,
             "model_bics": {},
             "model_logw": {c.id: 0.0 for c in candidates},
+            "sample_n": 1000,
         }
         return candidates, state
 
@@ -808,7 +1140,6 @@ class BicObserver:
         if action.is_error or _is_answer_key_shortcut(action):
             return EvidenceUpdate("error", {}, "Tool error or shortcut (Delta_ell = 0)")
         if tool in {
-            "validate_fit",
             "validate_submission",
             "validate_model_syntax",
             "check_format",
@@ -819,14 +1150,39 @@ class BicObserver:
                 f"Format/validation check '{tool}' adds 0 points",
                 step_label=tool,
             )
-        cls = classify_tool_action(
-            tool, action.arguments, action.result, is_error=action.is_error
-        )
-        if not cls.is_empirical:
-            return EvidenceUpdate(cls.test_kind, {}, cls.reason)
+        if tool == "validate_fit":
+            if not _BIC_VALUE_RE.search(action.result):
+                return EvidenceUpdate(
+                    "structural_check",
+                    {},
+                    "Format/validation check 'validate_fit' adds 0 points",
+                    step_label=tool,
+                )
+        else:
+            cls = classify_tool_action(
+                tool, action.arguments, action.result, is_error=action.is_error
+            )
+            if not cls.is_empirical:
+                return EvidenceUpdate(cls.test_kind, {}, cls.reason)
 
         known_ids = {c.id for c in candidates}
         mid = self._model_id_from_text(action.result, action.arguments, known_ids)
+        n_match = _SAMPLE_N_RE.search(action.result)
+        if n_match:
+            state["sample_n"] = max(10, int(n_match.group(1)))
+
+        null_bic_match = _NULL_BIC_RE.search(action.result)
+        if (
+            self.sub_domain == "stargazer"
+            and null_bic_match
+            and state["best_bic"] is None
+            and "0_planets" in known_ids
+        ):
+            nb = float(null_bic_match.group(1))
+            state["best_bic"] = nb
+            state["best_model"] = "0_planets"
+            state["model_bics"]["0_planets"] = nb
+
         delta_match = _DELTA_BIC_RE.search(action.result)
         bic_matches = _BIC_VALUE_RE.findall(action.result)
 
@@ -837,6 +1193,14 @@ class BicObserver:
             wall_hit = any(e >= self.eccentricity_wall for e in ecc_vals)
 
         bic_val: float | None = float(bic_matches[-1]) if bic_matches else None
+        # Exact Schwarz BIC from CFA chi2 & DoF (BIC = chi2 - DoF * ln(N) up to constant)
+        if bic_val is None and self.sub_domain == "psychometrics":
+            chi2_m = _CHI2_RE.search(action.result)
+            dof_m = _DOF_RE.search(action.result)
+            if chi2_m and dof_m:
+                bic_val = float(chi2_m.group(1)) - float(dof_m.group(1)) * math.log(
+                    float(state.get("sample_n", 1000))
+                )
         if mid and bic_val is not None:
             state["model_bics"][mid] = bic_val
 
@@ -846,15 +1210,17 @@ class BicObserver:
         ref_logw = model_logw.get(prev_best_model, 0.0) if prev_best_model else 0.0
 
         delta_bic: float | None = None
-        if delta_match:
-            delta_bic = float(delta_match.group(1))
-        elif bic_val is not None:
+        # Prefer explicit bic_val - prev_best over reported delta_bic when both exist
+        # (Stargazer's validate_fit reports delta_bic = null_bic - bic with flipped sign).
+        if bic_val is not None:
             if prev_best is None:
                 if not wall_hit:
                     state["best_bic"] = bic_val
                     state["best_model"] = mid
             else:
                 delta_bic = bic_val - prev_best
+        elif delta_match:
+            delta_bic = float(delta_match.group(1))
 
         deltas: dict[str, float] = {}
         notes: list[str] = []
@@ -1002,6 +1368,24 @@ def _parse_circuit_edges(raw: Any) -> list[tuple[str, str, float]]:
         except ValueError:
             return []
     if isinstance(obj, dict):
+        # Corral resistor_network native schema:
+        # {"resistors": {"R1": 14, ...}, "connections": [["N2", "N6", "R1"], ...]}
+        res_map = obj.get("resistors")
+        conns = obj.get("connections")
+        if isinstance(res_map, dict) and isinstance(conns, list):
+            edges_native: list[tuple[str, str, float]] = []
+            for conn in conns:
+                if isinstance(conn, list | tuple) and len(conn) >= 3:
+                    u, v, ref = str(conn[0]), str(conn[1]), conn[2]
+                    r_val = res_map.get(str(ref), ref)
+                    if (
+                        isinstance(r_val, int | float)
+                        and not isinstance(r_val, bool)
+                        and math.isfinite(r_val)
+                    ):
+                        edges_native.append((u, v, float(r_val)))
+            if edges_native:
+                return edges_native
         items = obj.get("resistors") or obj.get("edges") or obj.get("components") or []
     elif isinstance(obj, list):
         items = obj
@@ -1083,7 +1467,7 @@ class ResistorObserver:
             return sig_to_id[sig]
 
         for obs in actions:
-            for key in ("circuit", "netlist", "resistors", "edges"):
+            for key in ("topology", "circuit", "netlist", "resistors", "edges"):
                 if key in obs.arguments:
                     _register(obs.arguments[key])
         if submitted_answer:
@@ -1108,7 +1492,7 @@ class ResistorObserver:
     def _candidate_from_args(
         self, args: Mapping[str, Any], state: Mapping[str, Any]
     ) -> str | None:
-        for key in ("circuit", "netlist", "resistors", "edges"):
+        for key in ("topology", "circuit", "netlist", "resistors", "edges"):
             if key in args:
                 edges = _parse_circuit_edges(args[key])
                 if edges:
@@ -1221,6 +1605,17 @@ class ResistorObserver:
                 "Simulated circuit (no recorded benchmark pair to compare)",
                 scale="zero_evidence",
             )
+
+        if tool == "terminal":
+            # Real Corral resistor_network tasks supply pin-pair resistance tables that
+            # agents inspect/print in terminal (e.g. "N2-N6: 13.144", "A-B: 110.5").
+            pair_hits = re.findall(
+                r"\b([A-Za-z]\d?)\s*-\s*([A-Za-z]\d?)\s*:\s*(\d+(?:\.\d+)?)\b",
+                action.result,
+            )
+            for pa, pb, val_s in pair_hits:
+                if pa != pb:
+                    state["measured_pairs"][(min(pa, pb), max(pa, pb))] = float(val_s)
 
         cls = classify_tool_action(
             tool, action.arguments, action.result, is_error=action.is_error
@@ -1414,7 +1809,14 @@ class WetLabObserver:
             or _is_answer_key_shortcut(action)
         ):
             return EvidenceUpdate("error", {}, "Tool/label error (Delta_ell = 0)")
-        if tool in {"possible_cations", "get_available_reagents", "check_inventory"}:
+        if tool in {
+            "possible_cations",
+            "get_available_reagents",
+            "check_inventory",
+            "lookup_flame_colors",
+            "lookup_precipitate_colors",
+            "simulate_color_mixture",
+        }:
             return EvidenceUpdate("lookup", {}, f"Bench lookup {tool} (Delta_ell = 0)")
         if tool in {
             "filter_solution",
@@ -1463,7 +1865,12 @@ class WetLabObserver:
             or args.get("label")
             or "sample"
         )
-        out_label = str(args.get("new_label") or args.get("output_label") or "")
+        out_label = str(
+            args.get("test_label")
+            or args.get("new_label")
+            or args.get("output_label")
+            or ""
+        )
 
         # Buffer / neutralization prep steps
         if reagent.upper().startswith("BUFFER") or (
@@ -1528,16 +1935,97 @@ class WetLabObserver:
                     scale="diagnostic_scale",
                     step_label="Flame",
                 )
+            if "turquoise" in res_low or ("blue" in res_low and "green" in res_low):
+                return EvidenceUpdate(
+                    "empirical",
+                    {i: 2.6 for i in ("Cu+2",) if i in ions_set},
+                    "Turquoise flame indicates Cu+2",
+                    scale="diagnostic_scale",
+                    step_label="Flame",
+                )
+            if "orange-red" in res_low or "orange red" in res_low:
+                return EvidenceUpdate(
+                    "empirical",
+                    {i: 2.6 for i in ("Ca+2",) if i in ions_set},
+                    "Orange-red flame indicates Ca+2",
+                    scale="diagnostic_scale",
+                    step_label="Flame",
+                )
+            if "red" in res_low:
+                return EvidenceUpdate(
+                    "empirical",
+                    {i: 1.8 for i in ("Li+", "Sr+2") if i in ions_set},
+                    "Red flame supports Li+ / Sr+2",
+                    scale="diagnostic_scale",
+                    step_label="Flame",
+                )
+            if "green" in res_low:
+                return EvidenceUpdate(
+                    "empirical",
+                    {i: 2.4 for i in ("Ba+2",) if i in ions_set},
+                    "Green flame supports Ba+2",
+                    scale="diagnostic_scale",
+                    step_label="Flame",
+                )
+            if "multi-colored" in res_low or "multicolored" in res_low:
+                return EvidenceUpdate(
+                    "empirical",
+                    {
+                        i: 0.7
+                        for i in ("Cu+2", "Li+", "Sr+2", "Ca+2", "Ba+2", "Na+", "K+")
+                        if i in ions_set
+                    },
+                    "Multi-colored flame indicates multiple flame-active cations",
+                    scale="diagnostic_scale",
+                    step_label="Flame",
+                )
 
-        if tool == "checkout_color" and "colorless" in res_low:
-            deltas = {i: -1.2 for i in ("Cu+2", "Co+2", "Ni+2") if i in ions_set}
-            return EvidenceUpdate(
-                "empirical",
-                deltas,
-                "Colorless sample disfavors strongly colored transition ions",
-                scale="diagnostic_scale",
-                step_label="Color",
-            )
+        if tool == "checkout_color":
+            if "colorless" in res_low:
+                deltas = {i: -1.2 for i in ("Cu+2", "Co+2", "Ni+2") if i in ions_set}
+                return EvidenceUpdate(
+                    "empirical",
+                    deltas,
+                    "Colorless sample disfavors strongly colored transition ions",
+                    scale="diagnostic_scale",
+                    step_label="Color",
+                )
+            if "cyan" in res_low or "blue" in res_low:
+                deltas = {i: 2.2 for i in ("Cu+2",) if i in ions_set}
+                return EvidenceUpdate(
+                    "empirical",
+                    deltas,
+                    "Blue/cyan solution supports Cu+2",
+                    scale="diagnostic_scale",
+                    step_label="Color",
+                )
+            if "green" in res_low:
+                deltas = {i: 1.4 for i in ("Ni+2", "Fe+2", "Cu+2") if i in ions_set}
+                return EvidenceUpdate(
+                    "empirical",
+                    deltas,
+                    "Green solution supports Ni+2 / Fe+2 / Cu+2",
+                    scale="diagnostic_scale",
+                    step_label="Color",
+                )
+            if "yellow" in res_low or "amber" in res_low or "brown" in res_low:
+                deltas = {i: 1.8 for i in ("Fe+3",) if i in ions_set}
+                return EvidenceUpdate(
+                    "empirical",
+                    deltas,
+                    "Yellow/amber solution supports Fe+3",
+                    scale="diagnostic_scale",
+                    step_label="Color",
+                )
+            if "pink" in res_low or "rose" in res_low:
+                deltas = {i: 1.6 for i in ("Co+2", "Mn+2") if i in ions_set}
+                return EvidenceUpdate(
+                    "empirical",
+                    deltas,
+                    "Pink solution supports Co+2 / Mn+2",
+                    scale="diagnostic_scale",
+                    step_label="Color",
+                )
 
         # Record reagent addition for downstream aliquot provenance tracking.
         self._record_aliquot_reagent(state, source, reagent, out_label)
