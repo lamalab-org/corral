@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import re
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -86,19 +87,136 @@ def parse_c13_peaks(text: str) -> list[float]:
     return sorted(nums, reverse=True)
 
 
-def parse_h1_peaks(text: str) -> list[float]:
-    """Parse 1H NMR chemical shifts (ppm) from standard Corral Spectra outputs."""
+@dataclass(frozen=True)
+class H1Multiplet:
+    """Parsed 1H NMR multiplet with chemical shift, canonical splitting, and proton count."""
+
+    shift: float
+    multiplicity: str = ""
+    n_protons: int = 1
+
+
+@dataclass(frozen=True)
+class NmrComparison:
+    """Full spectroscopic comparison between experimental and simulated NMR spectra."""
+
+    mae_c13: float | None
+    max_c13: float | None
+    unmatched_c13: int
+    mae_h1: float | None
+    max_h1: float | None
+    unmatched_h1: int
+    h1_integration_l1: int
+    h1_multiplicity_mismatches: int
+    dp4_penalty_nats: float
+    log_bf: float
+
+
+_H1_MULTIPLET_RE = re.compile(r"(\d+(?:\.\d+)?)\s*\(([^)]+)\)")
+_H1_PROTON_COUNT_RE = re.compile(r"(\d+)\s*H\b")
+_H1_MULT_TOKEN_RE = re.compile(
+    r"^(?:br\s*[sdtqm]|[sdtqpm]{1,5}|sept|quint|oct|nonet)$", re.IGNORECASE
+)
+
+
+def _canonical_multiplicity(raw: str) -> str:
+    """Normalize NMR splitting tags so permutation-equivalent trees match (e.g. qdd == ddq)."""
+    tok = re.sub(r"\s+", "", raw.strip().lower())
+    if not tok or tok == "m":
+        return tok
+    if tok.startswith("br"):
+        return tok
+    if all(ch in "dtqp" for ch in tok):
+        return "".join(sorted(tok))
+    return tok
+
+
+def parse_h1_multiplets(text: str) -> list[H1Multiplet]:
+    """Parse 1H NMR multiplets (shift, canonical multiplicity, proton integration).
+
+    Handles standard Corral / ChemDraw strings such as
+    ``1.20 (d, J = 7.1 Hz, 3H), 3.09 (qdd, J = 7.1, 6.9, 6.9 Hz, 1H), 3.81 (s, 3H)``
+    and degrades cleanly to shift-only entries when parentheticals are absent.
+    """
     if not text:
         return []
-    tagged = re.findall(r"(\d+\.\d+)\s*\(", text)
-    if tagged:
-        return sorted((float(x) for x in tagged), reverse=True)
+    multiplets: list[H1Multiplet] = []
+    for m in _H1_MULTIPLET_RE.finditer(text):
+        shift = float(m.group(1))
+        if not (0.0 <= shift <= 15.0):
+            continue
+        body = m.group(2)
+        h_match = _H1_PROTON_COUNT_RE.search(body)
+        n_protons = int(h_match.group(1)) if h_match else 1
+        mult = ""
+        for part in body.split(","):
+            cand = part.strip()
+            if _H1_MULT_TOKEN_RE.match(cand):
+                mult = _canonical_multiplicity(cand)
+                break
+        multiplets.append(
+            H1Multiplet(shift=shift, multiplicity=mult, n_protons=max(1, n_protons))
+        )
+    if multiplets:
+        return sorted(
+            multiplets,
+            key=lambda x: (x.shift, x.n_protons, x.multiplicity),
+            reverse=True,
+        )
     nums = [
         float(x)
         for x in re.findall(r"(?<![A-Za-z0-9_.])(\d{1,2}\.\d+)", text)
         if 0.0 <= float(x) <= 15.0
     ]
-    return sorted(nums, reverse=True)
+    return [H1Multiplet(shift=v) for v in sorted(nums, reverse=True)]
+
+
+def parse_h1_peaks(text: str) -> list[float]:
+    """Parse 1H NMR chemical shifts (ppm) from standard Corral Spectra outputs."""
+    return [m.shift for m in parse_h1_multiplets(text)]
+
+
+def _optimal_1d_injective_pairs(
+    short_len: int,
+    long_len: int,
+    pair_cost: Any,
+) -> list[tuple[int, int]]:
+    """Exact O(m * n) order-preserving optimal injective assignment."""
+    if short_len == 0 or long_len == 0:
+        return []
+    if short_len == long_len:
+        return [(i, i) for i in range(short_len)]
+    inf = float("inf")
+    dp = [[inf] * (long_len + 1) for _ in range(short_len + 1)]
+    take_choice = [[False] * (long_len + 1) for _ in range(short_len + 1)]
+    for j in range(long_len + 1):
+        dp[0][j] = 0.0
+    for i in range(1, short_len + 1):
+        for j in range(i, long_len - (short_len - i) + 1):
+            skip = dp[i][j - 1]
+            take = dp[i - 1][j - 1] + pair_cost(i - 1, j - 1)
+            if take <= skip:
+                dp[i][j] = take
+                take_choice[i][j] = True
+            else:
+                dp[i][j] = skip
+    pairs: list[tuple[int, int]] = []
+    i, j = short_len, long_len
+    while i > 0 and j > 0:
+        if take_choice[i][j]:
+            pairs.append((i - 1, j - 1))
+            i -= 1
+            j -= 1
+        else:
+            j -= 1
+    pairs.reverse()
+    return pairs
+
+
+def _student_t_drop(residual: float, sigma: float, df: float) -> float:
+    """DP4-style Student-t log-density drop relative to an exact 0-ppm match."""
+    z2 = (residual / sigma) ** 2
+    return 0.5 * (df + 1.0) * math.log1p(z2 / df)
 
 
 def nmr_peak_mae(
@@ -120,26 +238,166 @@ def nmr_peak_mae(
         return None
     a = sorted((float(x) for x in exp), reverse=True)
     b = sorted((float(x) for x in sim), reverse=True)
-    if len(a) == len(b):
-        return sum(abs(x - y) for x, y in zip(a, b, strict=True)) / len(a)
-
-    # Order-preserving optimal assignment of the shorter list into the longer list.
     short, long_ = (a, b) if len(a) <= len(b) else (b, a)
-    m, n = len(short), len(long_)
-    inf = float("inf")
-    # dp[j] = min cost to match short[:i] into long_[:j]
-    dp = [0.0] * (n + 1)
-    for i in range(1, m + 1):
-        new_dp = [inf] * (n + 1)
-        si = short[i - 1]
-        for j in range(i, n - (m - i) + 1):
-            skip = new_dp[j - 1]
-            take = dp[j - 1] + abs(si - long_[j - 1])
-            new_dp[j] = take if take < skip else skip
-        dp = new_dp
-    matched_cost = dp[n]
-    unmatched = n - m
-    return (matched_cost + unmatched * max(0.0, float(unmatched_penalty_ppm))) / n
+    pairs = _optimal_1d_injective_pairs(
+        len(short), len(long_), lambda i, j: abs(short[i] - long_[j])
+    )
+    matched_cost = sum(abs(short[i] - long_[j]) for i, j in pairs)
+    unmatched = len(long_) - len(short)
+    return (matched_cost + unmatched * max(0.0, float(unmatched_penalty_ppm))) / len(
+        long_
+    )
+
+
+def compare_nmr_spectra(
+    exp_c13: Sequence[float],
+    sim_c13: Sequence[float],
+    exp_h1: Sequence[H1Multiplet],
+    sim_h1: Sequence[H1Multiplet],
+    *,
+    df: float = 5.0,
+    sigma_c13: float = 1.5,
+    sigma_h1: float = 0.15,
+    unmatched_c13_nats: float = 2.5,
+    unmatched_h1_nats: float = 2.0,
+    integration_nats: float = 1.2,
+    multiplicity_nats: float = 1.5,
+    max_penalty: float = 4.5,
+    exact_reward: float = 4.6,
+) -> NmrComparison:
+    """DP4-style Student-t + 1H integration/multiplicity NMR likelihood comparison.
+
+    Unlike shift-only MAE, this likelihood:
+      1. Sums per-peak Student-t(df, sigma) log-density drops across all peaks
+         (no 1/N dilution of a single functional-group contradiction).
+      2. Uses exact O(m * n) order-preserving DP assignment with explicit
+         unmatched-peak penalties for symmetry / peak-count mismatches.
+      3. Incorporates 1H proton integration (L1 discrepancy) and canonical
+         multiplicity mismatches (e.g. 3H singlet vs. 2H quartet at identical shift).
+    """
+    has_c13 = bool(exp_c13 and sim_c13)
+    has_h1 = bool(exp_h1 and sim_h1)
+    if not has_c13 and not has_h1:
+        return NmrComparison(
+            mae_c13=None,
+            max_c13=None,
+            unmatched_c13=0,
+            mae_h1=None,
+            max_h1=None,
+            unmatched_h1=0,
+            h1_integration_l1=0,
+            h1_multiplicity_mismatches=0,
+            dp4_penalty_nats=0.0,
+            log_bf=0.0,
+        )
+
+    total_penalty = 0.0
+    mae_c13: float | None = None
+    max_c13: float | None = None
+    unmatched_c13 = 0
+
+    if has_c13:
+        a_c = sorted((float(x) for x in exp_c13), reverse=True)
+        b_c = sorted((float(x) for x in sim_c13), reverse=True)
+        short_c, long_c = (a_c, b_c) if len(a_c) <= len(b_c) else (b_c, a_c)
+        c_pairs = _optimal_1d_injective_pairs(
+            len(short_c), len(long_c), lambda i, j: abs(short_c[i] - long_c[j])
+        )
+        c_res = [abs(short_c[i] - long_c[j]) for i, j in c_pairs]
+        unmatched_c13 = len(long_c) - len(short_c)
+        mae_c13 = (sum(c_res) + unmatched_c13 * 2.5) / len(long_c)
+        max_c13 = max(c_res, default=0.0)
+        total_penalty += sum(_student_t_drop(r, sigma_c13, df) for r in c_res)
+        total_penalty += unmatched_c13 * unmatched_c13_nats
+
+    mae_h1: float | None = None
+    max_h1: float | None = None
+    unmatched_h1 = 0
+    h1_int_l1 = 0
+    h1_mult_err = 0
+
+    if has_h1:
+        a_h = sorted(exp_h1, key=lambda x: (x.shift, x.n_protons), reverse=True)
+        b_h = sorted(sim_h1, key=lambda x: (x.shift, x.n_protons), reverse=True)
+        short_h, long_h = (a_h, b_h) if len(a_h) <= len(b_h) else (b_h, a_h)
+
+        def _h_cost(i: int, j: int) -> float:
+            p, q = short_h[i], long_h[j]
+            m_pen = (
+                0.25
+                if (
+                    p.multiplicity
+                    and q.multiplicity
+                    and p.multiplicity != "m"
+                    and q.multiplicity != "m"
+                    and p.multiplicity != q.multiplicity
+                )
+                else 0.0
+            )
+            return (
+                abs(p.shift - q.shift) + 0.15 * abs(p.n_protons - q.n_protons) + m_pen
+            )
+
+        h_pairs = _optimal_1d_injective_pairs(len(short_h), len(long_h), _h_cost)
+        matched_long_idx = {j for _, j in h_pairs}
+        h_res: list[float] = []
+        for i, j in h_pairs:
+            p, q = short_h[i], long_h[j]
+            h_res.append(abs(p.shift - q.shift))
+            h1_int_l1 += abs(p.n_protons - q.n_protons)
+            if (
+                p.multiplicity
+                and q.multiplicity
+                and p.multiplicity != "m"
+                and q.multiplicity != "m"
+                and p.multiplicity != q.multiplicity
+            ):
+                h1_mult_err += 1
+        for j, q in enumerate(long_h):
+            if j not in matched_long_idx:
+                unmatched_h1 += 1
+                h1_int_l1 += q.n_protons
+
+        mae_h1 = (sum(h_res) + unmatched_h1 * 0.5) / len(long_h)
+        max_h1 = max(h_res, default=0.0)
+        total_penalty += sum(_student_t_drop(r, sigma_h1, df) for r in h_res)
+        total_penalty += (
+            unmatched_h1 * unmatched_h1_nats
+            + h1_int_l1 * integration_nats
+            + h1_mult_err * multiplicity_nats
+        )
+
+    is_exact = (
+        (max_c13 is None or max_c13 <= 1e-4)
+        and (max_h1 is None or max_h1 <= 1e-4)
+        and unmatched_c13 == 0
+        and unmatched_h1 == 0
+        and h1_int_l1 == 0
+        and h1_mult_err == 0
+    )
+    log_bf = exact_reward if is_exact else -min(max_penalty, total_penalty)
+    return NmrComparison(
+        mae_c13=round(mae_c13, 4) if mae_c13 is not None else None,
+        max_c13=round(max_c13, 4) if max_c13 is not None else None,
+        unmatched_c13=unmatched_c13,
+        mae_h1=round(mae_h1, 4) if mae_h1 is not None else None,
+        max_h1=round(max_h1, 4) if max_h1 is not None else None,
+        unmatched_h1=unmatched_h1,
+        h1_integration_l1=h1_int_l1,
+        h1_multiplicity_mismatches=h1_mult_err,
+        dp4_penalty_nats=round(total_penalty, 4),
+        log_bf=round(log_bf, 6),
+    )
+
+
+def dp4_nmr_log_bf(
+    exp_c13: Sequence[float],
+    sim_c13: Sequence[float],
+    exp_h1: Sequence[H1Multiplet],
+    sim_h1: Sequence[H1Multiplet],
+) -> float:
+    """Convenience wrapper returning the DP4-style Student-t NMR log Bayes factor."""
+    return compare_nmr_spectra(exp_c13, sim_c13, exp_h1, sim_h1).log_bf
 
 
 def _try_parse_mapping(text: str) -> dict[str, str] | None:
@@ -181,12 +439,25 @@ def spectra_log_bf(mae_c13: float | None, mae_h1: float | None) -> float:
 
 
 class SpectraObserver:
-    """Neutral observer for NMR / MS / IR molecular structure elucidation."""
+    """Neutral observer for NMR / MS / IR molecular structure elucidation.
+
+    Defaults to ``scoring="dp4_student_t"`` (DP4-style additive Student-t
+    per-peak likelihood with optimal 1D DP matching, unmatched-peak penalties,
+    and 1H integration + canonical multiplicity checks). Set
+    ``scoring="primer_mae"`` for exact reproduction of primer Eq. (13).
+    """
 
     name = "spectra_elucidation"
     mode: EvidenceMode = "categorical"
     evidence_scale: EvidenceScale = "exact_formula"
     open_space = True
+
+    def __init__(
+        self,
+        *,
+        scoring: Literal["dp4_student_t", "primer_mae"] = "dp4_student_t",
+    ) -> None:
+        self.scoring = scoring
 
     _LOOKUP_TOOLS = frozenset(
         {
@@ -240,6 +511,7 @@ class SpectraObserver:
             "smiles_to_id": smiles_to_id,
             "exp_c13": [],
             "exp_h1": [],
+            "exp_h1_multiplets": [],
         }
         return candidates, state
 
@@ -287,11 +559,13 @@ class SpectraObserver:
                 step_label="13C NMR",
             )
         if tool == "proton_nmr_spectra":
-            state["exp_h1"] = parse_h1_peaks(action.result)
+            mults = parse_h1_multiplets(action.result)
+            state["exp_h1_multiplets"] = mults
+            state["exp_h1"] = [m.shift for m in mults]
             return EvidenceUpdate(
                 "empirical",
                 {},
-                f"Recorded experimental 1H NMR ({len(state['exp_h1'])} peaks)",
+                f"Recorded experimental 1H NMR ({len(mults)} multiplets)",
                 scale="exact_formula",
                 step_label="1H NMR",
             )
@@ -318,18 +592,54 @@ class SpectraObserver:
                     "empirical", {}, "Simulated unnamed molecule", scale="exact_formula"
                 )
             sim = _parse_sim_spectra_dict(action.result)
-            mae_c = nmr_peak_mae(
-                state["exp_c13"], parse_c13_peaks(sim.get("c13_nmr", ""))
+            sim_c13 = parse_c13_peaks(sim.get("c13_nmr", ""))
+            sim_h1_mults = parse_h1_multiplets(sim.get("h_nmr", ""))
+            if self.scoring == "primer_mae":
+                mae_c = nmr_peak_mae(state["exp_c13"], sim_c13)
+                mae_h = nmr_peak_mae(state["exp_h1"], [m.shift for m in sim_h1_mults])
+                delta = spectra_log_bf(mae_c, mae_h)
+                return EvidenceUpdate(
+                    "empirical",
+                    {cid: delta} if delta != 0.0 else {},
+                    f"Simulated {cid}: 13C MAE={mae_c}, 1H MAE={mae_h} -> Delta_ell={delta:+.2f} [primer_mae]",
+                    scale="exact_formula",
+                    step_label=f"Sim {cid}",
+                    metadata={
+                        "mae_c13": mae_c,
+                        "mae_h1": mae_h,
+                        "scoring": "primer_mae",
+                    },
+                )
+
+            comp = compare_nmr_spectra(
+                state["exp_c13"],
+                sim_c13,
+                state["exp_h1_multiplets"],
+                sim_h1_mults,
             )
-            mae_h = nmr_peak_mae(state["exp_h1"], parse_h1_peaks(sim.get("h_nmr", "")))
-            delta = spectra_log_bf(mae_c, mae_h)
+            delta = comp.log_bf
             return EvidenceUpdate(
                 "empirical",
                 {cid: delta} if delta != 0.0 else {},
-                f"Simulated {cid}: 13C MAE={mae_c}, 1H MAE={mae_h} -> Delta_ell={delta:+.2f}",
+                (
+                    f"Simulated {cid}: 13C max={comp.max_c13} (MAE={comp.mae_c13}, unm={comp.unmatched_c13}), "
+                    f"1H max={comp.max_h1} (int_L1={comp.h1_integration_l1}, mult_err={comp.h1_multiplicity_mismatches}) "
+                    f"-> Delta_ell={delta:+.2f} [DP4 Student-t]"
+                ),
                 scale="exact_formula",
                 step_label=f"Sim {cid}",
-                metadata={"mae_c13": mae_c, "mae_h1": mae_h},
+                metadata={
+                    "scoring": "dp4_student_t",
+                    "mae_c13": comp.mae_c13,
+                    "max_c13": comp.max_c13,
+                    "unmatched_c13": comp.unmatched_c13,
+                    "mae_h1": comp.mae_h1,
+                    "max_h1": comp.max_h1,
+                    "unmatched_h1": comp.unmatched_h1,
+                    "h1_integration_l1": comp.h1_integration_l1,
+                    "h1_multiplicity_mismatches": comp.h1_multiplicity_mismatches,
+                    "dp4_penalty_nats": comp.dp4_penalty_nats,
+                },
             )
         cls = classify_tool_action(
             tool, action.arguments, action.result, is_error=action.is_error
@@ -1727,14 +2037,19 @@ __all__ = [
     "SUPPORTED_DOMAINS",
     "BicObserver",
     "GenericDomainObserver",
+    "H1Multiplet",
+    "NmrComparison",
     "ResistorObserver",
     "SpectraObserver",
     "WetLabObserver",
     "bic_log_bf",
+    "compare_nmr_spectra",
     "detect_domain",
+    "dp4_nmr_log_bf",
     "get_domain_observer",
     "nmr_peak_mae",
     "parse_c13_peaks",
+    "parse_h1_multiplets",
     "parse_h1_peaks",
     "solve_equivalent_resistance",
     "spectra_log_bf",

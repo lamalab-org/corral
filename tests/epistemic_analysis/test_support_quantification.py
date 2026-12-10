@@ -10,13 +10,18 @@ from typing import TYPE_CHECKING
 
 from corral.epistemic_analysis.support import (
     SUPPORTED_DOMAINS,
+    SpectraObserver,
     aggregate_curves_to_rows,
     aggregate_support_curves,
     bic_log_bf,
+    compare_nmr_spectra,
+    dp4_nmr_log_bf,
     export_support_tables,
     get_domain_observer,
     inference_opt_log_bf,
     nmr_peak_mae,
+    parse_c13_peaks,
+    parse_h1_multiplets,
     quantify_benchmark_report,
     quantify_trace,
     render_aggregate_curves_svg,
@@ -1220,3 +1225,108 @@ def test_adversarial_edge_cases_and_strict_json_and_zero_leakage(tmp_path: Path)
         assert s1.delta_ell == s2.delta_ell == s0.delta_ell
         assert s1.entropy_bits == s2.entropy_bits == s0.entropy_bits
         assert s1.p_peak == s2.p_peak == s0.p_peak
+
+
+def test_dp4_student_t_nmr_likelihood_and_h1_integration_multiplicity():
+    # 1. Single 16-ppm functional-group contradiction is NOT diluted by 15 matching carbons.
+    exp_16c = [
+        172.0,
+        145.0,
+        132.0,
+        130.0,
+        129.0,
+        128.0,
+        127.0,
+        126.0,
+        62.0,
+        48.0,
+        40.0,
+        35.0,
+        30.0,
+        25.0,
+        20.0,
+        14.0,
+    ]
+    bad_carbonyl = [156.0, *exp_16c[1:]]
+    comp_fg = compare_nmr_spectra(exp_16c, bad_carbonyl, [], [])
+    assert comp_fg.mae_c13 == 1.0
+    assert comp_fg.max_c13 == 16.0
+    assert comp_fg.log_bf <= -4.4
+
+    # 2. Identical 1H chemical shift (3.85 ppm) with wrong integration & splitting (3H s vs 2H q).
+    h_exp = parse_h1_multiplets("Deltas 3.85 (s, 3H)")
+    h_wrong = parse_h1_multiplets("Deltas 3.85 (q, J = 7.1 Hz, 2H)")
+    comp_mult = compare_nmr_spectra([], [], h_exp, h_wrong)
+    assert comp_mult.mae_h1 == 0.0
+    assert comp_mult.h1_integration_l1 == 1
+    assert comp_mult.h1_multiplicity_mismatches == 1
+    assert comp_mult.log_bf < -2.0
+
+    # 3. Permutation-equivalent splitting trees (qdd == ddq) match cleanly.
+    h_qdd = parse_h1_multiplets("Deltas 3.09 (qdd, J = 7.1, 6.9, 6.9 Hz, 1H)")
+    h_ddq = parse_h1_multiplets("Deltas 3.09 (ddq, J = 7.1, 6.9, 6.9 Hz, 1H)")
+    comp_eq = compare_nmr_spectra([], [], h_qdd, h_ddq)
+    assert comp_eq.h1_multiplicity_mismatches == 0
+    assert comp_eq.log_bf == 4.6
+
+    # 4. Real Corral spectra strings (Cand. 1 vs Cand. 2) + primer_mae compatibility.
+    exp_c_str = "Deltas: 166.40, 144.78, 132.00, 130.07, 130.07, 127.80, 127.80, 52.24, 49.55, 43.55, 19.23"
+    exp_h_str = "Deltas 1.20 (d, J = 7.1 Hz, 3H), 2.85 (d, J = 6.9 Hz, 2H), 3.09 (qdd, J = 7.1, 6.9, 6.9 Hz, 1H), 3.81 (s, 3H), 7.15 (ddd, J = 8.5, 1.9, 0.5 Hz, 2H), 7.92 (ddd, J = 8.5, 1.6, 0.5 Hz, 2H)."
+    sim_bad_c = "Deltas: 166.40, 137.11, 129.70, 129.70, 129.28, 129.28, 129.00, 52.24, 48.14, 39.74, 17.35"
+    sim_bad_h = "Deltas 1.17 (d, J = 6.8 Hz, 3H), 2.60 (d, J = 7.3 Hz, 2H), 3.28 (ddq, J = 7.3, 7.3, 6.8 Hz, 1H), 3.81 (s, 3H), 7.18 (ddd, J = 8.5, 1.5, 0.5 Hz, 2H), 7.93 (ddd, J = 8.5, 1.6, 0.5 Hz, 2H)."
+    assert (
+        dp4_nmr_log_bf(
+            parse_c13_peaks(exp_c_str),
+            parse_c13_peaks(sim_bad_c),
+            parse_h1_multiplets(exp_h_str),
+            parse_h1_multiplets(sim_bad_h),
+        )
+        == -4.5
+    )
+    assert (
+        dp4_nmr_log_bf(
+            parse_c13_peaks(exp_c_str),
+            parse_c13_peaks(exp_c_str),
+            parse_h1_multiplets(exp_h_str),
+            parse_h1_multiplets(exp_h_str),
+        )
+        == 4.6
+    )
+
+    # Optional primer_mae mode still works cleanly.
+    obs_mae = SpectraObserver(scoring="primer_mae")
+    t_mae = quantify_trace(
+        {
+            "trace_id": "sp_mae",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "carbon_nmr_spectra",
+                    "arguments": {},
+                    "result": exp_c_str,
+                },
+                {
+                    "step": 2,
+                    "tool": "proton_nmr_spectra",
+                    "arguments": {},
+                    "result": exp_h_str,
+                },
+                {
+                    "step": 3,
+                    "tool": "simulate_spectra",
+                    "arguments": {"smiles": "COC(=O)c1ccc(C(C)CN)cc1"},
+                    "result": json.dumps({"c13_nmr": exp_c_str, "h_nmr": exp_h_str}),
+                },
+                {
+                    "step": 4,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "COC(=O)c1ccc(C(C)CN)cc1"},
+                    "result": "ok",
+                },
+            ],
+        },
+        observer=obs_mae,
+        verify=True,
+    )
+    assert t_mae.p_submitted_final is not None
+    assert t_mae.p_submitted_final > 0.95
