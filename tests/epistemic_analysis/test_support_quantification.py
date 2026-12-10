@@ -1621,3 +1621,49 @@ def test_real_github_report_schemas_and_smiles_equivalence(tmp_path):
     assert afm_traj.submitted_resolved_via == "exact_candidate"
     assert afm_traj.deficit_at_submit == 0.0
     assert (afm_traj.p_submitted_final or 0.0) > afm_traj.prior_prob
+
+    # 7. Linear-time safeguard on multi-MB base64 AFM tool output (no ReDoS)
+    #    & resistor_network validate_circuit_topology argument errors stay Delta_ell = 0
+    from corral.epistemic_analysis.support.extra_domains import _find_nid_paths
+
+    big_blob = "A" * 500_000 + " /workspace/scan_42.nid " + "B" * 500_000
+    assert _find_nid_paths(big_blob) == ["/workspace/scan_42.nid"]
+    assert _find_nid_paths("A" * 500_000) == []
+
+    res_arg_err = quantify_trace(
+        {
+            "trace_id": "res_arg_err",
+            "domain": "resistor_network",
+            "score": 1.0,
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "validate_circuit_topology",
+                    "arguments": {"topology": res_topo},
+                    "result": json.dumps(
+                        {
+                            "valid": False,
+                            "errors": [
+                                "terminal_nodes must contain two distinct nodes"
+                            ],
+                        }
+                    ),
+                },
+                {
+                    "step": 2,
+                    "tool": "validate_circuit_topology",
+                    "arguments": {"topology": res_topo},
+                    "result": json.dumps({"valid": True, "errors": []}),
+                },
+                {
+                    "step": 3,
+                    "tool": "submit_answer",
+                    "arguments": {"topology": res_topo},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert res_arg_err.is_flat_prior is True
+    assert res_arg_err.deficit_at_submit == 0.0

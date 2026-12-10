@@ -1519,7 +1519,8 @@ class ResistorObserver:
         if tool == "validate_circuit_topology":
             cid = self._candidate_from_args(action.arguments, state)
             res_low = action.result.lower()
-            is_invalid = (
+            is_arg_error = "terminal_nodes" in res_low or "missing required" in res_low
+            is_invalid = not is_arg_error and (
                 '"valid": false' in res_low
                 or "'valid': false" in res_low
                 or "dangling" in res_low

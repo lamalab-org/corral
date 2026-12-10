@@ -34,7 +34,16 @@ if TYPE_CHECKING:
 
 _FLOAT_RE = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
 _TEMPLATE_ID_RE = re.compile(r'"template_id"\s*:\s*"?(\d+)"?')
-_NID_PATH_RE = re.compile(r"[\w./\\-]+\.nid\b", re.IGNORECASE)
+_NID_PATH_RE = re.compile(r"(?<![\w./\\-])[\w./\\-]{1,240}\.nid\b", re.IGNORECASE)
+
+
+def _find_nid_paths(text: str) -> list[str]:
+    """Linear-time .nid path finder safe on multi-megabyte base64/binary tool outputs."""
+    if not text or ".nid" not in text.lower():
+        return []
+    return _NID_PATH_RE.findall(text)
+
+
 _ANSWER_KEY_RE = re.compile(
     r"(?:ground[_\s]?truth|answer[_\s]?key|gold[_\s]?answer|reference[_\s]?circuit|solution\.json)",
     re.IGNORECASE,
@@ -902,7 +911,7 @@ class AfmObserver:
                     primary = next(iter(mets.values()))
                     _add_metric(primary, "Measured AFM metric")
             elif tool in {"scan_grain_area", "code_executor"}:
-                for nid in _NID_PATH_RE.findall(obs.result):
+                for nid in _find_nid_paths(obs.result):
                     if (
                         "not found" not in obs.result.lower()
                         and "no nid" not in obs.result.lower()
@@ -914,7 +923,7 @@ class AfmObserver:
             if sub_mets:
                 _add_metric(next(iter(sub_mets.values())), "Submitted AFM metric")
             else:
-                nids = _NID_PATH_RE.findall(submitted_answer)
+                nids = _find_nid_paths(submitted_answer)
                 if nids:
                     _add_nid(nids[0])
                 else:
@@ -992,7 +1001,7 @@ class AfmObserver:
                 )
             nids = [
                 p.strip().replace("\\", "/").rsplit("/", 1)[-1].lower()
-                for p in _NID_PATH_RE.findall(action.result)
+                for p in _find_nid_paths(action.result)
             ]
             if nids:
                 state["has_scan"] = True
@@ -1028,7 +1037,7 @@ class AfmObserver:
             mets = self._extract_metrics(action.result)
             analyzed_nids = {
                 p.strip().replace("\\", "/").rsplit("/", 1)[-1].lower()
-                for p in _NID_PATH_RE.findall(
+                for p in _find_nid_paths(
                     str(action.arguments.get("path") or "") + " " + action.result
                 )
             }
@@ -1106,7 +1115,7 @@ class AfmObserver:
             return (), "unresolved"
         nids = [
             p.strip().replace("\\", "/").rsplit("/", 1)[-1].lower()
-            for p in _NID_PATH_RE.findall(answer)
+            for p in _find_nid_paths(answer)
         ]
         if nids and nids[0] in state["nid_cands"]:
             return (state["nid_cands"][nids[0]],), "exact_candidate"
