@@ -37,13 +37,18 @@ from .extra_domains import (
     InferenceOptObserver,
     RetrosynthesisObserver,
     SampleMathObserver,
-    inference_opt_log_bf,
 )
 from .extract import (
     extract_actions,
     quantify_benchmark_report,
     quantify_trace,
     sensitivity_sweep,
+)
+from .math_core import (
+    beta_binomial_log_bf,
+    inference_opt_log_bf,
+    smiles_equivalence_key,
+    smiles_wl_key,
 )
 from .model import (
     FLAT_PRIOR_EPSILON,
@@ -102,6 +107,7 @@ __all__ = [
     "WetLabObserver",
     "aggregate_curves_to_rows",
     "aggregate_support_curves",
+    "beta_binomial_log_bf",
     "bic_log_bf",
     "compare_nmr_spectra",
     "detect_domain",

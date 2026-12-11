@@ -6,7 +6,7 @@ import csv
 import json
 import math
 import xml.etree.ElementTree as ET
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 from corral.epistemic_analysis.support import (
     SUPPORTED_DOMAINS,
@@ -34,9 +34,6 @@ from corral.epistemic_analysis.support import (
     trajectories_to_summary_rows,
     verify_invariants,
 )
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def _wetlab_falsification_actions() -> list[dict]:
@@ -1958,3 +1955,236 @@ def test_hardened_parsers_and_no_hindsight_prior():
     )
     assert prose_acts[0].is_error is False
     assert prose_acts[1].is_error is True
+
+
+def test_beta_binomial_occam_shrinkage_and_inference_opt_scoring() -> None:
+    """Beta-Binomial marginal BF shrinks small-n noise while rewarding real gains."""
+    from corral.epistemic_analysis.support import (
+        InferenceOptObserver,
+        beta_binomial_log_bf,
+        inference_opt_log_bf,
+    )
+
+    # Small noisy uptick (+1/30) shrinks toward 0 under Beta-Binomial Occam factor,
+    # whereas plug-in LLR over-credits small-sample noise.
+    small_gain_bb = beta_binomial_log_bf(0.433, 0.40, n_items=30)
+    small_gain_plugin = inference_opt_log_bf(0.433, 0.40, n_items=30)
+    assert small_gain_bb == 0.0
+    assert small_gain_plugin > 0.0
+
+    # Large statistically clear gain (+45% on n=30) scores strongly positive.
+    big_gain_bb = beta_binomial_log_bf(0.85, 0.40, n_items=30)
+    assert big_gain_bb > 3.0
+
+    # Large drop below baseline scores strongly negative.
+    big_drop_bb = beta_binomial_log_bf(0.10, 0.50, n_items=30)
+    assert big_drop_bb < -3.0
+
+    # Default InferenceOptObserver uses beta_binomial; plugin_llr remains opt-in.
+    trace = {
+        "trace_id": "io_bb",
+        "domain": "inference_opt",
+        "score": 1.0,
+        "actions": [
+            {
+                "step": 1,
+                "tool": "evaluate_candidate",
+                "arguments": {"policy_path": "p_noise"},
+                "result": json.dumps(
+                    {
+                        "run_id": "p_noise",
+                        "results": {
+                            "model_a": {
+                                "accuracy": 0.433,
+                                "baseline": 0.40,
+                                "n_submitted": 30,
+                            }
+                        },
+                    }
+                ),
+            },
+            {
+                "step": 2,
+                "tool": "evaluate_candidate",
+                "arguments": {"policy_path": "p_real"},
+                "result": json.dumps(
+                    {
+                        "run_id": "p_real",
+                        "results": {
+                            "model_a": {
+                                "accuracy": 0.85,
+                                "baseline": 0.40,
+                                "n_submitted": 30,
+                            }
+                        },
+                    }
+                ),
+            },
+            {
+                "step": 3,
+                "tool": "submit_policy",
+                "arguments": {"policy_path": "p_real"},
+                "result": "ok",
+            },
+        ],
+    }
+    traj_bb = quantify_trace(trace, verify=True)
+    traj_pl = quantify_trace(
+        trace,
+        observer=InferenceOptObserver(scoring="plugin_llr"),
+        verify=True,
+    )
+    assert traj_bb.steps[1].delta_ell.get("p_noise", 0.0) == 0.0
+    assert traj_pl.steps[1].delta_ell.get("p_noise", 0.0) > 0.0
+    assert (traj_bb.p_submitted_final or 0.0) > 0.90
+
+
+def test_bayesian_sensitivity_knobs_temperature_prior_and_dedup() -> None:
+    """First-class temperature, fixed open-world prior, and evidence deduplication."""
+    trace = {
+        "trace_id": "knobs_spectra",
+        "domain": "spectra_elucidation",
+        "correct_answer": "CCO",
+        "actions": [
+            {
+                "step": 1,
+                "tool": "carbon_nmr_spectra",
+                "arguments": {},
+                "result": "58.2, 18.4",
+            },
+            {
+                "step": 2,
+                "tool": "simulate_spectra",
+                "arguments": {"smiles": "CCO"},
+                "result": '{"c13_nmr": "58.2, 18.4"}',
+            },
+            # Exact repeated identical tool call + result
+            {
+                "step": 3,
+                "tool": "simulate_spectra",
+                "arguments": {"smiles": "CCO"},
+                "result": '{"c13_nmr": "58.2, 18.4"}',
+            },
+            {
+                "step": 4,
+                "tool": "simulate_spectra",
+                "arguments": {"smiles": "CCC"},
+                "result": '{"c13_nmr": "15.4, 16.3"}',
+            },
+            {
+                "step": 5,
+                "tool": "submit_answer",
+                "arguments": {"answer": "CCO"},
+                "result": "ok",
+            },
+        ],
+    }
+    base = quantify_trace(trace, verify=True)
+    cold = quantify_trace(trace, temperature=0.5, verify=True)
+    fixed_prior = quantify_trace(trace, untested_prior=0.5, verify=True)
+    dedup = quantify_trace(trace, deduplicate_evidence=True, verify=True)
+
+    # Temperature lambda=0.5 scales every empirical log-likelihood delta by 0.5.
+    base_d2 = next(iter(base.steps[2].delta_ell.values()))
+    cold_d2 = next(iter(cold.steps[2].delta_ell.values()))
+    assert abs(cold_d2 - 0.5 * base_d2) < 1e-6
+
+    # Fixed open-world prior holds P_0(untested bucket) == 0.5 exactly.
+    untested_id = next(c.id for c in fixed_prior.candidates if c.is_untested_bucket)
+    assert abs(fixed_prior.steps[0].posteriors[untested_id] - 0.5) < 1e-6
+
+    # Evidence deduplication zeroes the repeated identical simulate_spectra call.
+    assert base.steps[3].delta_ell != {}
+    assert dedup.steps[3].delta_ell == {}
+    assert dedup.steps[3].scale == "zero_evidence"
+    assert dedup.steps[3].posteriors == dedup.steps[2].posteriors
+
+    # Multi-axis sensitivity_sweep exposes all 4 Bayesian sensitivity axes.
+    sweep = sensitivity_sweep(
+        trace,
+        falsification_weights=(-5.0,),
+        temperatures=(0.5, 1.0),
+        untested_priors=(None, 0.5),
+        deduplicate_options=(False, True),
+    )
+    assert len(sweep["runs"]) == 8
+    assert sweep["verdict_invariant"] is True
+    assert all(row["verdict"] == "aligned" for row in sweep["runs"])
+
+
+def test_resistor_terminal_python_solver_never_overwrites_measurements() -> None:
+    """Running python solver scripts must never overwrite benchmark pin-pair readings."""
+    true_topo = json.dumps(
+        {
+            "resistors": {"R1": 100.0, "R2": 200.0},
+            "connections": [["N0", "N1", "R1"], ["N1", "N2", "R2"]],
+        }
+    )
+    traj = quantify_trace(
+        {
+            "trace_id": "res_solver_guard",
+            "domain": "resistor_network",
+            "score": 1.0,
+            "correct_answer": true_topo,
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "terminal",
+                    "arguments": {"command": "cat measurements.txt"},
+                    "result": "N0-N2: 300.0",
+                },
+                {
+                    "step": 2,
+                    "tool": "terminal",
+                    "arguments": {"command": "python3 solver7.py"},
+                    "result": "Candidate resistor guess:\nN0-N2: 23.0\n",
+                },
+                {
+                    "step": 3,
+                    "tool": "simulate_circuit_resistance",
+                    "arguments": {"topology": true_topo},
+                    "result": "Simulated N0-N2: 300.0 Ohm",
+                },
+                {
+                    "step": 4,
+                    "tool": "submit_answer",
+                    "arguments": {"topology": true_topo},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert traj.verdict == "aligned"
+    assert traj.deficit_at_submit == 0.0
+    assert (traj.p_submitted_final or 0.0) > 0.95
+
+
+def test_math_core_is_pure_stdlib_standalone() -> None:
+    """math_core.py must load standalone using only the Python standard library."""
+    import importlib.util
+    import sys
+
+    math_core_path = (
+        Path(__file__).resolve().parents[2]
+        / "src"
+        / "corral"
+        / "epistemic_analysis"
+        / "support"
+        / "math_core.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "_standalone_math_core", math_core_path
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["_standalone_math_core"] = mod
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.modules.pop("_standalone_math_core", None)
+    assert abs(sum(mod.softmax_log_weights([0.0, 1.0, -2.0])) - 1.0) < 1e-12
+    assert mod.bic_log_bf(-10.0) == 5.0
+    assert mod.beta_binomial_log_bf(0.85, 0.40, 30) > 3.0
+    assert mod.smiles_wl_key("c1ccccc1") == mod.smiles_wl_key("C1=CC=CC=C1")

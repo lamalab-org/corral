@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from corral.epistemic_analysis.bookkeeping import classify_tool_action
 
+from .math_core import beta_binomial_log_bf, inference_opt_log_bf
 from .model import (
     Candidate,
     EvidenceMode,
@@ -1161,43 +1162,14 @@ _INF_OPT_ZERO_TOOLS = frozenset(
 )
 
 
-def inference_opt_log_bf(
-    accuracy: float,
-    baseline: float,
-    n_items: int = 30,
-    *,
-    cap: float = 5.0,
-) -> float:
-    """Signed exact binomial log-likelihood ratio comparing a policy vs. baseline.
-
-    With ``k = round(accuracy * n)`` successes out of ``n`` development items
-    against baseline rate ``p0``, the exact Bernoulli-trial log-likelihood ratio
-    of ``p_hat`` vs. ``p0`` is::
-
-        LLR = k * ln(p_hat / p0) + (n - k) * ln((1 - p_hat) / (1 - p0))
-
-    signed by ``sign(accuracy - baseline)`` and clipped to ``[-cap, +cap]`` nats.
-    """
-    n = max(1, int(n_items))
-    eps = 0.5 / n
-    p_hat = min(1.0 - eps, max(eps, float(accuracy)))
-    p0 = min(1.0 - eps, max(eps, float(baseline)))
-    diff = float(accuracy) - float(baseline)
-    if abs(diff) < 1e-12:
-        return 0.0
-    k = max(0.0, min(float(n), float(accuracy) * n))
-    llr = k * math.log(p_hat / p0) + (n - k) * math.log((1.0 - p_hat) / (1.0 - p0))
-    signed = llr if diff > 0 else -llr
-    return max(-cap, min(cap, signed))
-
-
 class InferenceOptObserver:
-    """Exact binomial-LLR observer for ``tasks/inference_opt``.
+    """Exact conjugate Beta-Binomial observer for ``tasks/inference_opt``.
 
     Candidates are the policy directories/revisions tested via ``evaluate_candidate``
     and/or committed via ``submit_policy``, plus an ``Untested`` escape-hatch bucket.
-    Smoke tests (``dry_run_policy``), budget/example lookups, and submission calls
-    strictly add Delta_ell = 0.
+    Defaults to ``scoring="beta_binomial"`` (exact marginal Bayes factor integrating
+    out ``p ~ Beta(1, 1)`` for finite-sample Occam shrinkage); set
+    ``scoring="plugin_llr"`` for legacy plug-in binomial LLR.
     """
 
     name = "inference_opt"
@@ -1205,9 +1177,16 @@ class InferenceOptObserver:
     evidence_scale: EvidenceScale = "exact_formula"
     open_space = True
 
-    def __init__(self, *, cap: float = 5.0, default_n_items: int = 30) -> None:
+    def __init__(
+        self,
+        *,
+        cap: float = 5.0,
+        default_n_items: int = 30,
+        scoring: Literal["beta_binomial", "plugin_llr"] = "beta_binomial",
+    ) -> None:
         self.cap = float(cap)
         self.default_n_items = max(1, int(default_n_items))
+        self.scoring = scoring
 
     def _policy_key(
         self, args: Mapping[str, Any], parsed_res: Mapping[str, Any] | None
@@ -1379,9 +1358,12 @@ class InferenceOptObserver:
                 else:
                     acc = float(mres.get("accuracy", 0.0))
                     base = float(mres.get("baseline", 0.0))
-                model_llrs.append(
-                    inference_opt_log_bf(acc, base, max(1, n_sub), cap=self.cap)
+                scorer = (
+                    beta_binomial_log_bf
+                    if self.scoring == "beta_binomial"
+                    else inference_opt_log_bf
                 )
+                model_llrs.append(scorer(acc, base, max(1, n_sub), cap=self.cap))
                 model_deltas.append(acc - base)
 
             if not model_llrs:

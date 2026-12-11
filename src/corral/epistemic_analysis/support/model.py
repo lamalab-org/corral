@@ -21,12 +21,9 @@ import math
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
-from corral.epistemic_analysis.bookkeeping import (
-    TEST_KINDS,
-    bernoulli_log_odds,
-    entropy_bits,
-    softmax_log_weights,
-)
+from corral.epistemic_analysis.bookkeeping import TEST_KINDS
+
+from .math_core import bernoulli_log_odds, entropy_bits, softmax_log_weights
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -349,139 +346,172 @@ def _peak_support(
     return max(posteriors.values())
 
 
+def _extract_submitted_from_actions(
+    actions: Sequence[ToolObservation],
+    submitted_answer: str | None,
+) -> tuple[str | None, int | None]:
+    """Extract final submitted answer & step from public submit_answer/submit_policy calls."""
+    submission_step: int | None = None
+    policy_submitted: str | None = None
+    for obs in actions:
+        if obs.tool == "submit_policy":
+            pp = obs.arguments.get("policy_path")
+            if isinstance(pp, str) and pp.strip():
+                policy_submitted = pp.strip()
+            submission_step = obs.step
+        elif obs.tool == "submit_answer":
+            if submitted_answer is None:
+                submitted_answer = _first_submission_arg(obs.arguments)
+            submission_step = obs.step
+    if policy_submitted and (
+        not submitted_answer
+        or submitted_answer.strip().lower() in {"submission.json", "submitted"}
+    ):
+        submitted_answer = policy_submitted
+    return submitted_answer, submission_step
+
+
+def _first_submission_arg(arguments: Mapping[str, Any]) -> str | None:
+    for key in ("answer", "topology", "solution", "smiles", "final_answer"):
+        ans = arguments.get(key)
+        if ans is None:
+            continue
+        if isinstance(ans, str) and ans.strip():
+            return ans.strip()
+        if isinstance(ans, dict | list):
+            return json.dumps(ans, ensure_ascii=False)
+        return str(ans).strip()
+    return None
+
+
+def _ensure_candidates(
+    raw_candidates: list[Candidate], *, open_space: bool
+) -> tuple[Candidate, ...]:
+    cands = list(raw_candidates)
+    if not cands or (open_space and not any(c.is_untested_bucket for c in cands)):
+        cands.append(
+            Candidate(
+                id="untested",
+                label="Untested alternatives",
+                short="Untested",
+                is_untested_bucket=True,
+            )
+        )
+    return tuple(cands)
+
+
+def _init_prior_log_weights(
+    candidates: Sequence[Candidate],
+    *,
+    mode: EvidenceMode,
+    effective_m: int | None,
+    untested_prior: float | None,
+) -> tuple[dict[str, float], float, int | None]:
+    """Compute initial log-weights (categorical uniform or fixed open-world pi0, or Bernoulli m/K)."""
+    k_count = len(candidates)
+    cand_ids = [c.id for c in candidates]
+    if mode == "bernoulli":
+        m = max(1, min(effective_m or 1, k_count - 1 if k_count > 1 else 1))
+        prior_p = min(max(m / k_count if k_count > 1 else 0.5, 1e-6), 1.0 - 1e-6)
+        init_lw = math.log(prior_p / (1.0 - prior_p))
+        return dict.fromkeys(cand_ids, init_lw), prior_p, m
+
+    untested = {c.id for c in candidates if c.is_untested_bucket}
+    if untested_prior is not None and untested and len(untested) < k_count:
+        pi0 = min(max(float(untested_prior), 1e-4), 1.0 - 1e-4)
+        n_u, n_t = len(untested), k_count - len(untested)
+        logw = {
+            cid: math.log(pi0 / n_u if cid in untested else (1.0 - pi0) / n_t)
+            for cid in cand_ids
+        }
+        return logw, (1.0 - pi0) / n_t, None
+    return dict.fromkeys(cand_ids, 0.0), 1.0 / k_count, None
+
+
+def _sanitize_update_deltas(
+    update: EvidenceUpdate,
+    test_kind: str,
+    valid_ids: set[str],
+    untested_ids: set[str],
+    *,
+    temperature: float,
+) -> dict[str, float]:
+    """Enforce strict Zero-Evidence Invariance and likelihood tempering beta."""
+    if update.contaminated or not update.deltas:
+        return {}
+    allow_pos = test_kind == "empirical"
+    allow_neg_only = test_kind == "structural_check" and update.hard_feasibility_failure
+    if not (allow_pos or allow_neg_only):
+        return {}
+    out: dict[str, float] = {}
+    for cid, raw_d in update.deltas.items():
+        if cid not in valid_ids or cid in untested_ids:
+            continue
+        d = float(raw_d) * temperature
+        if not math.isfinite(d) or d == 0.0:
+            continue
+        if allow_pos or d < 0.0:
+            out[cid] = d
+    return out
+
+
 class NeutralObserver:
-    """Execute any ``DomainObserver`` with strict Bayesian & zero-evidence invariants."""
+    """Execute any ``DomainObserver`` with strict Bayesian & zero-evidence invariants.
 
-    def __init__(self, domain: DomainObserver) -> None:
+    Supports first-class Bayesian sensitivity controls:
+    - ``temperature`` (inverse temperature beta > 0; default 1.0)
+    - ``untested_prior`` (fixed open-world prior pi0 on the untested bucket vs. 1/K)
+    - ``deduplicate_evidence`` (idempotent suppression of repeated identical updates)
+    """
+
+    def __init__(
+        self,
+        domain: DomainObserver,
+        *,
+        temperature: float = 1.0,
+        untested_prior: float | None = None,
+        deduplicate_evidence: bool = False,
+    ) -> None:
+        if not math.isfinite(temperature) or temperature <= 0.0:
+            raise ValueError(f"temperature must be finite and > 0, got {temperature}")
+        if untested_prior is not None and not (0.0 < untested_prior < 1.0):
+            raise ValueError(
+                f"untested_prior must lie strictly in (0, 1), got {untested_prior}"
+            )
         self.domain = domain
+        self.temperature = float(temperature)
+        self.untested_prior = untested_prior
+        self.deduplicate_evidence = bool(deduplicate_evidence)
 
-    def evaluate(
+    def _posteriors_from_logw(
+        self, cand_ids: Sequence[str], logw: Mapping[str, float]
+    ) -> dict[str, float]:
+        vals = [logw[cid] for cid in cand_ids]
+        probs = (
+            bernoulli_log_odds(vals)
+            if self.domain.mode == "bernoulli"
+            else softmax_log_weights(vals)
+        )
+        return dict(zip(cand_ids, probs, strict=True))
+
+    def _run_forward_pass(
         self,
         actions: Sequence[ToolObservation],
+        candidates: Sequence[Candidate],
+        state: dict[str, Any],
+        logw: dict[str, float],
         *,
-        trace_id: str = "",
-        task_id: str = "",
-        submitted_answer: str | None = None,
-        correct_answer: str | None = None,
-        mixture_size: int | None = None,
-        score: float | None = None,
-        metadata: Mapping[str, Any] | None = None,
-        verify: bool = True,
-    ) -> SupportTrajectory:
-        # 1. Extract final submitted answer strictly from the last submit_answer
-        #    (or inference_opt submit_policy) action if not supplied explicitly.
-        submission_step: int | None = None
-        policy_submitted: str | None = None
-        for obs in actions:
-            if obs.tool == "submit_policy":
-                pp = obs.arguments.get("policy_path")
-                if isinstance(pp, str) and pp.strip():
-                    policy_submitted = pp.strip()
-                submission_step = obs.step
-            elif obs.tool == "submit_answer":
-                if submitted_answer is None:
-                    ans = None
-                    for key in (
-                        "answer",
-                        "topology",
-                        "solution",
-                        "smiles",
-                        "final_answer",
-                    ):
-                        if obs.arguments.get(key) is not None:
-                            ans = obs.arguments[key]
-                            break
-                    if isinstance(ans, str) and ans.strip():
-                        submitted_answer = ans.strip()
-                    elif isinstance(ans, dict | list):
-                        submitted_answer = json.dumps(ans, ensure_ascii=False)
-                    elif ans is not None:
-                        submitted_answer = str(ans).strip()
-                submission_step = obs.step
-        if policy_submitted and (
-            not submitted_answer
-            or submitted_answer.strip().lower() in {"submission.json", "submitted"}
-        ):
-            submitted_answer = policy_submitted
-
-        # 2. Build candidate menu strictly from public trace actions & submission
-        #    (ground truth NEVER enters candidate construction or Delta_ell).
-        candidates_list, state = self.domain.build_candidates(actions, submitted_answer)
-        if not candidates_list:
-            candidates_list = [
-                Candidate(
-                    id="untested",
-                    label="Untested alternatives",
-                    short="Untested",
-                    is_untested_bucket=True,
-                )
-            ]
-        if self.domain.open_space and not any(
-            c.is_untested_bucket for c in candidates_list
-        ):
-            candidates_list.append(
-                Candidate(
-                    id="untested",
-                    label="Untested alternatives",
-                    short="Untested",
-                    is_untested_bucket=True,
-                )
-            )
-        candidates = tuple(candidates_list)
+        temperature: float,
+        deduplicate_evidence: bool,
+    ) -> tuple[list[tuple[Any, ...]], set[EvidenceScale], float]:
         cand_ids = [c.id for c in candidates]
+        valid_ids = set(cand_ids)
         untested_ids = {c.id for c in candidates if c.is_untested_bucket}
+        is_multi = self.domain.mode == "bernoulli"
 
-        # 3. Initialize exact starting log-weights (Eq. 3 categorical, Eq. 7 Bernoulli).
-        k_count = len(candidates)
-        effective_m = mixture_size
-        if self.domain.mode == "bernoulli":
-            if effective_m is None:
-                effective_m = self.domain.initial_mixture_size(
-                    actions, submitted_answer, state
-                )
-            effective_m = max(
-                1, min(effective_m or 1, k_count - 1 if k_count > 1 else 1)
-            )
-            prior_p = effective_m / k_count if k_count > 1 else 0.5
-            prior_p = min(max(prior_p, 1e-6), 1.0 - 1e-6)
-            init_lw = math.log(prior_p / (1.0 - prior_p))
-        else:
-            effective_m = None
-            prior_p = 1.0 / k_count
-            init_lw = 0.0
-
-        logw: dict[str, float] = dict.fromkeys(cand_ids, init_lw)
-
-        def _compute_posteriors() -> dict[str, float]:
-            vals = [logw[cid] for cid in cand_ids]
-            probs = (
-                bernoulli_log_odds(vals)
-                if self.domain.mode == "bernoulli"
-                else softmax_log_weights(vals)
-            )
-            return dict(zip(cand_ids, probs, strict=True))
-
-        # 4. Run neutral observer strictly forward over raw tool outputs O_1..O_T.
-        raw_steps: list[
-            tuple[
-                int,
-                str,
-                str,
-                str,
-                EvidenceScale,
-                dict[str, float],
-                dict[str, float],
-                float,
-                float,
-                str,
-                bool,
-                bool,
-            ]
-        ] = []
-
-        p0 = _compute_posteriors()
-        h0 = entropy_bits(list(p0.values()), multi=(self.domain.mode == "bernoulli"))
-        raw_steps.append(
+        p0 = self._posteriors_from_logw(cand_ids, logw)
+        h0 = entropy_bits(list(p0.values()), multi=is_multi)
+        raw_steps: list[tuple[Any, ...]] = [
             (
                 0,
                 "prior",
@@ -496,10 +526,11 @@ class NeutralObserver:
                 False,
                 False,
             )
-        )
-
+        ]
         scales_seen: set[EvidenceScale] = set()
+        seen_sigs: set[tuple[str, tuple[tuple[str, float], ...]]] = set()
         prev_step_num = 0
+
         for obs in actions:
             step_num = obs.step if obs.step > prev_step_num else prev_step_num + 1
             prev_step_num = step_num
@@ -507,46 +538,27 @@ class NeutralObserver:
             test_kind = (
                 update.test_kind if update.test_kind in TEST_KINDS else "empirical"
             )
-            sanitized_deltas: dict[str, float] = {}
-
-            # Enforce strict Zero-Evidence Invariance (Section 5 of primer):
-            # - lookups, prep, errors, submissions, contaminated samples -> Delta_ell = 0.
-            # - structural_check -> Delta_ell = 0 unless hard_feasibility_failure (negative pruning only).
-            if not update.contaminated and test_kind == "empirical" and update.deltas:
-                for cid, raw_d in update.deltas.items():
-                    if cid not in logw or cid in untested_ids:
-                        continue
-                    d = float(raw_d)
-                    if math.isfinite(d) and d != 0.0:
-                        sanitized_deltas[cid] = d
-            elif (
-                not update.contaminated
-                and test_kind == "structural_check"
-                and update.hard_feasibility_failure
-                and update.deltas
-            ):
-                for cid, raw_d in update.deltas.items():
-                    if cid not in logw or cid in untested_ids:
-                        continue
-                    d = float(raw_d)
-                    # Hard feasibility failure may ONLY prune broken candidates (Delta_ell < 0).
-                    if math.isfinite(d) and d < 0.0:
-                        sanitized_deltas[cid] = d
-
-            for cid, d in sanitized_deltas.items():
+            deltas = _sanitize_update_deltas(
+                update, test_kind, valid_ids, untested_ids, temperature=temperature
+            )
+            if deduplicate_evidence and deltas:
+                sig = (
+                    obs.tool,
+                    tuple(sorted((k, round(v, 3)) for k, v in deltas.items())),
+                )
+                if sig in seen_sigs:
+                    deltas = {}
+                else:
+                    seen_sigs.add(sig)
+            for cid, d in deltas.items():
                 logw[cid] += d
 
-            post = _compute_posteriors()
-            ent = entropy_bits(
-                list(post.values()), multi=(self.domain.mode == "bernoulli")
-            )
+            post = self._posteriors_from_logw(cand_ids, logw)
+            ent = entropy_bits(list(post.values()), multi=is_multi)
             ig = max(0.0, h0 - ent)
-            step_scale: EvidenceScale = (
-                update.scale if sanitized_deltas else "zero_evidence"
-            )
-            if sanitized_deltas:
+            step_scale: EvidenceScale = update.scale if deltas else "zero_evidence"
+            if deltas:
                 scales_seen.add(step_scale)
-
             raw_steps.append(
                 (
                     step_num,
@@ -554,7 +566,7 @@ class NeutralObserver:
                     update.step_label or obs.step_label or obs.tool,
                     test_kind,
                     step_scale,
-                    {k: round(v, 6) for k, v in sanitized_deltas.items()},
+                    {k: round(v, 6) for k, v in deltas.items()},
                     post,
                     ent,
                     ig,
@@ -563,22 +575,63 @@ class NeutralObserver:
                     update.hard_feasibility_failure,
                 )
             )
+        return raw_steps, scales_seen, h0
 
-        # 5. Offline readout ONLY AFTER all posteriors P^(0)..P^(T) are fixed:
-        #    resolve submitted_ids (hindsight) and correct_ids (ground truth).
+    def evaluate(
+        self,
+        actions: Sequence[ToolObservation],
+        *,
+        trace_id: str = "",
+        task_id: str = "",
+        submitted_answer: str | None = None,
+        correct_answer: str | None = None,
+        mixture_size: int | None = None,
+        score: float | None = None,
+        temperature: float | None = None,
+        untested_prior: float | None = None,
+        deduplicate_evidence: bool | None = None,
+        metadata: Mapping[str, Any] | None = None,
+        verify: bool = True,
+    ) -> SupportTrajectory:
+        eff_temp = self.temperature if temperature is None else float(temperature)
+        eff_pi0 = self.untested_prior if untested_prior is None else untested_prior
+        eff_dedup = (
+            self.deduplicate_evidence
+            if deduplicate_evidence is None
+            else bool(deduplicate_evidence)
+        )
+        submitted_answer, submission_step = _extract_submitted_from_actions(
+            actions, submitted_answer
+        )
+        raw_cands, state = self.domain.build_candidates(actions, submitted_answer)
+        candidates = _ensure_candidates(raw_cands, open_space=self.domain.open_space)
+        untested_ids = {c.id for c in candidates if c.is_untested_bucket}
+
+        req_m = mixture_size
+        if self.domain.mode == "bernoulli" and req_m is None:
+            req_m = self.domain.initial_mixture_size(actions, submitted_answer, state)
+        logw, prior_p, effective_m = _init_prior_log_weights(
+            candidates,
+            mode=self.domain.mode,
+            effective_m=req_m,
+            untested_prior=eff_pi0,
+        )
+        raw_steps, scales_seen, h0 = self._run_forward_pass(
+            actions,
+            candidates,
+            state,
+            logw,
+            temperature=eff_temp,
+            deduplicate_evidence=eff_dedup,
+        )
+
+        # Offline readout ONLY AFTER all posteriors P^(0)..P^(T) are frozen.
         submitted_ids, sub_via = self.domain.resolve_answer(
             submitted_answer, candidates, state
         )
         correct_ids, cor_via = self.domain.resolve_answer(
             correct_answer, candidates, state
         )
-        # On a verified 100%-passing trial (score >= 0.999), the benchmark evaluator
-        # has proven submitted_answer is a valid solution. In multi-solution domains
-        # (e.g. alternative valid retrosynthesis routes) or per-trial artifact domains
-        # (e.g. per-trial AFM .nid paths or inference_opt exp-k IDs), a single
-        # cross-trial ground-truth string can miss the trial's own valid solution and
-        # fall into the untested bucket. Strictly offline (after P^(0)..P^(T) are
-        # frozen), promote submitted_ids as correct_ids ONLY when score >= 0.999.
         if (
             score is not None
             and score >= 0.999
@@ -588,59 +641,76 @@ class NeutralObserver:
             correct_ids = submitted_ids
             cor_via = "exact_candidate"
 
-        # In Bernoulli mode, if correct/submitted mixture size differs from default,
-        # peak readout uses the submitted/true mixture cardinality m.
         readout_m = effective_m
         if self.domain.mode == "bernoulli":
-            if correct_ids:
-                readout_m = len(correct_ids)
-            elif submitted_ids:
-                readout_m = len(submitted_ids)
+            readout_m = len(correct_ids) or len(submitted_ids) or effective_m
 
-        final_steps: list[SupportStep] = []
-        for (
-            step_idx,
-            tool,
-            label,
-            test_kind,
-            step_scale,
-            deltas,
-            post,
-            ent,
-            ig,
-            summary,
-            contaminated,
-            hard_fail,
-        ) in raw_steps:
-            p_peak = _peak_support(post, mode=self.domain.mode, mixture_size=readout_m)
-            p_sub = _aggregate_group_support(post, submitted_ids, mode=self.domain.mode)
-            p_cor = _aggregate_group_support(post, correct_ids, mode=self.domain.mode)
-            final_steps.append(
-                SupportStep(
-                    step=step_idx,
-                    tool=tool,
-                    step_label=label,
-                    test_kind=test_kind,
-                    scale=step_scale,
-                    delta_ell=deltas,
-                    posteriors={k: round(v, 6) for k, v in post.items()},
-                    entropy_bits=round(ent, 6),
-                    ig_bits=round(ig, 6),
-                    p_peak=round(p_peak, 6),
-                    p_submitted=round(p_sub, 6) if p_sub is not None else None,
-                    p_correct=round(p_cor, 6) if p_cor is not None else None,
-                    summary=summary,
-                    contaminated=contaminated,
-                    hard_feasibility_failure=hard_fail,
-                )
+        final_steps = tuple(
+            SupportStep(
+                step=step_idx,
+                tool=tool,
+                step_label=label,
+                test_kind=test_kind,
+                scale=step_scale,
+                delta_ell=deltas,
+                posteriors={k: round(v, 6) for k, v in post.items()},
+                entropy_bits=round(ent, 6),
+                ig_bits=round(ig, 6),
+                p_peak=round(
+                    _peak_support(post, mode=self.domain.mode, mixture_size=readout_m),
+                    6,
+                ),
+                p_submitted=(
+                    round(p_sub, 6)
+                    if (
+                        p_sub := _aggregate_group_support(
+                            post, submitted_ids, mode=self.domain.mode
+                        )
+                    )
+                    is not None
+                    else None
+                ),
+                p_correct=(
+                    round(p_cor, 6)
+                    if (
+                        p_cor := _aggregate_group_support(
+                            post, correct_ids, mode=self.domain.mode
+                        )
+                    )
+                    is not None
+                    else None
+                ),
+                summary=summary,
+                contaminated=contaminated,
+                hard_feasibility_failure=hard_fail,
             )
-
-        if not scales_seen:
-            overall_scale: EvidenceScale = "zero_evidence"
-        elif len(scales_seen) == 1:
-            overall_scale = next(iter(scales_seen))
-        else:
-            overall_scale = "mixed"
+            for (
+                step_idx,
+                tool,
+                label,
+                test_kind,
+                step_scale,
+                deltas,
+                post,
+                ent,
+                ig,
+                summary,
+                contaminated,
+                hard_fail,
+            ) in raw_steps
+        )
+        overall_scale: EvidenceScale = (
+            "zero_evidence"
+            if not scales_seen
+            else (next(iter(scales_seen)) if len(scales_seen) == 1 else "mixed")
+        )
+        extra_meta = dict(metadata or {})
+        if eff_temp != 1.0:
+            extra_meta["temperature"] = eff_temp
+        if eff_pi0 is not None:
+            extra_meta["untested_prior"] = eff_pi0
+        if eff_dedup:
+            extra_meta["deduplicate_evidence"] = True
 
         trajectory = SupportTrajectory(
             domain=self.domain.name,
@@ -651,7 +721,7 @@ class NeutralObserver:
             candidates=candidates,
             prior_prob=prior_p,
             prior_entropy_bits=h0,
-            steps=tuple(final_steps),
+            steps=final_steps,
             submitted_ids=submitted_ids,
             correct_ids=correct_ids,
             submitted_answer=submitted_answer,
@@ -662,7 +732,7 @@ class NeutralObserver:
             score=score,
             open_space=self.domain.open_space,
             submission_step=submission_step,
-            metadata=dict(metadata or {}),
+            metadata=extra_meta,
         )
         if verify:
             errors = verify_invariants(trajectory)
@@ -674,85 +744,91 @@ class NeutralObserver:
         return trajectory
 
 
-def verify_invariants(trajectory: SupportTrajectory) -> list[str]:
-    """Automated scientific invariant check (Section 9 of the primer).
-
-    Returns an empty list when all invariants pass, or human-readable violation
-    descriptions otherwise.
-    """
+def _verify_prior_step(trajectory: SupportTrajectory) -> list[str]:
     violations: list[str] = []
-    if not trajectory.steps:
-        return ["Trajectory has no steps (missing step 0 prior)."]
-
     step0 = trajectory.steps[0]
     if step0.step != 0:
         violations.append(f"Step 0 must have step==0, got {step0.step}.")
     if abs(step0.ig_bits) > 1e-6:
         violations.append(f"Step 0 must have ig_bits==0.0, got {step0.ig_bits}.")
-
-    # (iv) Mixture traces start at exact m/K prior; categorical start at 1/K.
+    untested_ids = {c.id for c in trajectory.candidates if c.is_untested_bucket}
+    has_custom_pi0 = "untested_prior" in trajectory.metadata
     for cid, p in step0.posteriors.items():
+        if has_custom_pi0 and cid in untested_ids:
+            continue
         if abs(p - trajectory.prior_prob) > 1e-4:
             violations.append(
                 f"Prior mismatch on '{cid}': got {p}, expected {trajectory.prior_prob:.6f}."
             )
+    return violations
 
+
+def _verify_single_step(
+    st: SupportStep,
+    prev_post: Mapping[str, float],
+    *,
+    is_multi: bool,
+    h0_exact: float,
+) -> list[str]:
+    violations: list[str] = []
+    probs = list(st.posteriors.values())
+    if any(not math.isfinite(p) or p < -1e-9 or p > 1.0 + 1e-9 for p in probs):
+        violations.append(f"Step {st.step}: posterior outside [0, 1] or non-finite.")
+    if not is_multi and abs(sum(probs) - 1.0) > 1e-4:
+        violations.append(
+            f"Step {st.step}: categorical posteriors sum to {sum(probs):.6f} != 1.0."
+        )
+    exact_h = entropy_bits(probs, multi=is_multi)
+    if abs(st.entropy_bits - exact_h) > 1e-3:
+        violations.append(
+            f"Step {st.step}: entropy_bits={st.entropy_bits:.6f} != exact {exact_h:.6f}."
+        )
+    expected_ig = max(0.0, h0_exact - exact_h)
+    if abs(st.ig_bits - expected_ig) > 1e-3:
+        violations.append(
+            f"Step {st.step}: ig_bits={st.ig_bits:.6f} != exact {expected_ig:.6f}."
+        )
+    is_zero_step = st.step > 0 and (
+        st.contaminated
+        or st.test_kind in {"lookup", "preparation", "error", "submission"}
+        or (st.test_kind == "structural_check" and not st.hard_feasibility_failure)
+    )
+    if is_zero_step:
+        max_move = max(
+            (abs(st.posteriors[c] - prev_post[c]) for c in st.posteriors), default=0.0
+        )
+        if max_move > 1e-5:
+            violations.append(
+                f"Step {st.step} ({st.tool}, {st.test_kind}) moved bars by {max_move:.6f} "
+                "violating Zero-Evidence Invariance (Delta_ell = 0)."
+            )
+    return violations
+
+
+def verify_invariants(trajectory: SupportTrajectory) -> list[str]:
+    """Automated scientific invariant check (Section 9 of the primer)."""
+    if not trajectory.steps:
+        return ["Trajectory has no steps (missing step 0 prior)."]
+    violations = _verify_prior_step(trajectory)
+    step0 = trajectory.steps[0]
     prev_post = step0.posteriors
     prev_step = -1
     any_hard_fail = False
     is_multi = trajectory.mode == "bernoulli"
     h0_exact = entropy_bits(list(step0.posteriors.values()), multi=is_multi)
+
     for st in trajectory.steps:
         if st.step <= prev_step:
             violations.append(
                 f"Step indices must be strictly increasing: got {st.step} after {prev_step}."
             )
         prev_step = st.step
-        probs = list(st.posteriors.values())
-        if any(not math.isfinite(p) or p < -1e-9 or p > 1.0 + 1e-9 for p in probs):
-            violations.append(
-                f"Step {st.step}: posterior outside [0, 1] or non-finite."
-            )
-        # (i) Every single-answer step sums strictly to 100%.
-        if not is_multi:
-            total = sum(probs)
-            if abs(total - 1.0) > 1e-4:
-                violations.append(
-                    f"Step {st.step}: categorical posteriors sum to {total:.6f} != 1.0."
-                )
-        exact_h = entropy_bits(probs, multi=is_multi)
-        if abs(st.entropy_bits - exact_h) > 1e-3:
-            violations.append(
-                f"Step {st.step}: entropy_bits={st.entropy_bits:.6f} != exact {exact_h:.6f}."
-            )
-        expected_ig = max(0.0, h0_exact - exact_h)
-        if abs(st.ig_bits - expected_ig) > 1e-3:
-            violations.append(
-                f"Step {st.step}: ig_bits={st.ig_bits:.6f} != exact {expected_ig:.6f}."
-            )
-        if st.step == 0:
-            continue
-        if st.hard_feasibility_failure:
-            any_hard_fail = True
-        # (ii) Zero non-empirical actions move any bar (except hard feasibility failures).
-        is_zero_step = (
-            st.contaminated
-            or st.test_kind in {"lookup", "preparation", "error", "submission"}
-            or (st.test_kind == "structural_check" and not st.hard_feasibility_failure)
+        any_hard_fail = any_hard_fail or st.hard_feasibility_failure
+        violations.extend(
+            _verify_single_step(st, prev_post, is_multi=is_multi, h0_exact=h0_exact)
         )
-        if is_zero_step:
-            max_move = max(
-                (abs(st.posteriors[c] - prev_post[c]) for c in st.posteriors),
-                default=0.0,
-            )
-            if max_move > 1e-5:
-                violations.append(
-                    f"Step {st.step} ({st.tool}, {st.test_kind}) moved bars by {max_move:.6f} "
-                    "violating Zero-Evidence Invariance (Delta_ell = 0)."
-                )
         prev_post = st.posteriors
 
-    # (iii) Zero-empirical traces stay completely flat at prior (0.00 bits gained).
     if trajectory.empirical_count == 0 and not any_hard_fail:
         if trajectory.ig_final_bits > 1e-5:
             violations.append(
@@ -762,8 +838,6 @@ def verify_invariants(trajectory: SupportTrajectory) -> list[str]:
             violations.append(
                 f"Zero-empirical trace must have verdict=='flat_prior', got '{trajectory.verdict}'."
             )
-
-    # (v) Support deficit is nonnegative.
     if trajectory.deficit_at_submit is not None and trajectory.deficit_at_submit < 0.0:
         violations.append(
             f"Negative deficit_at_submit: {trajectory.deficit_at_submit}."

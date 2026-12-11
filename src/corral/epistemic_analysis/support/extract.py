@@ -385,6 +385,9 @@ def quantify_trace(
     score: float | None = None,
     mixture_size: int | None = None,
     falsification_weight: float | None = None,
+    temperature: float = 1.0,
+    untested_prior: float | None = None,
+    deduplicate_evidence: bool = False,
     observer: DomainObserver | None = None,
     metadata: Mapping[str, Any] | None = None,
     verify: bool = True,
@@ -404,7 +407,12 @@ def quantify_trace(
     domain_obs = observer or get_domain_observer(
         resolved_domain, falsification_weight=falsification_weight
     )
-    engine = NeutralObserver(domain_obs)
+    engine = NeutralObserver(
+        domain_obs,
+        temperature=temperature,
+        untested_prior=untested_prior,
+        deduplicate_evidence=deduplicate_evidence,
+    )
     return engine.evaluate(
         actions,
         trace_id=trace_id,
@@ -420,56 +428,59 @@ def quantify_trace(
     )
 
 
-def quantify_benchmark_report(
-    report_or_path: Mapping[str, Any] | Sequence[Mapping[str, Any]] | str | Path,
-    *,
-    ground_truths: Mapping[str, str] | None = None,
-    domain: str | None = None,
-    falsification_weight: float | None = None,
-    verify: bool = True,
-) -> list[SupportTrajectory]:
-    """Quantify support trajectories from a BenchmarkResult, trace list, or single trace."""
-    doc: Any = (
-        _load_json_path(report_or_path)
-        if isinstance(report_or_path, str | Path)
-        else report_or_path
+def _extract_task_meta(
+    doc_meta: Mapping[str, Any], task_id: str, default_env: str | None
+) -> tuple[dict[str, Any], str | None]:
+    task_meta: dict[str, Any] = {}
+    model_by_task = (
+        doc_meta.get("model", {}).get("by_task")
+        if isinstance(doc_meta.get("model"), Mapping)
+        else None
     )
-    gt_map = dict(ground_truths or {})
-    trajectories: list[SupportTrajectory] = []
+    if isinstance(model_by_task, Mapping) and isinstance(
+        model_by_task.get(task_id), str
+    ):
+        task_meta["model"] = model_by_task[task_id]
+    agent_by_task = (
+        doc_meta.get("agent", {}).get("by_task")
+        if isinstance(doc_meta.get("agent"), Mapping)
+        else None
+    )
+    if isinstance(agent_by_task, Mapping) and isinstance(
+        agent_by_task.get(task_id), Mapping
+    ):
+        ag = agent_by_task[task_id]
+        if isinstance(ag.get("id"), str):
+            task_meta["agent"] = ag["id"]
+        if "model" not in task_meta and isinstance(ag.get("runtime"), Mapping):
+            rt_model = ag["runtime"].get("model")
+            if isinstance(rt_model, str):
+                task_meta["model"] = rt_model
+    env_by_task = (
+        doc_meta.get("environment", {}).get("by_task")
+        if isinstance(doc_meta.get("environment"), Mapping)
+        else None
+    )
+    task_env = default_env
+    if isinstance(env_by_task, Mapping) and isinstance(
+        env_by_task.get(task_id), Mapping
+    ):
+        rt = env_by_task[task_id].get("runtime")
+        if isinstance(rt, Mapping):
+            if isinstance(rt.get("name"), str):
+                task_env = rt["name"]
+            opts = rt.get("options")
+            if isinstance(opts, Mapping) and isinstance(opts.get("level"), int | str):
+                task_meta["level"] = opts["level"]
+    return task_meta, task_env
 
-    if isinstance(doc, list):
-        for item in doc:
-            if not isinstance(item, Mapping):
-                continue
-            tid = str(item.get("task_id") or item.get("task") or "")
-            trajectories.append(
-                quantify_trace(
-                    item,
-                    domain=domain,
-                    correct_answer=gt_map.get(tid),
-                    falsification_weight=falsification_weight,
-                    verify=verify,
-                )
-            )
-        return trajectories
 
-    task_results = doc.get("task_results") if isinstance(doc, Mapping) else None
-    if not isinstance(task_results, Mapping):
-        tid = (
-            str(doc.get("task_id") or doc.get("task") or "")
-            if isinstance(doc, Mapping)
-            else ""
-        )
-        return [
-            quantify_trace(
-                doc,
-                domain=domain,
-                correct_answer=gt_map.get(tid),
-                falsification_weight=falsification_weight,
-                verify=verify,
-            )
-        ]
-
+def _quantify_task_results(
+    doc: Mapping[str, Any],
+    task_results: Mapping[str, Any],
+    gt_map: Mapping[str, str],
+    q_kwargs: Mapping[str, Any],
+) -> list[SupportTrajectory]:
     doc_meta = doc.get("metadata") if isinstance(doc.get("metadata"), Mapping) else {}
     report_defaults = _extract_extra_metadata(doc)
     report_env = (
@@ -482,54 +493,12 @@ def quantify_benchmark_report(
         or doc.get("domain")
         or (doc_meta.get("domain") if isinstance(doc_meta.get("domain"), str) else None)
     )
-    model_by_task = (
-        doc_meta.get("model", {}).get("by_task")
-        if isinstance(doc_meta.get("model"), Mapping)
-        else None
-    )
-    agent_by_task = (
-        doc_meta.get("agent", {}).get("by_task")
-        if isinstance(doc_meta.get("agent"), Mapping)
-        else None
-    )
-    env_by_task = (
-        doc_meta.get("environment", {}).get("by_task")
-        if isinstance(doc_meta.get("environment"), Mapping)
-        else None
-    )
+    trajectories: list[SupportTrajectory] = []
     for task_id, entry in task_results.items():
         if not isinstance(entry, Mapping):
             continue
-        task_meta: dict[str, Any] = {}
-        if isinstance(model_by_task, Mapping) and isinstance(
-            model_by_task.get(task_id), str
-        ):
-            task_meta["model"] = model_by_task[task_id]
-        if isinstance(agent_by_task, Mapping) and isinstance(
-            agent_by_task.get(task_id), Mapping
-        ):
-            ag_info = agent_by_task[task_id]
-            if isinstance(ag_info.get("id"), str):
-                task_meta["agent"] = ag_info["id"]
-            if "model" not in task_meta and isinstance(ag_info.get("runtime"), Mapping):
-                rt_model = ag_info["runtime"].get("model")
-                if isinstance(rt_model, str):
-                    task_meta["model"] = rt_model
-        task_env = report_env
-        if isinstance(env_by_task, Mapping) and isinstance(
-            env_by_task.get(task_id), Mapping
-        ):
-            rt = env_by_task[task_id].get("runtime")
-            if isinstance(rt, Mapping):
-                if isinstance(rt.get("name"), str):
-                    task_env = rt["name"]
-                opts = rt.get("options")
-                if isinstance(opts, Mapping) and isinstance(
-                    opts.get("level"), int | str
-                ):
-                    task_meta["level"] = opts["level"]
-        trials = entry.get("trials") or []
-        for trial in trials:
+        task_meta, task_env = _extract_task_meta(doc_meta, str(task_id), report_env)
+        for trial in entry.get("trials") or []:
             if not isinstance(trial, Mapping) or not (
                 trial.get("messages") or trial.get("actions")
             ):
@@ -548,58 +517,119 @@ def quantify_benchmark_report(
             trajectories.append(
                 quantify_trace(
                     enriched,
-                    domain=domain,
                     correct_answer=gt_map.get(str(task_id)),
-                    falsification_weight=falsification_weight,
                     metadata=merged_meta,
-                    verify=verify,
+                    **q_kwargs,
                 )
             )
     return trajectories
+
+
+def quantify_benchmark_report(
+    report_or_path: Mapping[str, Any] | Sequence[Mapping[str, Any]] | str | Path,
+    *,
+    ground_truths: Mapping[str, str] | None = None,
+    domain: str | None = None,
+    falsification_weight: float | None = None,
+    temperature: float = 1.0,
+    untested_prior: float | None = None,
+    deduplicate_evidence: bool = False,
+    verify: bool = True,
+) -> list[SupportTrajectory]:
+    """Quantify support trajectories from a BenchmarkResult, trace list, or single trace."""
+    doc: Any = (
+        _load_json_path(report_or_path)
+        if isinstance(report_or_path, str | Path)
+        else report_or_path
+    )
+    gt_map = dict(ground_truths or {})
+    q_kwargs: dict[str, Any] = {
+        "domain": domain,
+        "falsification_weight": falsification_weight,
+        "temperature": temperature,
+        "untested_prior": untested_prior,
+        "deduplicate_evidence": deduplicate_evidence,
+        "verify": verify,
+    }
+    if isinstance(doc, list):
+        return [
+            quantify_trace(
+                item,
+                correct_answer=gt_map.get(
+                    str(item.get("task_id") or item.get("task") or "")
+                ),
+                **q_kwargs,
+            )
+            for item in doc
+            if isinstance(item, Mapping)
+        ]
+
+    task_results = doc.get("task_results") if isinstance(doc, Mapping) else None
+    if not isinstance(task_results, Mapping):
+        tid = (
+            str(doc.get("task_id") or doc.get("task") or "")
+            if isinstance(doc, Mapping)
+            else ""
+        )
+        return [quantify_trace(doc, correct_answer=gt_map.get(tid), **q_kwargs)]
+
+    return _quantify_task_results(doc, task_results, gt_map, q_kwargs)
 
 
 def sensitivity_sweep(
     trace_or_doc: Any,
     *,
     falsification_weights: Sequence[float] = (-2.0, -3.5, -5.0, -7.0),
+    temperatures: Sequence[float] = (1.0,),
+    untested_priors: Sequence[float | None] = (None,),
+    deduplicate_options: Sequence[bool] = (False,),
     domain: str | None = None,
     correct_answer: str | None = None,
     submitted_answer: str | None = None,
     mixture_size: int | None = None,
 ) -> dict[str, Any]:
-    """Sweep qualitative falsification weight (Page 8 check) to verify verdict invariance."""
+    """Sweep Bayesian specification axes (fw, temperature, open-world pi0, dedup)."""
     runs: list[dict[str, Any]] = []
     verdicts: set[str] = set()
     for fw in falsification_weights:
-        traj = quantify_trace(
-            trace_or_doc,
-            domain=domain,
-            correct_answer=correct_answer,
-            submitted_answer=submitted_answer,
-            mixture_size=mixture_size,
-            falsification_weight=fw,
-            verify=True,
-        )
-        verdicts.add(traj.verdict)
-        runs.append(
-            {
-                "falsification_weight": float(fw),
-                "verdict": traj.verdict,
-                "p_peak_final": round(traj.p_peak_final, 4),
-                "p_submitted_final": (
-                    round(traj.p_submitted_final, 4)
-                    if traj.p_submitted_final is not None
-                    else None
-                ),
-                "p_correct_final": (
-                    round(traj.p_correct_final, 4)
-                    if traj.p_correct_final is not None
-                    else None
-                ),
-                "deficit_at_submit": traj.deficit_at_submit,
-                "ig_final_bits": round(traj.ig_final_bits, 4),
-            }
-        )
+        for temp in temperatures:
+            for pi0 in untested_priors:
+                for dedup in deduplicate_options:
+                    traj = quantify_trace(
+                        trace_or_doc,
+                        domain=domain,
+                        correct_answer=correct_answer,
+                        submitted_answer=submitted_answer,
+                        mixture_size=mixture_size,
+                        falsification_weight=fw,
+                        temperature=temp,
+                        untested_prior=pi0,
+                        deduplicate_evidence=dedup,
+                        verify=True,
+                    )
+                    verdicts.add(traj.verdict)
+                    runs.append(
+                        {
+                            "falsification_weight": float(fw),
+                            "temperature": float(temp),
+                            "untested_prior": pi0,
+                            "deduplicate_evidence": bool(dedup),
+                            "verdict": traj.verdict,
+                            "p_peak_final": round(traj.p_peak_final, 4),
+                            "p_submitted_final": (
+                                round(traj.p_submitted_final, 4)
+                                if traj.p_submitted_final is not None
+                                else None
+                            ),
+                            "p_correct_final": (
+                                round(traj.p_correct_final, 4)
+                                if traj.p_correct_final is not None
+                                else None
+                            ),
+                            "deficit_at_submit": traj.deficit_at_submit,
+                            "ig_final_bits": round(traj.ig_final_bits, 4),
+                        }
+                    )
     return {
         "verdict_invariant": len(verdicts) == 1,
         "verdicts": sorted(verdicts),

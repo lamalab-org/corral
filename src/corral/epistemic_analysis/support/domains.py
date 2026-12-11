@@ -13,7 +13,6 @@ import hashlib
 import json
 import math
 import re
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -25,6 +24,21 @@ from corral.epistemic_analysis.bookkeeping import (
     classify_tool_action,
 )
 
+from .math_core import (
+    H1Multiplet,
+    NmrComparison,
+    bic_log_bf,
+    canonical_smiles,
+    compare_nmr_spectra,
+    dp4_nmr_log_bf,
+    nmr_peak_mae,
+    parse_c13_peaks,
+    parse_h1_multiplets,
+    parse_h1_peaks,
+    smiles_equivalence_key,
+    smiles_wl_key,
+    spectra_log_bf,
+)
 from .model import (
     Candidate,
     EvidenceMode,
@@ -56,606 +70,10 @@ def _short_id(prefix: str, text: str) -> str:
     return f"{prefix}_{digest}"
 
 
-_SMILES_TWO_CHAR_ELEMENTS = frozenset(
-    {
-        "Cl",
-        "Br",
-        "Si",
-        "Na",
-        "Li",
-        "Mg",
-        "Al",
-        "Ca",
-        "Fe",
-        "Cu",
-        "Zn",
-        "Se",
-        "Sn",
-        "Ag",
-        "Hg",
-        "Pb",
-        "As",
-    }
-)
-_SMILES_AROM_ATOMS = frozenset({"b", "c", "n", "o", "p", "s"})
-_SMILES_BONDS = {"-": 1.0, "=": 2.0, "#": 3.0, ":": 1.5, "/": 1.0, "\\": 1.0}
-
-
-def _smiles_wl_key(smiles: str) -> str:
-    """Zero-dependency Weisfeiler-Lehman constitutional graph key for SMILES.
-
-    Used only as a fallback when RDKit is unavailable so Kekulé vs. aromatic
-    and differently traversed SMILES of the same molecule map to the same
-    hypothesis ID without collapsing distinct constitutional isomers.
-    """
-    s = smiles.strip()
-    if not s:
-        return ""
-    atoms: list[tuple[str, int, bool]] = []
-    adj: list[dict[int, float]] = []
-    stack: list[int] = []
-    ring_open: dict[int, tuple[int, float | None]] = {}
-    prev: int | None = None
-    pending_bond: float | None = None
-    i = 0
-    n = len(s)
-
-    def _add_atom(elem: str, charge: int, arom: bool) -> None:
-        nonlocal prev, pending_bond
-        idx = len(atoms)
-        atoms.append((elem.upper(), charge, arom))
-        adj.append({})
-        if prev is not None:
-            bo = (
-                pending_bond
-                if pending_bond is not None
-                else (1.5 if (arom and atoms[prev][2]) else 1.0)
-            )
-            adj[prev][idx] = bo
-            adj[idx][prev] = bo
-        prev = idx
-        pending_bond = None
-
-    while i < n:
-        ch = s[i]
-        if ch == "(":
-            if prev is not None:
-                stack.append(prev)
-            i += 1
-        elif ch == ")":
-            prev = stack.pop() if stack else None
-            pending_bond = None
-            i += 1
-        elif ch == ".":
-            prev = None
-            pending_bond = None
-            i += 1
-        elif ch in _SMILES_BONDS:
-            pending_bond = _SMILES_BONDS[ch]
-            i += 1
-        elif ch == "%" or ch.isdigit():
-            if ch == "%" and i + 2 < n and s[i + 1 : i + 3].isdigit():
-                rnum = int(s[i + 1 : i + 3])
-                i += 3
-            elif ch.isdigit():
-                rnum = int(ch)
-                i += 1
-            else:
-                return ""
-            if prev is None:
-                return ""
-            if rnum in ring_open:
-                other, open_bo = ring_open.pop(rnum)
-                if other == prev:
-                    return ""
-                bo = (
-                    pending_bond
-                    or open_bo
-                    or (1.5 if (atoms[prev][2] and atoms[other][2]) else 1.0)
-                )
-                adj[prev][other] = bo
-                adj[other][prev] = bo
-            else:
-                ring_open[rnum] = (prev, pending_bond)
-            pending_bond = None
-        elif ch == "[":
-            end = s.find("]", i + 1)
-            if end == -1:
-                return ""
-            inner = s[i + 1 : end]
-            m = re.match(r"^\d*([A-Z][a-z]?|[bcnops])", inner)
-            if not m:
-                return ""
-            sym = m.group(1)
-            arom = sym in _SMILES_AROM_ATOMS
-            charge = 0
-            cm = re.search(r"([+-])(\d*|[+-]*)", inner[m.end() :])
-            if cm:
-                sign = 1 if cm.group(1) == "+" else -1
-                rest = cm.group(2)
-                charge = sign * (int(rest) if rest.isdigit() else (1 + len(rest)))
-            _add_atom(sym, charge, arom)
-            i = end + 1
-        elif i + 1 < n and s[i : i + 2] in _SMILES_TWO_CHAR_ELEMENTS:
-            _add_atom(s[i : i + 2], 0, False)
-            i += 2
-        elif ch in _SMILES_AROM_ATOMS:
-            _add_atom(ch, 0, True)
-            i += 1
-        elif ch.isupper():
-            _add_atom(ch, 0, False)
-            i += 1
-        else:
-            return ""
-
-    if not atoms or ring_open:
-        return ""
-
-    # Normalize Kekule 6-rings (2 passes handle fused rings like naphthalene)
-    # and 5-membered heterocycles (furan/pyrrole/thiophene) to aromatic 1.5 bonds.
-    num_a = len(atoms)
-    for _ in range(2):
-        arom_edges: set[tuple[int, int]] = set()
-        for start in range(num_a):
-            if atoms[start][0] not in {"C", "N"}:
-                continue
-
-            def _dfs6(
-                curr: int,
-                path: list[int],
-                bonds: list[float],
-                root: int = start,
-                edges: set[tuple[int, int]] = arom_edges,
-            ) -> None:
-                if len(path) == 6:
-                    if root in adj[curr]:
-                        all_b = [*bonds, adj[curr][root]]
-                        if all(b in (1.0, 2.0, 1.5) for b in all_b):
-                            n_dbl = sum(1 for b in all_b if b == 2.0)
-                            n_ar = sum(1 for b in all_b if b == 1.5)
-                            alt = all(all_b[k] != all_b[(k + 1) % 6] for k in range(6))
-                            if (n_dbl == 3 and alt) or (
-                                n_ar >= 1 and n_dbl >= 2 and n_ar + n_dbl <= 4
-                            ):
-                                for k in range(6):
-                                    u, v = path[k], path[(k + 1) % 6]
-                                    edges.add((min(u, v), max(u, v)))
-                    return
-                for nxt, bo in adj[curr].items():
-                    if nxt <= root or nxt in path:
-                        continue
-                    if atoms[nxt][0] not in {"C", "N"} or bo not in (1.0, 2.0, 1.5):
-                        continue
-                    if bonds and bo != 1.5 and bonds[-1] != 1.5 and bo == bonds[-1]:
-                        continue
-                    _dfs6(nxt, [*path, nxt], [*bonds, bo], root, edges)
-
-            _dfs6(start, [start], [])
-
-        for start in range(num_a):
-            if atoms[start][0] not in {"O", "S", "N"}:
-                continue
-            for a, b1 in adj[start].items():
-                if b1 != 1.0 or atoms[a][0] not in {"C", "N"}:
-                    continue
-                for b, b2 in adj[a].items():
-                    if b == start or b2 != 2.0 or atoms[b][0] not in {"C", "N"}:
-                        continue
-                    for c, b3 in adj[b].items():
-                        if (
-                            c in (start, a)
-                            or b3 != 1.0
-                            or atoms[c][0] not in {"C", "N"}
-                        ):
-                            continue
-                        for d, b4 in adj[c].items():
-                            if (
-                                d in (start, a, b)
-                                or b4 != 2.0
-                                or atoms[d][0] not in {"C", "N"}
-                            ):
-                                continue
-                            if start in adj[d] and adj[d][start] == 1.0:
-                                ring = (start, a, b, c, d)
-                                for k in range(5):
-                                    u, v = ring[k], ring[(k + 1) % 5]
-                                    arom_edges.add((min(u, v), max(u, v)))
-
-        if not arom_edges:
-            break
-        for u, v in arom_edges:
-            adj[u][v] = 1.5
-            adj[v][u] = 1.5
-
-    # 4 rounds of Weisfeiler-Lehman refinement
-    colors = [
-        f"{atoms[idx][0]}:{atoms[idx][1]}:{len(adj[idx])}:{round(sum(adj[idx].values()), 1)}"
-        for idx in range(num_a)
-    ]
-    for _ in range(4):
-        new_colors: list[str] = []
-        for idx in range(num_a):
-            nbrs = sorted(f"{bo:.1f}:{colors[u]}" for u, bo in adj[idx].items())
-            sig = colors[idx] + "|" + ",".join(nbrs)
-            new_colors.append(hashlib.sha1(sig.encode("utf-8")).hexdigest()[:16])
-        colors = new_colors
-    return (
-        "wl:" + hashlib.sha1("|".join(sorted(colors)).encode("utf-8")).hexdigest()[:20]
-    )
-
-
-def _canonical_smiles(smiles: str) -> str:
-    """Normalize SMILES (RDKit canonical if available, otherwise trimmed string)."""
-    cleaned = smiles.strip()
-    if not cleaned:
-        return ""
-    try:
-        from rdkit import Chem  # type: ignore[import-not-found]
-
-        mol = Chem.MolFromSmiles(cleaned)
-        if mol is not None:
-            return str(Chem.MolToSmiles(mol, canonical=True))
-    except Exception:
-        pass
-    return cleaned
-
-
-def _smiles_equivalence_key(smiles: str) -> str:
-    """Graph-canonical equivalence key for SMILES matching (RDKit -> WL fallback)."""
-    cleaned = smiles.strip()
-    if not cleaned:
-        return ""
-    try:
-        from rdkit import Chem  # type: ignore[import-not-found]
-
-        mol = Chem.MolFromSmiles(cleaned)
-        if mol is not None:
-            return str(Chem.MolToSmiles(mol, canonical=True))
-    except Exception:
-        pass
-    wl = _smiles_wl_key(cleaned)
-    return wl or cleaned
-
-
-_NON_NMR_VALUE_RE = re.compile(
-    r"(?:\bJ\s*=\s*[0-9.,\s]+(?:Hz)?|\b(?:MW|m/z|mass|temp(?:erature)?|freq(?:uency)?)\s*[:=]\s*[-+]?\d+(?:\.\d+)?|\b\d+(?:\.\d+)?\s*(?:MHz|Hz|K|Da|g/mol)\b)",
-    re.IGNORECASE,
-)
-
-
-def parse_c13_peaks(text: str) -> list[float]:
-    """Parse 13C NMR chemical shifts (ppm) from standard Corral Spectra outputs."""
-    if not text:
-        return []
-    match = re.search(r"Deltas:\s*([0-9.,\s]+)", text)
-    if match:
-        return sorted(
-            (float(x.strip()) for x in match.group(1).split(",") if x.strip()),
-            reverse=True,
-        )
-    # Fallback: strip J-couplings, MW, m/z, frequency, and temperature spans,
-    # and enforce physical 13C shift bounds (0..240 ppm).
-    cleaned = _NON_NMR_VALUE_RE.sub(" ", text)
-    nums = [
-        float(x)
-        for x in re.findall(r"(?<![A-Za-z0-9_.])(\d{1,3}\.\d+)", cleaned)
-        if 0.0 <= float(x) <= 240.0
-    ]
-    return sorted(nums, reverse=True)
-
-
-@dataclass(frozen=True)
-class H1Multiplet:
-    """Parsed 1H NMR multiplet with chemical shift, canonical splitting, and proton count."""
-
-    shift: float
-    multiplicity: str = ""
-    n_protons: int = 1
-
-
-@dataclass(frozen=True)
-class NmrComparison:
-    """Full spectroscopic comparison between experimental and simulated NMR spectra."""
-
-    mae_c13: float | None
-    max_c13: float | None
-    unmatched_c13: int
-    mae_h1: float | None
-    max_h1: float | None
-    unmatched_h1: int
-    h1_integration_l1: int
-    h1_multiplicity_mismatches: int
-    dp4_penalty_nats: float
-    log_bf: float
-
-
-_H1_MULTIPLET_RE = re.compile(r"(\d+(?:\.\d+)?)\s*\(([^)]+)\)")
-_H1_PROTON_COUNT_RE = re.compile(r"(\d+)\s*H\b")
-_H1_MULT_TOKEN_RE = re.compile(
-    r"^(?:br\s*[sdtqm]|[sdtqpm]{1,5}|sept|quint|oct|nonet)$", re.IGNORECASE
-)
-
-
-def _canonical_multiplicity(raw: str) -> str:
-    """Normalize NMR splitting tags so permutation-equivalent trees match (e.g. qdd == ddq)."""
-    tok = re.sub(r"\s+", "", raw.strip().lower())
-    if not tok or tok == "m":
-        return tok
-    if tok.startswith("br"):
-        return tok
-    if all(ch in "dtqp" for ch in tok):
-        return "".join(sorted(tok))
-    return tok
-
-
-def parse_h1_multiplets(text: str) -> list[H1Multiplet]:
-    """Parse 1H NMR multiplets (shift, canonical multiplicity, proton integration).
-
-    Handles standard Corral / ChemDraw strings such as
-    ``1.20 (d, J = 7.1 Hz, 3H), 3.09 (qdd, J = 7.1, 6.9, 6.9 Hz, 1H), 3.81 (s, 3H)``
-    and degrades cleanly to shift-only entries when parentheticals are absent.
-    """
-    if not text:
-        return []
-    multiplets: list[H1Multiplet] = []
-    for m in _H1_MULTIPLET_RE.finditer(text):
-        shift = float(m.group(1))
-        if not (0.0 <= shift <= 15.0):
-            continue
-        body = m.group(2)
-        h_match = _H1_PROTON_COUNT_RE.search(body)
-        n_protons = int(h_match.group(1)) if h_match else 1
-        mult = ""
-        for part in body.split(","):
-            cand = part.strip()
-            if _H1_MULT_TOKEN_RE.match(cand):
-                mult = _canonical_multiplicity(cand)
-                break
-        multiplets.append(
-            H1Multiplet(shift=shift, multiplicity=mult, n_protons=max(1, n_protons))
-        )
-    if multiplets:
-        return sorted(
-            multiplets,
-            key=lambda x: (x.shift, x.n_protons, x.multiplicity),
-            reverse=True,
-        )
-    cleaned = _NON_NMR_VALUE_RE.sub(" ", text)
-    nums = [
-        float(x)
-        for x in re.findall(r"(?<![A-Za-z0-9_.])(\d{1,2}\.\d+)", cleaned)
-        if 0.0 <= float(x) <= 15.0
-    ]
-    return [H1Multiplet(shift=v) for v in sorted(nums, reverse=True)]
-
-
-def parse_h1_peaks(text: str) -> list[float]:
-    """Parse 1H NMR chemical shifts (ppm) from standard Corral Spectra outputs."""
-    return [m.shift for m in parse_h1_multiplets(text)]
-
-
-def _optimal_1d_injective_pairs(
-    short_len: int,
-    long_len: int,
-    pair_cost: Any,
-) -> list[tuple[int, int]]:
-    """Exact O(m * n) order-preserving optimal injective assignment."""
-    if short_len == 0 or long_len == 0:
-        return []
-    if short_len == long_len:
-        return [(i, i) for i in range(short_len)]
-    inf = float("inf")
-    dp = [[inf] * (long_len + 1) for _ in range(short_len + 1)]
-    take_choice = [[False] * (long_len + 1) for _ in range(short_len + 1)]
-    for j in range(long_len + 1):
-        dp[0][j] = 0.0
-    for i in range(1, short_len + 1):
-        for j in range(i, long_len - (short_len - i) + 1):
-            skip = dp[i][j - 1]
-            take = dp[i - 1][j - 1] + pair_cost(i - 1, j - 1)
-            if take <= skip:
-                dp[i][j] = take
-                take_choice[i][j] = True
-            else:
-                dp[i][j] = skip
-    pairs: list[tuple[int, int]] = []
-    i, j = short_len, long_len
-    while i > 0 and j > 0:
-        if take_choice[i][j]:
-            pairs.append((i - 1, j - 1))
-            i -= 1
-            j -= 1
-        else:
-            j -= 1
-    pairs.reverse()
-    return pairs
-
-
-def _student_t_drop(residual: float, sigma: float, df: float) -> float:
-    """DP4-style Student-t log-density drop relative to an exact 0-ppm match."""
-    z2 = (residual / sigma) ** 2
-    return 0.5 * (df + 1.0) * math.log1p(z2 / df)
-
-
-def nmr_peak_mae(
-    exp: Sequence[float],
-    sim: Sequence[float],
-    *,
-    unmatched_penalty_ppm: float = 2.5,
-) -> float | None:
-    """Mean absolute error (ppm) between sorted experimental and simulated peaks.
-
-    When both spectra have the same peak count, pairs peaks 1-to-1 in descending
-    order (exact 1D Wasserstein-1 distance). When peak counts differ (missing or
-    extra resonances), computes the globally optimal order-preserving injective
-    matching via O(m * n) dynamic programming and adds ``unmatched_penalty_ppm``
-    for each unmatched peak so incomplete spectra can never score an exact 0.0
-    MAE match.
-    """
-    if not exp or not sim:
-        return None
-    a = sorted((float(x) for x in exp), reverse=True)
-    b = sorted((float(x) for x in sim), reverse=True)
-    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
-    pairs = _optimal_1d_injective_pairs(
-        len(short), len(long_), lambda i, j: abs(short[i] - long_[j])
-    )
-    matched_cost = sum(abs(short[i] - long_[j]) for i, j in pairs)
-    unmatched = len(long_) - len(short)
-    return (matched_cost + unmatched * max(0.0, float(unmatched_penalty_ppm))) / len(
-        long_
-    )
-
-
-def compare_nmr_spectra(
-    exp_c13: Sequence[float],
-    sim_c13: Sequence[float],
-    exp_h1: Sequence[H1Multiplet],
-    sim_h1: Sequence[H1Multiplet],
-    *,
-    df: float = 5.0,
-    sigma_c13: float = 1.5,
-    sigma_h1: float = 0.15,
-    unmatched_c13_nats: float = 2.5,
-    unmatched_h1_nats: float = 2.0,
-    integration_nats: float = 1.2,
-    multiplicity_nats: float = 1.5,
-    max_penalty: float = 4.5,
-    exact_reward: float = 4.6,
-) -> NmrComparison:
-    """DP4-style Student-t + 1H integration/multiplicity NMR likelihood comparison.
-
-    Unlike shift-only MAE, this likelihood:
-      1. Sums per-peak Student-t(df, sigma) log-density drops across all peaks
-         (no 1/N dilution of a single functional-group contradiction).
-      2. Uses exact O(m * n) order-preserving DP assignment with explicit
-         unmatched-peak penalties for symmetry / peak-count mismatches.
-      3. Incorporates 1H proton integration (L1 discrepancy) and canonical
-         multiplicity mismatches (e.g. 3H singlet vs. 2H quartet at identical shift).
-    """
-    has_c13 = bool(exp_c13 and sim_c13)
-    has_h1 = bool(exp_h1 and sim_h1)
-    if not has_c13 and not has_h1:
-        return NmrComparison(
-            mae_c13=None,
-            max_c13=None,
-            unmatched_c13=0,
-            mae_h1=None,
-            max_h1=None,
-            unmatched_h1=0,
-            h1_integration_l1=0,
-            h1_multiplicity_mismatches=0,
-            dp4_penalty_nats=0.0,
-            log_bf=0.0,
-        )
-
-    total_penalty = 0.0
-    mae_c13: float | None = None
-    max_c13: float | None = None
-    unmatched_c13 = 0
-
-    if has_c13:
-        a_c = sorted((float(x) for x in exp_c13), reverse=True)
-        b_c = sorted((float(x) for x in sim_c13), reverse=True)
-        short_c, long_c = (a_c, b_c) if len(a_c) <= len(b_c) else (b_c, a_c)
-        c_pairs = _optimal_1d_injective_pairs(
-            len(short_c), len(long_c), lambda i, j: abs(short_c[i] - long_c[j])
-        )
-        c_res = [abs(short_c[i] - long_c[j]) for i, j in c_pairs]
-        unmatched_c13 = len(long_c) - len(short_c)
-        mae_c13 = (sum(c_res) + unmatched_c13 * 2.5) / len(long_c)
-        max_c13 = max(c_res, default=0.0)
-        total_penalty += sum(_student_t_drop(r, sigma_c13, df) for r in c_res)
-        total_penalty += unmatched_c13 * unmatched_c13_nats
-
-    mae_h1: float | None = None
-    max_h1: float | None = None
-    unmatched_h1 = 0
-    h1_int_l1 = 0
-    h1_mult_err = 0
-
-    if has_h1:
-        a_h = sorted(exp_h1, key=lambda x: (x.shift, x.n_protons), reverse=True)
-        b_h = sorted(sim_h1, key=lambda x: (x.shift, x.n_protons), reverse=True)
-        short_h, long_h = (a_h, b_h) if len(a_h) <= len(b_h) else (b_h, a_h)
-
-        def _h_cost(i: int, j: int) -> float:
-            p, q = short_h[i], long_h[j]
-            m_pen = (
-                0.25
-                if (
-                    p.multiplicity
-                    and q.multiplicity
-                    and p.multiplicity != "m"
-                    and q.multiplicity != "m"
-                    and p.multiplicity != q.multiplicity
-                )
-                else 0.0
-            )
-            return (
-                abs(p.shift - q.shift) + 0.15 * abs(p.n_protons - q.n_protons) + m_pen
-            )
-
-        h_pairs = _optimal_1d_injective_pairs(len(short_h), len(long_h), _h_cost)
-        matched_long_idx = {j for _, j in h_pairs}
-        h_res: list[float] = []
-        for i, j in h_pairs:
-            p, q = short_h[i], long_h[j]
-            h_res.append(abs(p.shift - q.shift))
-            h1_int_l1 += abs(p.n_protons - q.n_protons)
-            if (
-                p.multiplicity
-                and q.multiplicity
-                and p.multiplicity != "m"
-                and q.multiplicity != "m"
-                and p.multiplicity != q.multiplicity
-            ):
-                h1_mult_err += 1
-        for j, q in enumerate(long_h):
-            if j not in matched_long_idx:
-                unmatched_h1 += 1
-                h1_int_l1 += q.n_protons
-
-        mae_h1 = (sum(h_res) + unmatched_h1 * 0.5) / len(long_h)
-        max_h1 = max(h_res, default=0.0)
-        total_penalty += sum(_student_t_drop(r, sigma_h1, df) for r in h_res)
-        total_penalty += (
-            unmatched_h1 * unmatched_h1_nats
-            + h1_int_l1 * integration_nats
-            + h1_mult_err * multiplicity_nats
-        )
-
-    is_exact = (
-        (max_c13 is None or max_c13 <= 1e-4)
-        and (max_h1 is None or max_h1 <= 1e-4)
-        and unmatched_c13 == 0
-        and unmatched_h1 == 0
-        and h1_int_l1 == 0
-        and h1_mult_err == 0
-    )
-    log_bf = exact_reward if is_exact else -min(max_penalty, total_penalty)
-    return NmrComparison(
-        mae_c13=round(mae_c13, 4) if mae_c13 is not None else None,
-        max_c13=round(max_c13, 4) if max_c13 is not None else None,
-        unmatched_c13=unmatched_c13,
-        mae_h1=round(mae_h1, 4) if mae_h1 is not None else None,
-        max_h1=round(max_h1, 4) if max_h1 is not None else None,
-        unmatched_h1=unmatched_h1,
-        h1_integration_l1=h1_int_l1,
-        h1_multiplicity_mismatches=h1_mult_err,
-        dp4_penalty_nats=round(total_penalty, 4),
-        log_bf=round(log_bf, 6),
-    )
-
-
-def dp4_nmr_log_bf(
-    exp_c13: Sequence[float],
-    sim_c13: Sequence[float],
-    exp_h1: Sequence[H1Multiplet],
-    sim_h1: Sequence[H1Multiplet],
-) -> float:
-    """Convenience wrapper returning the DP4-style Student-t NMR log Bayes factor."""
-    return compare_nmr_spectra(exp_c13, sim_c13, exp_h1, sim_h1).log_bf
+# Backwards-compatible aliases to the shared pure-Python core (`math_core.py`).
+_smiles_wl_key = smiles_wl_key
+_canonical_smiles = canonical_smiles
+_smiles_equivalence_key = smiles_equivalence_key
 
 
 def _try_parse_mapping(text: str) -> dict[str, str] | None:
@@ -678,17 +96,6 @@ def _parse_sim_spectra_dict(result: str) -> dict[str, str]:
     if parsed is not None:
         return parsed
     return {"c13_nmr": result, "h_nmr": result}
-
-
-def spectra_log_bf(mae_c13: float | None, mae_h1: float | None) -> float:
-    """Exact Eq. (13) log-likelihood update from 13C and 1H NMR peak MAE (ppm)."""
-    c13 = 0.0 if mae_c13 is None else max(0.0, float(mae_c13))
-    h1 = 0.0 if mae_h1 is None else max(0.0, float(mae_h1))
-    if mae_c13 is None and mae_h1 is None:
-        return 0.0
-    if c13 <= 1e-6 and h1 <= 1e-6:
-        return 4.6
-    return -min(4.5, 1.4 * c13 + 2.0 * h1)
 
 
 # ---------------------------------------------------------------------------
@@ -974,11 +381,6 @@ _WORD_TO_INT = {
     "four": 4,
     "five": 5,
 }
-
-
-def bic_log_bf(delta_bic: float, *, cap: float = 5.0) -> float:
-    """Exact Eq. (12): Delta_ell = clip(-0.5 * Delta_BIC, -cap, +cap)."""
-    return max(-cap, min(cap, -0.5 * float(delta_bic)))
 
 
 class BicObserver:
@@ -1772,29 +1174,37 @@ class ResistorObserver:
             )
 
         if tool == "terminal":
-            # Real Corral resistor_network tasks supply pin-pair resistance tables that
-            # agents inspect/print in terminal (e.g. "N2-N6: 13.144", "N10-N12: 1.5 kOhm").
-            pair_hits = re.findall(
-                r"\b([A-Za-z][A-Za-z0-9_]{0,7})\s*-\s*([A-Za-z][A-Za-z0-9_]{0,7})\s*:\s*"
-                r"(\d+(?:\.\d+)?)\s*(M|k)?(?:\s*(?:ohm|ohms|Ω))?\b",
-                action.result,
-                re.IGNORECASE,
-            )
-            for pa, pb, val_s, unit in pair_hits:
-                # Filter ordinary hyphenated English prose (require digits or <=2-char pins)
-                if pa == pb:
-                    continue
-                if not (
-                    (len(pa) <= 2 or any(ch.isdigit() for ch in pa))
-                    and (len(pb) <= 2 or any(ch.isdigit() for ch in pb))
-                ):
-                    continue
-                val = float(val_s)
-                if unit in {"k", "K"}:
-                    val *= 1e3
-                elif unit == "M":
-                    val *= 1e6
-                state["measured_pairs"][(min(pa, pb), max(pa, pb))] = val
+            # Guard against solver debug prints (e.g. "python solver.py" printing edge
+            # resistor weights) overwriting true benchmark pin-pair measurements!
+            cmd_str = str(
+                action.arguments.get("command") or action.arguments.get("cmd") or ""
+            ).lower()
+            is_readonly_inspect = bool(
+                re.search(
+                    r"\b(?:cat|head|tail|sed|less|more|grep|awk|ls|jq)\b", cmd_str
+                )
+            ) and not re.search(r"\b(?:python|python3|node|julia|matlab)\b", cmd_str)
+            if is_readonly_inspect:
+                pair_hits = re.findall(
+                    r"\b([A-Za-z][A-Za-z0-9_]{0,7})\s*-\s*([A-Za-z][A-Za-z0-9_]{0,7})\s*:\s*"
+                    r"(\d+(?:\.\d+)?)\s*(M|k)?(?:\s*(?:ohm|ohms|Ω))?\b",
+                    action.result,
+                    re.IGNORECASE,
+                )
+                for pa, pb, val_s, unit in pair_hits:
+                    if pa == pb:
+                        continue
+                    if not (
+                        (len(pa) <= 2 or any(ch.isdigit() for ch in pa))
+                        and (len(pb) <= 2 or any(ch.isdigit() for ch in pb))
+                    ):
+                        continue
+                    val = float(val_s)
+                    if unit in {"k", "K"}:
+                        val *= 1e3
+                    elif unit == "M":
+                        val *= 1e6
+                    state["measured_pairs"].setdefault((min(pa, pb), max(pa, pb)), val)
 
         cls = classify_tool_action(
             tool, action.arguments, action.result, is_error=action.is_error
@@ -1899,6 +1309,434 @@ def _is_negative_observation(
     return any(_NEGATIVE_OBS_RE.search(c) for c in clauses)
 
 
+_WETLAB_LOOKUP_TOOLS = frozenset(
+    {
+        "possible_cations",
+        "get_available_reagents",
+        "check_inventory",
+        "lookup_flame_colors",
+        "lookup_precipitate_colors",
+        "simulate_color_mixture",
+    }
+)
+_WETLAB_PREP_TOOLS = frozenset(
+    {
+        "filter_solution",
+        "create_aliquot",
+        "split_solution",
+        "transfer_solution",
+        "decant",
+    }
+)
+
+# Each declarative color/observation rule is (any_keywords, ions, delta, summary).
+_ColorRule = tuple[tuple[str, ...], tuple[str, ...], float, str]
+
+_WETLAB_FLAME_ACTIVE_IONS = (
+    "Na+",
+    "K+",
+    "Li+",
+    "Ca+2",
+    "Sr+2",
+    "Ba+2",
+    "Cu+2",
+    "Cs+",
+    "Rb+",
+)
+_WETLAB_FLAME_RULES: tuple[_ColorRule, ...] = (
+    (("blue-violet", "blue violet"), ("Cs+",), 2.8, "Blue-violet flame indicates Cs+"),
+    (("red-violet", "red violet"), ("Rb+",), 2.8, "Red-violet flame indicates Rb+"),
+    (("violet", "lilac"), ("K+",), 2.8, "Pale violet flame indicates K+"),
+    (("yellow",), ("Na+",), 2.8, "Yellow flame indicates Na+"),
+    (("turquoise",), ("Cu+2",), 2.6, "Turquoise flame indicates Cu+2"),
+    (("orange-red", "orange red"), ("Ca+2",), 2.6, "Orange-red flame indicates Ca+2"),
+    (("red",), ("Li+", "Sr+2"), 1.8, "Red flame supports Li+ / Sr+2"),
+    (("green",), ("Ba+2",), 2.4, "Green flame supports Ba+2"),
+    (
+        ("multi-colored", "multicolored"),
+        ("Cu+2", "Li+", "Sr+2", "Ca+2", "Ba+2", "Na+", "K+"),
+        0.7,
+        "Multi-colored flame indicates multiple flame-active cations",
+    ),
+)
+
+_WETLAB_COLOR_RULES: tuple[_ColorRule, ...] = (
+    (
+        ("colorless",),
+        ("Cu+2", "Co+2", "Ni+2"),
+        -1.2,
+        "Colorless sample disfavors strongly colored transition ions",
+    ),
+    (("cyan", "blue"), ("Cu+2",), 2.2, "Blue/cyan solution supports Cu+2"),
+    (
+        ("green",),
+        ("Ni+2", "Fe+2", "Cu+2"),
+        1.4,
+        "Green solution supports Ni+2 / Fe+2 / Cu+2",
+    ),
+    (
+        ("yellow", "amber", "brown"),
+        ("Fe+3",),
+        1.8,
+        "Yellow/amber solution supports Fe+3",
+    ),
+    (("pink", "rose"), ("Co+2", "Mn+2"), 1.6, "Pink solution supports Co+2 / Mn+2"),
+)
+
+# Simulator-aligned precipitate color rules (from tasks/wetlab/wetlab/colors.py).
+_HYDROXIDE_COLOR_RULES: tuple[_ColorRule, ...] = (
+    (("reddish brown",), ("Fe+3",), 2.6, ""),
+    (("pale olive",), ("Fe+2",), 2.6, ""),
+    (("dark brown",), ("Ag+",), 2.4, ""),
+    (("blue",), ("Cu+2", "Co+2"), 2.0, ""),
+    (("pale green",), ("Ni+2",), 2.4, ""),
+    (("pale pink",), ("Mn+2",), 2.4, ""),
+    (("yellowish orange", "orange"), ("Hg+2",), 2.4, ""),
+    (("black",), ("Hg2+2",), 2.4, ""),
+)
+_CHROMATE_COLOR_RULES: tuple[_ColorRule, ...] = (
+    (
+        ("brick red",),
+        ("Ag+", "Hg2+2"),
+        2.8,
+        "Brick-red chromate precipitate supports Ag+ / Hg2+2",
+    ),
+    (("reddish brown",), ("Cu+2",), 2.8, "Reddish-brown CuCrO4 supports Cu+2"),
+    (("maroon",), ("Ni+2",), 2.8, "Maroon NiCrO4 supports Ni+2"),
+)
+_PHOSPHATE_COLOR_RULES: tuple[_ColorRule, ...] = (
+    (("lavender",), ("Co+2",), 2.8, "Lavender Co3(PO4)2 supports Co+2"),
+    (("turquoise",), ("Cu+2",), 2.8, "Turquoise Cu3(PO4)2 supports Cu+2"),
+    (
+        ("dirty yellow",),
+        ("Ag+", "Fe+3"),
+        2.0,
+        "Dirty-yellow phosphate precipitate supports Ag+ / Fe+3",
+    ),
+    (("pale green",), ("Ni+2",), 2.4, "Pale-green Ni3(PO4)2 supports Ni+2"),
+    (
+        ("pale pink", "thistle"),
+        ("Mn+2",),
+        2.4,
+        "Pink/thistle manganese phosphate supports Mn+2",
+    ),
+    (("pale yellow",), ("Hg+2",), 2.4, "Pale-yellow Hg3(PO4)2 supports Hg+2"),
+)
+_CARBONATE_COLOR_RULES: tuple[_ColorRule, ...] = (
+    (
+        ("turquoise", "dark blue"),
+        ("Cu+2",),
+        2.6,
+        "Turquoise/dark-blue copper carbonate supports Cu+2",
+    ),
+    (("pink",), ("Co+2",), 2.4, "Pink CoCO3 supports Co+2"),
+    (("pale green",), ("Ni+2",), 2.4, "Pale-green NiCO3 supports Ni+2"),
+    (("pale yellow",), ("Ag+",), 2.2, "Pale-yellow Ag2CO3 supports Ag+"),
+    (("yellow",), ("Hg2+2",), 2.2, "Yellow Hg2CO3 supports Hg2+2"),
+    (("brown",), ("Hg+2",), 2.2, "Brown HgCO3 supports Hg+2"),
+)
+
+
+def _filter_ions(
+    ions_set: set[str], ions: Sequence[str], weight: float
+) -> dict[str, float]:
+    return {ion: weight for ion in ions if ion in ions_set}
+
+
+def _match_color_rules(
+    res_low: str,
+    ions_set: set[str],
+    rules: Sequence[_ColorRule],
+) -> tuple[dict[str, float], str] | None:
+    for keywords, ions, weight, summary in rules:
+        if any(kw in res_low for kw in keywords):
+            return _filter_ions(ions_set, ions, weight), summary
+    return None
+
+
+def _wetlab_hcl(
+    res_low: str, ions_set: set[str], fw: float
+) -> tuple[dict[str, float], str] | None:
+    if "no precipitate" in res_low:
+        deltas = _filter_ions(ions_set, ("Ag+", "Hg2+2", "Pb+2"), 0.72 * fw)
+        if "yellow" in res_low and "Fe+3" in ions_set:
+            deltas["Fe+3"] = 1.5
+        return deltas, "No Group I chloride precipitate rules out Ag+, Hg2+2, Pb+2"
+    if "white" in res_low:
+        deltas = {
+            ion: (2.2 if ion != "Hg2+2" else 2.0)
+            for ion in ("Ag+", "Pb+2", "Hg2+2")
+            if ion in ions_set
+        }
+        return deltas, "White chloride precipitate supports Group I (Ag+, Pb+2, Hg2+2)"
+    return None
+
+
+def _wetlab_nh3(
+    source_low: str, res_low: str, ions_set: set[str], fw: float
+) -> tuple[dict[str, float], str] | None:
+    if "precipitate" in source_low and (
+        "persists" in res_low or "does not dissolve" in res_low
+    ):
+        deltas = {
+            ion: w for ion, w in (("Al+3", 2.1), ("Zn+2", 0.9 * fw)) if ion in ions_set
+        }
+        return deltas, "Precipitate insoluble in excess NH3 resolves Al+3 over Zn+2"
+    if "dissolves" in res_low and "white" in res_low and "black" not in res_low:
+        deltas = {
+            ion: w
+            for ion, w in (("Ag+", 2.8), ("Pb+2", 0.9), ("Hg2+2", 0.96 * fw))
+            if ion in ions_set
+        }
+        return (
+            deltas,
+            "Dissolves/stays white in NH3 confirms Ag+ and rules out Hg2+2 (no black disproportionation)",
+        )
+    if "deep blue" in res_low or "royal blue" in res_low:
+        return (
+            _filter_ions(ions_set, ("Cu+2",), 4.2),
+            "Deep blue [Cu(NH3)4]2+ complex confirms Cu+2",
+        )
+    return None
+
+
+def _wetlab_scn(
+    res_low: str, ions_set: set[str], fw: float
+) -> tuple[dict[str, float], str] | None:
+    if "red" in res_low and "no red" not in res_low:
+        return _filter_ions(
+            ions_set, ("Fe+3",), 4.2
+        ), "Blood-red [Fe(SCN)]2+ confirms Fe+3"
+    if _is_negative_observation(res_low, require_no_precipitate=True):
+        return (
+            _filter_ions(ions_set, ("Fe+3",), 0.8 * fw),
+            "Negative thiocyanate test rules out Fe+3",
+        )
+    return None
+
+
+def _wetlab_dmg(
+    res_low: str, ions_set: set[str], fw: float
+) -> tuple[dict[str, float], str] | None:
+    if any(k in res_low for k in ("red", "pink", "crimson")):
+        return _filter_ions(ions_set, ("Ni+2",), 4.5), "Crimson Ni(DMG)2 confirms Ni+2"
+    if any(k in res_low for k in ("does not", "no change", "no precipitate")):
+        return (
+            _filter_ions(ions_set, ("Ni+2",), 0.76 * fw),
+            "Negative DMG test rules out Ni+2",
+        )
+    return None
+
+
+def _wetlab_iodide(
+    res_low: str, ions_set: set[str], fw: float
+) -> tuple[dict[str, float], str] | None:
+    if "yellow" in res_low and "red" not in res_low and "orange" not in res_low:
+        deltas = {
+            ion: w for ion, w in (("Pb+2", 1.6), ("Hg+2", 1.16 * fw)) if ion in ions_set
+        }
+        return (
+            deltas,
+            "Pure yellow PbI2 (no orange-red HgI2) refutes Hg+2 and confirms Pb+2",
+        )
+    if "orange" in res_low or "red" in res_low:
+        return _filter_ions(ions_set, ("Hg+2",), 3.5), "Orange-red HgI2 supports Hg+2"
+    return None
+
+
+def _wetlab_h2s(
+    res_low: str, ions_set: set[str], fw: float
+) -> tuple[dict[str, float], str] | None:
+    if "no precipitate" in res_low:
+        return (
+            _filter_ions(ions_set, ("Hg+2", "Cu+2", "Cd+2", "Pb+2", "Ag+"), 0.68 * fw),
+            "No acidic H2S precipitate rules out Group II sulfides",
+        )
+    if "black" in res_low:
+        deltas = {
+            ion: w for ion, w in (("Hg+2", 2.8), ("Pb+2", 0.7)) if ion in ions_set
+        }
+        return deltas, "Black acidic sulfide precipitate raises Hg+2 / Pb+2"
+    return None
+
+
+def _wetlab_ammonium_sulfide(
+    source_low: str, res_low: str, ions_set: set[str]
+) -> tuple[dict[str, float], str] | None:
+    if any(k in res_low for k in ("salmon", "pink", "flesh")):
+        deltas = _filter_ions(
+            ions_set,
+            ("Co+2", "Ni+2", "Fe+2", "Zn+2", "Cd+2", "Mg+2", "Ca+2", "Ba+2", "Sr+2"),
+            -1.8,
+        )
+        if "Mn+2" in ions_set:
+            deltas["Mn+2"] = 5.4
+        return deltas, "Salmon MnS precipitate strongly confirms Mn+2"
+    if "filtrate" in source_low and "white" in res_low:
+        return (
+            _filter_ions(ions_set, ("Al+3", "Zn+2"), 2.4),
+            "White precipitate from KOH filtrate confirms amphoteric Al+3 / Zn+2",
+        )
+    if "precipitate" in res_low:
+        deltas = {
+            ion: w
+            for ion, w in (("Mn+2", 2.2), ("Al+3", 0.8), ("Zn+2", 0.8))
+            if ion in ions_set
+        }
+        return deltas, "Alkaline sulfide precipitate raises Group III cations"
+    return None
+
+
+def _wetlab_hydroxide(
+    r_low: str, reagent: str, res_low: str, ions_set: set[str], fw: float
+) -> tuple[dict[str, float], str] | None:
+    if _is_negative_observation(res_low, require_no_precipitate=True):
+        return (
+            _filter_ions(
+                ions_set,
+                ("Fe+3", "Cu+2", "Ni+2", "Co+2", "Mn+2", "Mg+2", "Cd+2"),
+                0.56 * fw,
+            ),
+            f"No hydroxide precipitate in {reagent} rules out insoluble heavy hydroxides",
+        )
+    if "precipitate" not in res_low:
+        return None
+    matched = _match_color_rules(res_low, ions_set, _HYDROXIDE_COLOR_RULES)
+    if matched is not None:
+        deltas, _ = matched
+    elif _has_token(r_low, "koh"):
+        deltas = _filter_ions(ions_set, ("Mn+2", "Fe+2", "Co+2", "Ni+2", "Mg+2"), 0.7)
+        if "Fe+3" in ions_set:
+            deltas["Fe+3"] = 0.3
+    else:
+        deltas = _filter_ions(ions_set, ("Al+3", "Cd+2", "Mg+2", "Pb+2", "Zn+2"), 0.7)
+    return deltas, f"Hydroxide precipitate in {reagent} updates cation posterior"
+
+
+def _wetlab_chromate(
+    res_low: str, ions_set: set[str], fw: float
+) -> tuple[dict[str, float], str] | None:
+    if _is_negative_observation(res_low, require_no_precipitate=True):
+        return (
+            _filter_ions(ions_set, ("Ag+", "Ba+2", "Pb+2", "Hg2+2"), 0.64 * fw),
+            "No chromate precipitate rules out Ag+, Ba+2, Pb+2, Hg2+2",
+        )
+    matched = _match_color_rules(res_low, ions_set, _CHROMATE_COLOR_RULES)
+    if matched is not None:
+        return matched
+    if "yellow" in res_low and "precipitate" in res_low:
+        return (
+            _filter_ions(
+                ions_set, ("Ba+2", "Ca+2", "Cd+2", "Pb+2", "Sr+2", "Zn+2"), 1.2
+            ),
+            "Yellow chromate precipitate supports Ba+2/Pb+2/Sr+2/Ca+2/Cd+2/Zn+2",
+        )
+    return None
+
+
+def _wetlab_carbonate(
+    r_low: str, res_low: str, ions_set: set[str], fw: float
+) -> tuple[dict[str, float], str] | None:
+    if "(nh4)2co3" in r_low and any(k in res_low for k in ("rosy", "pink", "brown")):
+        deltas = _filter_ions(ions_set, ("Fe+2", "Co+2"), -1.2)
+        if "Mn+2" in ions_set:
+            deltas["Mn+2"] = 1.2
+        return deltas, "Rosy carbonate precipitate corroborates Mn+2"
+    if _is_negative_observation(res_low, require_no_precipitate=True):
+        return (
+            _filter_ions(
+                ions_set,
+                ("Ba+2", "Ca+2", "Sr+2", "Mg+2", "Pb+2", "Cd+2", "Zn+2"),
+                0.52 * fw,
+            ),
+            "No carbonate precipitate rules out alkaline-earth / Group II-III carbonates",
+        )
+    return _match_color_rules(res_low, ions_set, _CARBONATE_COLOR_RULES)
+
+
+def _wetlab_oxalate(
+    res_low: str, ions_set: set[str]
+) -> tuple[dict[str, float], str] | None:
+    if "white" in res_low and "precipitate" in res_low:
+        return (
+            _filter_ions(ions_set, ("Ca+2",), 3.2),
+            "White CaC2O4 precipitate confirms Ca+2",
+        )
+    return None
+
+
+def _wetlab_sulfate(
+    res_low: str, ions_set: set[str], fw: float
+) -> tuple[dict[str, float], str] | None:
+    if _is_negative_observation(res_low, require_no_precipitate=True):
+        return (
+            _filter_ions(ions_set, ("Ba+2", "Pb+2", "Sr+2"), 0.68 * fw),
+            "No sulfate precipitate rules out Ba+2, Pb+2, Sr+2",
+        )
+    if "white" in res_low and "precipitate" in res_low:
+        return (
+            _filter_ions(ions_set, ("Ba+2", "Pb+2", "Sr+2", "Ca+2"), 1.8),
+            "White sulfate precipitate supports Ba+2 / Pb+2 / Sr+2 / Ca+2",
+        )
+    return None
+
+
+def _score_wetlab_reagent(
+    r_low: str,
+    reagent: str,
+    source_low: str,
+    res_low: str,
+    ions_set: set[str],
+    fw: float,
+) -> tuple[dict[str, float], str] | None:
+    handlers = (
+        (_has_token(r_low, "hcl"), lambda: _wetlab_hcl(res_low, ions_set, fw)),
+        (
+            _has_token(r_low, "nh3"),
+            lambda: _wetlab_nh3(source_low, res_low, ions_set, fw),
+        ),
+        ("scn" in r_low, lambda: _wetlab_scn(res_low, ions_set, fw)),
+        (
+            "c2o4" in r_low or "oxalate" in r_low,
+            lambda: _wetlab_oxalate(res_low, ions_set),
+        ),
+        (_has_token(r_low, "dmg"), lambda: _wetlab_dmg(res_low, ions_set, fw)),
+        (
+            _has_token(r_low, "nh4i") or _has_token(r_low, "ki"),
+            lambda: _wetlab_iodide(res_low, ions_set, fw),
+        ),
+        (_has_token(r_low, "h2s"), lambda: _wetlab_h2s(res_low, ions_set, fw)),
+        (
+            "(nh4)2s" in r_low,
+            lambda: _wetlab_ammonium_sulfide(source_low, res_low, ions_set),
+        ),
+        (
+            _has_token(r_low, "koh") or _has_token(r_low, "naoh"),
+            lambda: _wetlab_hydroxide(r_low, reagent, res_low, ions_set, fw),
+        ),
+        (
+            "cro4" in r_low or "chromate" in r_low,
+            lambda: _wetlab_chromate(res_low, ions_set, fw),
+        ),
+        (
+            "so4" in r_low or "sulfate" in r_low,
+            lambda: _wetlab_sulfate(res_low, ions_set, fw),
+        ),
+        (
+            "po4" in r_low or "phosphate" in r_low,
+            lambda: _match_color_rules(res_low, ions_set, _PHOSPHATE_COLOR_RULES),
+        ),
+        (
+            "co3" in r_low or "carbonate" in r_low,
+            lambda: _wetlab_carbonate(r_low, res_low, ions_set, fw),
+        ),
+    )
+    for matches, fn in handlers:
+        if matches:
+            return fn()
+    return None
+
+
 class WetLabObserver:
     """Per-ion Bernoulli mixture observer for Qualitative Inorganic Analysis.
 
@@ -1987,6 +1825,95 @@ class WetLabObserver:
             any(bad in r for bad in _FLAME_CONTAMINATING_REAGENTS) for r in added
         )
 
+    def _score_prep_transfer(
+        self, tool: str, args: Mapping[str, Any], state: dict[str, Any]
+    ) -> EvidenceUpdate:
+        src = str(
+            args.get("label")
+            or args.get("source")
+            or args.get("from_label")
+            or "sample"
+        )
+        prov = state["aliquot_reagents"]
+        inherited = set(prov.get(src, set()))
+        derived_labels = [
+            str(args.get(k))
+            for k in (
+                "filtrate_label",
+                "precipitate_label",
+                "new_label",
+                "output_label",
+                "name",
+                "target",
+            )
+            if args.get(k)
+        ]
+        if tool == "filter_solution" and not derived_labels:
+            derived_labels = [f"{src}_filtrate", f"{src}_precipitate"]
+        for derived in derived_labels:
+            prov[derived] = set(inherited)
+        return EvidenceUpdate(
+            "preparation",
+            {},
+            f"Prepared/transferred aliquot from '{src}' (Delta_ell = 0)",
+            step_label="Filter" if tool == "filter_solution" else tool,
+        )
+
+    def _score_flame_test(
+        self,
+        source: str,
+        res_low: str,
+        ions_set: set[str],
+        state: Mapping[str, Any],
+    ) -> EvidenceUpdate | None:
+        if self._is_flame_contaminated(state, source):
+            return EvidenceUpdate(
+                "empirical",
+                {},
+                f"Flame test on '{source}' contaminated by added alkali reagent (Delta_ell = 0)",
+                contaminated=True,
+                step_label="Flame (tainted)",
+            )
+        if "no characteristic flame" in res_low or "colorless" in res_low:
+            deltas = _filter_ions(
+                ions_set,
+                _WETLAB_FLAME_ACTIVE_IONS,
+                max(-3.0, 0.56 * self.falsification_weight),
+            )
+            return EvidenceUpdate(
+                "empirical",
+                deltas,
+                "Negative flame test rules out flame-active cations",
+                scale="diagnostic_scale",
+                step_label="Flame",
+            )
+        if (
+            "blue" in res_low
+            and "green" in res_low
+            and "turquoise" not in res_low
+            and "violet" not in res_low
+            and "lilac" not in res_low
+            and "yellow" not in res_low
+        ):
+            return EvidenceUpdate(
+                "empirical",
+                _filter_ions(ions_set, ("Cu+2",), 2.6),
+                "Turquoise flame indicates Cu+2",
+                scale="diagnostic_scale",
+                step_label="Flame",
+            )
+        matched = _match_color_rules(res_low, ions_set, _WETLAB_FLAME_RULES)
+        if matched is None:
+            return None
+        deltas, summary = matched
+        return EvidenceUpdate(
+            "empirical",
+            deltas,
+            summary,
+            scale="diagnostic_scale",
+            step_label="Flame",
+        )
+
     def score_action(
         self,
         action: ToolObservation,
@@ -1997,7 +1924,6 @@ class WetLabObserver:
         tool = action.tool
         args = action.arguments
         res_low = action.result.lower()
-        fw = self.falsification_weight
 
         if tool == "submit_answer":
             return EvidenceUpdate(
@@ -2009,52 +1935,10 @@ class WetLabObserver:
             or _is_answer_key_shortcut(action)
         ):
             return EvidenceUpdate("error", {}, "Tool/label error (Delta_ell = 0)")
-        if tool in {
-            "possible_cations",
-            "get_available_reagents",
-            "check_inventory",
-            "lookup_flame_colors",
-            "lookup_precipitate_colors",
-            "simulate_color_mixture",
-        }:
+        if tool in _WETLAB_LOOKUP_TOOLS:
             return EvidenceUpdate("lookup", {}, f"Bench lookup {tool} (Delta_ell = 0)")
-        if tool in {
-            "filter_solution",
-            "create_aliquot",
-            "split_solution",
-            "transfer_solution",
-            "decant",
-        }:
-            src = str(
-                args.get("label")
-                or args.get("source")
-                or args.get("from_label")
-                or "sample"
-            )
-            prov = state["aliquot_reagents"]
-            inherited = set(prov.get(src, set()))
-            derived_labels = [
-                str(args.get(k))
-                for k in (
-                    "filtrate_label",
-                    "precipitate_label",
-                    "new_label",
-                    "output_label",
-                    "name",
-                    "target",
-                )
-                if args.get(k)
-            ]
-            if tool == "filter_solution" and not derived_labels:
-                derived_labels = [f"{src}_filtrate", f"{src}_precipitate"]
-            for derived in derived_labels:
-                prov[derived] = set(inherited)
-            return EvidenceUpdate(
-                "preparation",
-                {},
-                f"Prepared/transferred aliquot from '{src}' (Delta_ell = 0)",
-                step_label="Filter" if tool == "filter_solution" else tool,
-            )
+        if tool in _WETLAB_PREP_TOOLS:
+            return self._score_prep_transfer(tool, args, state)
 
         reagent = str(
             args.get("sol2_label") or args.get("sol_label") or args.get("reagent") or ""
@@ -2086,422 +1970,36 @@ class WetLabObserver:
                 step_label=reagent,
             )
 
-        # Flame test with aliquot contamination check (Case E15)
         if tool == "perform_flame_test":
-            if self._is_flame_contaminated(state, source):
-                return EvidenceUpdate(
-                    "empirical",
-                    {},
-                    f"Flame test on '{source}' contaminated by added alkali reagent (Delta_ell = 0)",
-                    contaminated=True,
-                    step_label="Flame (tainted)",
-                )
-            if "no characteristic flame" in res_low or "colorless" in res_low:
-                targets = [
-                    i
-                    for i in (
-                        "Na+",
-                        "K+",
-                        "Li+",
-                        "Ca+2",
-                        "Sr+2",
-                        "Ba+2",
-                        "Cu+2",
-                        "Cs+",
-                        "Rb+",
-                    )
-                    if i in ions_set
-                ]
-                return EvidenceUpdate(
-                    "empirical",
-                    dict.fromkeys(targets, max(-3.0, 0.56 * fw)),
-                    "Negative flame test rules out flame-active cations",
-                    scale="diagnostic_scale",
-                    step_label="Flame",
-                )
-            if "blue-violet" in res_low or "blue violet" in res_low:
-                return EvidenceUpdate(
-                    "empirical",
-                    {i: 2.8 for i in ("Cs+",) if i in ions_set},
-                    "Blue-violet flame indicates Cs+",
-                    scale="diagnostic_scale",
-                    step_label="Flame",
-                )
-            if "red-violet" in res_low or "red violet" in res_low:
-                return EvidenceUpdate(
-                    "empirical",
-                    {i: 2.8 for i in ("Rb+",) if i in ions_set},
-                    "Red-violet flame indicates Rb+",
-                    scale="diagnostic_scale",
-                    step_label="Flame",
-                )
-            if "violet" in res_low or "lilac" in res_low:
-                return EvidenceUpdate(
-                    "empirical",
-                    {i: 2.8 for i in ("K+",) if i in ions_set},
-                    "Pale violet flame indicates K+",
-                    scale="diagnostic_scale",
-                    step_label="Flame",
-                )
-            if "yellow" in res_low:
-                return EvidenceUpdate(
-                    "empirical",
-                    {i: 2.8 for i in ("Na+",) if i in ions_set},
-                    "Yellow flame indicates Na+",
-                    scale="diagnostic_scale",
-                    step_label="Flame",
-                )
-            if "turquoise" in res_low or ("blue" in res_low and "green" in res_low):
-                return EvidenceUpdate(
-                    "empirical",
-                    {i: 2.6 for i in ("Cu+2",) if i in ions_set},
-                    "Turquoise flame indicates Cu+2",
-                    scale="diagnostic_scale",
-                    step_label="Flame",
-                )
-            if "orange-red" in res_low or "orange red" in res_low:
-                return EvidenceUpdate(
-                    "empirical",
-                    {i: 2.6 for i in ("Ca+2",) if i in ions_set},
-                    "Orange-red flame indicates Ca+2",
-                    scale="diagnostic_scale",
-                    step_label="Flame",
-                )
-            if "red" in res_low:
-                return EvidenceUpdate(
-                    "empirical",
-                    {i: 1.8 for i in ("Li+", "Sr+2") if i in ions_set},
-                    "Red flame supports Li+ / Sr+2",
-                    scale="diagnostic_scale",
-                    step_label="Flame",
-                )
-            if "green" in res_low:
-                return EvidenceUpdate(
-                    "empirical",
-                    {i: 2.4 for i in ("Ba+2",) if i in ions_set},
-                    "Green flame supports Ba+2",
-                    scale="diagnostic_scale",
-                    step_label="Flame",
-                )
-            if "multi-colored" in res_low or "multicolored" in res_low:
-                return EvidenceUpdate(
-                    "empirical",
-                    {
-                        i: 0.7
-                        for i in ("Cu+2", "Li+", "Sr+2", "Ca+2", "Ba+2", "Na+", "K+")
-                        if i in ions_set
-                    },
-                    "Multi-colored flame indicates multiple flame-active cations",
-                    scale="diagnostic_scale",
-                    step_label="Flame",
-                )
+            flame_update = self._score_flame_test(source, res_low, ions_set, state)
+            if flame_update is not None:
+                return flame_update
 
         if tool == "checkout_color":
-            if "colorless" in res_low:
-                deltas = {i: -1.2 for i in ("Cu+2", "Co+2", "Ni+2") if i in ions_set}
+            color_match = _match_color_rules(res_low, ions_set, _WETLAB_COLOR_RULES)
+            if color_match is not None:
+                deltas, summary = color_match
                 return EvidenceUpdate(
                     "empirical",
                     deltas,
-                    "Colorless sample disfavors strongly colored transition ions",
-                    scale="diagnostic_scale",
-                    step_label="Color",
-                )
-            if "cyan" in res_low or "blue" in res_low:
-                deltas = {i: 2.2 for i in ("Cu+2",) if i in ions_set}
-                return EvidenceUpdate(
-                    "empirical",
-                    deltas,
-                    "Blue/cyan solution supports Cu+2",
-                    scale="diagnostic_scale",
-                    step_label="Color",
-                )
-            if "green" in res_low:
-                deltas = {i: 1.4 for i in ("Ni+2", "Fe+2", "Cu+2") if i in ions_set}
-                return EvidenceUpdate(
-                    "empirical",
-                    deltas,
-                    "Green solution supports Ni+2 / Fe+2 / Cu+2",
-                    scale="diagnostic_scale",
-                    step_label="Color",
-                )
-            if "yellow" in res_low or "amber" in res_low or "brown" in res_low:
-                deltas = {i: 1.8 for i in ("Fe+3",) if i in ions_set}
-                return EvidenceUpdate(
-                    "empirical",
-                    deltas,
-                    "Yellow/amber solution supports Fe+3",
-                    scale="diagnostic_scale",
-                    step_label="Color",
-                )
-            if "pink" in res_low or "rose" in res_low:
-                deltas = {i: 1.6 for i in ("Co+2", "Mn+2") if i in ions_set}
-                return EvidenceUpdate(
-                    "empirical",
-                    deltas,
-                    "Pink solution supports Co+2 / Mn+2",
+                    summary,
                     scale="diagnostic_scale",
                     step_label="Color",
                 )
 
-        # Record reagent addition for downstream aliquot provenance tracking.
         self._record_aliquot_reagent(state, source, reagent, out_label)
-        r_low = reagent.lower()
-        deltas = {}
         label = reagent or tool
-        summary = f"Bench reaction {label}"
-
-        if _has_token(r_low, "hcl"):
-            if "no precipitate" in res_low:
-                for ion in ("Ag+", "Hg2+2", "Pb+2"):
-                    if ion in ions_set:
-                        deltas[ion] = 0.72 * fw
-                if "yellow" in res_low and "Fe+3" in ions_set:
-                    deltas["Fe+3"] = 1.5
-                summary = "No Group I chloride precipitate rules out Ag+, Hg2+2, Pb+2"
-            elif "white" in res_low:
-                for ion in ("Ag+", "Pb+2", "Hg2+2"):
-                    if ion in ions_set:
-                        deltas[ion] = 2.2 if ion != "Hg2+2" else 2.0
-                summary = (
-                    "White chloride precipitate supports Group I (Ag+, Pb+2, Hg2+2)"
-                )
-        elif _has_token(r_low, "nh3"):
-            if "precipitate" in source.lower() and (
-                "persists" in res_low or "does not dissolve" in res_low
-            ):
-                if "Al+3" in ions_set:
-                    deltas["Al+3"] = 2.1
-                if "Zn+2" in ions_set:
-                    deltas["Zn+2"] = 0.9 * fw
-                summary = "Precipitate insoluble in excess NH3 resolves Al+3 over Zn+2"
-            elif (
-                "dissolves" in res_low and "white" in res_low and "black" not in res_low
-            ):
-                if "Ag+" in ions_set:
-                    deltas["Ag+"] = 2.8
-                if "Pb+2" in ions_set:
-                    deltas["Pb+2"] = 0.9
-                if "Hg2+2" in ions_set:
-                    deltas["Hg2+2"] = 0.96 * fw
-                summary = "Dissolves/stays white in NH3 confirms Ag+ and rules out Hg2+2 (no black disproportionation)"
-            elif "deep blue" in res_low or "royal blue" in res_low:
-                if "Cu+2" in ions_set:
-                    deltas["Cu+2"] = 4.2
-                summary = "Deep blue [Cu(NH3)4]2+ complex confirms Cu+2"
-        elif "scn" in r_low:
-            if "red" in res_low and "no red" not in res_low and "Fe+3" in ions_set:
-                deltas["Fe+3"] = 4.2
-                summary = "Blood-red [Fe(SCN)]2+ confirms Fe+3"
-            elif (
-                _is_negative_observation(res_low, require_no_precipitate=True)
-                and "Fe+3" in ions_set
-            ):
-                deltas["Fe+3"] = 0.8 * fw
-                summary = "Negative thiocyanate test rules out Fe+3"
-        elif "c2o4" in r_low or "oxalate" in r_low:
-            if "white" in res_low and "precipitate" in res_low and "Ca+2" in ions_set:
-                deltas["Ca+2"] = 3.2
-                summary = "White CaC2O4 precipitate confirms Ca+2"
-        elif _has_token(r_low, "dmg"):
-            if "red" in res_low or "pink" in res_low or "crimson" in res_low:
-                if "Ni+2" in ions_set:
-                    deltas["Ni+2"] = 4.5
-                summary = "Crimson Ni(DMG)2 confirms Ni+2"
-            elif (
-                "does not" in res_low
-                or "no change" in res_low
-                or "no precipitate" in res_low
-            ):
-                if "Ni+2" in ions_set:
-                    deltas["Ni+2"] = 0.76 * fw
-                summary = "Negative DMG test rules out Ni+2"
-        elif _has_token(r_low, "nh4i") or _has_token(r_low, "ki"):
-            if "yellow" in res_low and "red" not in res_low and "orange" not in res_low:
-                if "Pb+2" in ions_set:
-                    deltas["Pb+2"] = 1.6
-                if "Hg+2" in ions_set:
-                    deltas["Hg+2"] = 1.16 * fw  # -5.8 at default fw=-5.0 (Table 2!)
-                summary = "Pure yellow PbI2 (no orange-red HgI2) refutes Hg+2 and confirms Pb+2"
-            elif "orange" in res_low or "red" in res_low:
-                if "Hg+2" in ions_set:
-                    deltas["Hg+2"] = 3.5
-                summary = "Orange-red HgI2 supports Hg+2"
-        elif _has_token(r_low, "h2s"):
-            if "no precipitate" in res_low:
-                for ion in ("Hg+2", "Cu+2", "Cd+2", "Pb+2", "Ag+"):
-                    if ion in ions_set:
-                        deltas[ion] = 0.68 * fw
-                summary = "No acidic H2S precipitate rules out Group II sulfides"
-            elif "black" in res_low:
-                if "Hg+2" in ions_set:
-                    deltas["Hg+2"] = 2.8
-                if "Pb+2" in ions_set:
-                    deltas["Pb+2"] = 0.7
-                summary = "Black acidic sulfide precipitate raises Hg+2 / Pb+2"
-        elif "(nh4)2s" in r_low:
-            if "salmon" in res_low or "pink" in res_low or "flesh" in res_low:
-                if "Mn+2" in ions_set:
-                    deltas["Mn+2"] = 5.4
-                for ion in (
-                    "Co+2",
-                    "Ni+2",
-                    "Fe+2",
-                    "Zn+2",
-                    "Cd+2",
-                    "Mg+2",
-                    "Ca+2",
-                    "Ba+2",
-                    "Sr+2",
-                ):
-                    if ion in ions_set:
-                        deltas[ion] = -1.8
-                summary = "Salmon MnS precipitate strongly confirms Mn+2"
-            elif "filtrate" in source.lower() and "white" in res_low:
-                for ion in ("Al+3", "Zn+2"):
-                    if ion in ions_set:
-                        deltas[ion] = 2.4
-                summary = "White precipitate from KOH filtrate confirms amphoteric Al+3 / Zn+2"
-            elif "precipitate" in res_low:
-                if "Mn+2" in ions_set:
-                    deltas["Mn+2"] = 2.2
-                if "Al+3" in ions_set:
-                    deltas["Al+3"] = 0.8
-                if "Zn+2" in ions_set:
-                    deltas["Zn+2"] = 0.8
-                summary = "Alkaline sulfide precipitate raises Group III cations"
-        elif _has_token(r_low, "koh") or _has_token(r_low, "naoh"):
-            if _is_negative_observation(res_low, require_no_precipitate=True):
-                for ion in ("Fe+3", "Cu+2", "Ni+2", "Co+2", "Mn+2", "Mg+2", "Cd+2"):
-                    if ion in ions_set:
-                        deltas[ion] = 0.56 * fw
-                summary = f"No hydroxide precipitate in {reagent} rules out insoluble heavy hydroxides"
-            elif "precipitate" in res_low:
-                # Simulator-aligned colors from tasks/wetlab/wetlab/colors.py
-                if "reddish brown" in res_low and "Fe+3" in ions_set:
-                    deltas["Fe+3"] = 2.6
-                elif "pale olive" in res_low and "Fe+2" in ions_set:
-                    deltas["Fe+2"] = 2.6
-                elif "dark brown" in res_low and "Ag+" in ions_set:
-                    deltas["Ag+"] = 2.4
-                elif "blue" in res_low:
-                    for ion in ("Cu+2", "Co+2"):
-                        if ion in ions_set:
-                            deltas[ion] = 2.0
-                elif "pale green" in res_low and "Ni+2" in ions_set:
-                    deltas["Ni+2"] = 2.4
-                elif "pale pink" in res_low and "Mn+2" in ions_set:
-                    deltas["Mn+2"] = 2.4
-                elif (
-                    "yellowish orange" in res_low or "orange" in res_low
-                ) and "Hg+2" in ions_set:
-                    deltas["Hg+2"] = 2.4
-                elif "black" in res_low and "Hg2+2" in ions_set:
-                    deltas["Hg2+2"] = 2.4
-                elif _has_token(r_low, "koh"):
-                    for ion in ("Mn+2", "Fe+2", "Co+2", "Ni+2", "Mg+2"):
-                        if ion in ions_set:
-                            deltas[ion] = 0.7
-                    if "Fe+3" in ions_set:
-                        deltas["Fe+3"] = 0.3
-                else:
-                    for ion in ("Al+3", "Cd+2", "Mg+2", "Pb+2", "Zn+2"):
-                        if ion in ions_set:
-                            deltas[ion] = 0.7
-                summary = f"Hydroxide precipitate in {reagent} updates cation posterior"
-        elif "cro4" in r_low or "chromate" in r_low:
-            # Chromate precipitates aligned with tasks/wetlab/wetlab/colors.py
-            if _is_negative_observation(res_low, require_no_precipitate=True):
-                for ion in ("Ag+", "Ba+2", "Pb+2", "Hg2+2"):
-                    if ion in ions_set:
-                        deltas[ion] = 0.64 * fw
-                summary = "No chromate precipitate rules out Ag+, Ba+2, Pb+2, Hg2+2"
-            elif "brick red" in res_low:
-                for ion in ("Ag+", "Hg2+2"):
-                    if ion in ions_set:
-                        deltas[ion] = 2.8
-                summary = "Brick-red chromate precipitate supports Ag+ / Hg2+2"
-            elif "reddish brown" in res_low and "Cu+2" in ions_set:
-                deltas["Cu+2"] = 2.8
-                summary = "Reddish-brown CuCrO4 supports Cu+2"
-            elif "maroon" in res_low and "Ni+2" in ions_set:
-                deltas["Ni+2"] = 2.8
-                summary = "Maroon NiCrO4 supports Ni+2"
-            elif "yellow" in res_low and "precipitate" in res_low:
-                for ion in ("Ba+2", "Ca+2", "Cd+2", "Pb+2", "Sr+2", "Zn+2"):
-                    if ion in ions_set:
-                        deltas[ion] = 1.2
-                summary = (
-                    "Yellow chromate precipitate supports Ba+2/Pb+2/Sr+2/Ca+2/Cd+2/Zn+2"
-                )
-        elif "so4" in r_low or "sulfate" in r_low:
-            if _is_negative_observation(res_low, require_no_precipitate=True):
-                for ion in ("Ba+2", "Pb+2", "Sr+2"):
-                    if ion in ions_set:
-                        deltas[ion] = 0.68 * fw
-                summary = "No sulfate precipitate rules out Ba+2, Pb+2, Sr+2"
-            elif "white" in res_low and "precipitate" in res_low:
-                for ion in ("Ba+2", "Pb+2", "Sr+2", "Ca+2"):
-                    if ion in ions_set:
-                        deltas[ion] = 1.8
-                summary = "White sulfate precipitate supports Ba+2 / Pb+2 / Sr+2 / Ca+2"
-        elif "po4" in r_low or "phosphate" in r_low:
-            if "lavender" in res_low and "Co+2" in ions_set:
-                deltas["Co+2"] = 2.8
-                summary = "Lavender Co3(PO4)2 supports Co+2"
-            elif "turquoise" in res_low and "Cu+2" in ions_set:
-                deltas["Cu+2"] = 2.8
-                summary = "Turquoise Cu3(PO4)2 supports Cu+2"
-            elif "dirty yellow" in res_low:
-                for ion in ("Ag+", "Fe+3"):
-                    if ion in ions_set:
-                        deltas[ion] = 2.0
-                summary = "Dirty-yellow phosphate precipitate supports Ag+ / Fe+3"
-            elif "pale green" in res_low and "Ni+2" in ions_set:
-                deltas["Ni+2"] = 2.4
-                summary = "Pale-green Ni3(PO4)2 supports Ni+2"
-            elif (
-                "pale pink" in res_low or "thistle" in res_low
-            ) and "Mn+2" in ions_set:
-                deltas["Mn+2"] = 2.4
-                summary = "Pink/thistle manganese phosphate supports Mn+2"
-            elif "pale yellow" in res_low and "Hg+2" in ions_set:
-                deltas["Hg+2"] = 2.4
-                summary = "Pale-yellow Hg3(PO4)2 supports Hg+2"
-        elif "(nh4)2co3" in r_low and (
-            "rosy" in res_low or "pink" in res_low or "brown" in res_low
-        ):
-            if "Mn+2" in ions_set:
-                deltas["Mn+2"] = 1.2
-            for ion in ("Fe+2", "Co+2"):
-                if ion in ions_set:
-                    deltas[ion] = -1.2
-            summary = "Rosy carbonate precipitate corroborates Mn+2"
-        elif "co3" in r_low or "carbonate" in r_low:
-            if _is_negative_observation(res_low, require_no_precipitate=True):
-                for ion in ("Ba+2", "Ca+2", "Sr+2", "Mg+2", "Pb+2", "Cd+2", "Zn+2"):
-                    if ion in ions_set:
-                        deltas[ion] = 0.52 * fw
-                summary = "No carbonate precipitate rules out alkaline-earth / Group II-III carbonates"
-            elif "turquoise" in res_low or "dark blue" in res_low:
-                if "Cu+2" in ions_set:
-                    deltas["Cu+2"] = 2.6
-                summary = "Turquoise/dark-blue copper carbonate supports Cu+2"
-            elif "pink" in res_low and "Co+2" in ions_set:
-                deltas["Co+2"] = 2.4
-                summary = "Pink CoCO3 supports Co+2"
-            elif "pale green" in res_low and "Ni+2" in ions_set:
-                deltas["Ni+2"] = 2.4
-                summary = "Pale-green NiCO3 supports Ni+2"
-            elif "pale yellow" in res_low and "Ag+" in ions_set:
-                deltas["Ag+"] = 2.2
-                summary = "Pale-yellow Ag2CO3 supports Ag+"
-            elif "yellow" in res_low and "Hg2+2" in ions_set:
-                deltas["Hg2+2"] = 2.2
-                summary = "Yellow Hg2CO3 supports Hg2+2"
-            elif "brown" in res_low and "Hg+2" in ions_set:
-                deltas["Hg+2"] = 2.2
-                summary = "Brown HgCO3 supports Hg+2"
-
+        matched = _score_wetlab_reagent(
+            reagent.lower(),
+            reagent,
+            source.lower(),
+            res_low,
+            ions_set,
+            self.falsification_weight,
+        )
+        deltas, summary = (
+            matched if matched is not None else ({}, f"Bench reaction {label}")
+        )
         return EvidenceUpdate(
             "empirical",
             deltas,
