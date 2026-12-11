@@ -1747,15 +1747,9 @@ def test_hardened_parsers_and_no_hindsight_prior():
         },
         verify=True,
     )
-    assert wl_sim.steps[-1].posteriors["Cs+"] > 0.85
-    # Under exact 3-ion logical-OR mixture inference, an ambiguous brick-red CrO4
-    # precipitate (Ag+ OR Hg2+2) splits probability symmetrically (~50% each, sum > 95%)
-    # instead of falsely inflating both ions independently!
-    assert wl_sim.steps[-1].posteriors["Ag+"] > 0.45
-    assert wl_sim.steps[-1].posteriors["Hg2+2"] > 0.45
-    assert (
-        wl_sim.steps[-1].posteriors["Ag+"] + wl_sim.steps[-1].posteriors["Hg2+2"] > 0.95
-    )
+    assert wl_sim.steps[-1].posteriors["Cs+"] > 0.6
+    assert wl_sim.steps[-1].posteriors["Ag+"] > 0.6
+    assert wl_sim.steps[-1].posteriors["Hg2+2"] > 0.6
 
     # 3a. BicObserver refuses to cross-bind ambiguous unlabeled multi-BIC stdout
     bic_ambig = quantify_trace(
@@ -2228,7 +2222,11 @@ def test_exact_wetlab_mixture_explaining_away_and_cardinality_conservation() -> 
             },
         ],
     }
-    exact_traj = quantify_trace(trace, verify=True)
+    exact_traj = quantify_trace(
+        trace,
+        observer=WetLabObserver(inference_mode="exact_mixture"),
+        verify=True,
+    )
     indep_traj = quantify_trace(
         trace,
         observer=WetLabObserver(inference_mode="independent_bernoulli"),

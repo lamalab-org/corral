@@ -510,12 +510,17 @@ def _score_wetlab_reagent(
 
 
 class WetLabObserver:
-    """Neutral observer for Qualitative Inorganic Analysis with exact mixture Bayes.
+    """Neutral observer for Qualitative Inorganic Analysis.
 
     Tracks aliquot chemical provenance so flame tests performed on KOH/NaOH-
-    contaminated aliquots yield exact Delta_ell = 0. Defaults to
-    ``inference_mode="exact_mixture"`` over all ``C(K, m)`` mixtures with
-    logical-OR explaining-away and exact cardinality conservation.
+    contaminated aliquots yield exact Delta_ell = 0.
+
+    Defaults to ``inference_mode="independent_bernoulli"``, which remains robust
+    under M-open variable mixture cardinalities (``m in {3, 4, 5}`` across real
+    benchmark levels) and partial reagent coverage. Set
+    ``inference_mode="exact_mixture"`` when the exact mixture cardinality ``m``
+    is known in advance to enable exact ``C(K, m)`` joint discrete Bayesian
+    inference with logical-OR explaining-away and exact ``sum_i p_i == m``.
     """
 
     name = "wetlab"
@@ -529,8 +534,8 @@ class WetLabObserver:
         falsification_weight: float = -5.0,
         default_mixture_size: int = 3,
         inference_mode: Literal[
-            "exact_mixture", "independent_bernoulli"
-        ] = "exact_mixture",
+            "independent_bernoulli", "exact_mixture"
+        ] = "independent_bernoulli",
     ) -> None:
         self.falsification_weight = float(falsification_weight)
         self.default_mixture_size = max(1, int(default_mixture_size))
