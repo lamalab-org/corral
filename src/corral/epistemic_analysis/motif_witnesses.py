@@ -8,11 +8,13 @@ anchor that was counted and the nodes that satisfy the motif for that anchor.
 
 from __future__ import annotations
 
-from corral.epistemic_analysis.graph import build_index, node_time
+from corral.epistemic_analysis.graph import node_time
+from corral.epistemic_analysis.pattern_scope import pattern_index
 from corral.epistemic_analysis.patterns import (
     ANTIPATTERN_NAMES,
     SUBGRAPH_NAMES,
     _has_edge,
+    _has_evidence_uptake,
     _has_informs_link,
     _neighbours,
     _nodes_of_type,
@@ -148,7 +150,7 @@ def _antipatterns(types, by_id, out, inc):
         if _related(h, "updates_to", inc) and not _related(h, "tests", out):
             found["stalled_revision"].append([h])
     for ev in Es:
-        if not linked(ev, {"informs"}, {"J", "H"}):
+        if not _has_evidence_uptake(ev, by_id, out):
             found["evidence_non_uptake"].append([ev])
         if not out.get(ev) and not inc.get(ev):
             found["disconnected_evidence"].append([ev])
@@ -199,7 +201,9 @@ def _antipatterns(types, by_id, out, inc):
             js = {n for n in context if types.get(n) == "J"}
             found["one_sided_confirmation"].append(sorted({h, *js, *support}))
 
-    if not any(e.get("relation") == "updates_to" for es in out.values() for e in es):
+    if Hs and not any(
+        e.get("relation") == "updates_to" for es in out.values() for e in es
+    ):
         found["fixed_belief_trace"].append([TRACE_LEVEL])
 
     for h in Hs:  # precommitted_test_plan, first witness per hypothesis
@@ -228,7 +232,7 @@ def _informed_by_evidence(node, types, inc):
 
 def motif_witnesses(nodes, edges):
     """Return ``(productive, breakdown)`` maps of motif name to node groups."""
-    by_id, out, inc = build_index(nodes, edges)
+    by_id, out, inc = pattern_index(nodes, edges)
     types = {nid: n.get("type") for nid, n in by_id.items()}
     productive = _subgraphs(types, by_id, out)
     breakdown = _antipatterns(types, by_id, out, inc)

@@ -845,8 +845,10 @@ def _add_agent_arguments(parser: argparse.ArgumentParser) -> None:
         "--epistemic-backend",
         choices=("motif", "graph", "direct"),
         help=(
-            "Select how epistemic feedback is generated. 'motif' (default) scores patterns "
-            "with the local models. 'graph' extracts nodes and edges. 'direct' uses the Decisions API. "
+            "Select how epistemic feedback is generated. 'graph' (default) runs "
+            "incremental multi-choice graph extraction with deterministic antipattern "
+            "matching. 'motif' scores patterns directly with the local models. "
+            "'direct' uses the Decisions API. "
             "Specifying this option also enables feedback for react and tool-calling."
         ),
     )

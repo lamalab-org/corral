@@ -12,12 +12,9 @@ from corral.epistemic_analysis.epistemic_prompts import (
     PROVENANCE_PATTERNS,
     SUBGRAPH_DESCRIPTIONS,
 )
-from corral.epistemic_analysis.graph import (
-    build_index,
-    node_time,
-    validate_support_quotes,
-)
+from corral.epistemic_analysis.graph import node_time, validate_support_quotes
 from corral.epistemic_analysis.ontology import relation_allowed
+from corral.epistemic_analysis.pattern_scope import pattern_index
 from corral.epistemic_analysis.schema import ANSWER_PROVENANCE_VERSION
 
 SUBGRAPH_NAMES = list(SUBGRAPH_DESCRIPTIONS.keys())
@@ -323,7 +320,7 @@ _SUBGRAPH_MATCHERS = {
 
 
 def detect_subgraphs_local(nodes: list, edges: list) -> dict[str, int]:
-    node_by_id, out_edges, _in = build_index(nodes, edges)
+    node_by_id, out_edges, _in = pattern_index(nodes, edges)
     node_type_map = {nid: n.get("type") for nid, n in node_by_id.items()}
     return {
         name: matcher(node_type_map, node_by_id, out_edges)
@@ -342,23 +339,19 @@ def _ap_untested_hypothesis(node_type_map, _node_by_id, out_edges, in_edges):
     return count
 
 
-def _ap_evidence_ignored(node_type_map, _node_by_id, out_edges, in_edges):
-    count = 0
-    for ev in _nodes_of_type("E", node_type_map):
-        used = any(
-            e.get("relation") == "informs"
-            and node_type_map.get(e.get("dst")) in {"J", "H"}
-            for e in out_edges.get(ev, [])
-        )
-        if not used:
-            used = any(
-                e.get("relation") == "informs"
-                and node_type_map.get(e.get("src")) in {"J", "H"}
-                for e in in_edges.get(ev, [])
-            )
-        if not used:
-            count += 1
-    return count
+def _has_evidence_uptake(evidence, nodes, out_edges):
+    return any(
+        edge.get("relation") == "informs"
+        and relation_allowed("informs", nodes[evidence], nodes[edge["dst"]])
+        for edge in out_edges.get(evidence, [])
+    )
+
+
+def _ap_evidence_ignored(node_type_map, node_by_id, out_edges, _in_edges):
+    return sum(
+        not _has_evidence_uptake(ev, node_by_id, out_edges)
+        for ev in _nodes_of_type("E", node_type_map)
+    )
 
 
 def _ap_judgment_without_evidence(node_type_map, _node_by_id, out_edges, in_edges):
@@ -474,7 +467,9 @@ def _ap_test_without_evidence(node_type_map, _node_by_id, out_edges, in_edges):
     return count
 
 
-def _ap_no_belief_revision(_node_type_map, _node_by_id, out_edges, _in_edges):
+def _ap_no_belief_revision(node_type_map, _node_by_id, out_edges, _in_edges):
+    if "H" not in node_type_map.values():
+        return 0
     has_update = any(
         e.get("relation") == "updates_to"
         for edges_list in out_edges.values()
@@ -558,12 +553,201 @@ _ANTIPATTERN_MATCHERS = {
 
 
 def detect_antipatterns_local(nodes: list, edges: list) -> dict[str, int]:
-    node_by_id, out_edges, in_edges = build_index(nodes, edges)
+    node_by_id, out_edges, in_edges = pattern_index(nodes, edges)
     node_type_map = {nid: n.get("type") for nid, n in node_by_id.items()}
     return {
         name: matcher(node_type_map, node_by_id, out_edges, in_edges)
         for name, matcher in _ANTIPATTERN_MATCHERS.items()
     }
+
+
+def _compact_witness(node: dict) -> dict:
+    text = str(node.get("text", "") or "")
+    return {
+        "node_id": node.get("node_id"),
+        "type": node.get("type"),
+        "time": node.get("time"),
+        "text": text if len(text) <= 240 else text[:237] + "...",
+    }
+
+
+def antipattern_witnesses(
+    nodes: list, edges: list, *, names: set[str] | list[str] | None = None
+) -> dict[str, list[dict]]:
+    """Return concrete graph witness nodes for matched antipatterns."""
+    node_by_id, out_edges, in_edges = pattern_index(nodes, edges)
+    node_type_map = {nid: n.get("type") for nid, n in node_by_id.items()}
+    selected = set(names) if names is not None else set(_ANTIPATTERN_MATCHERS)
+    witnesses: dict[str, list[dict]] = {}
+
+    def record(pattern_name: str, node_ids: list[str]) -> None:
+        if pattern_name not in selected or not node_ids:
+            return
+        seen: set[str] = set()
+        items = []
+        for nid in node_ids:
+            if nid in seen or nid not in node_by_id:
+                continue
+            seen.add(nid)
+            items.append(_compact_witness(node_by_id[nid]))
+            if len(items) >= 6:
+                break
+        if items:
+            witnesses[pattern_name] = items
+
+    if AP_UNTESTED_CLAIM in selected:
+        record(
+            AP_UNTESTED_CLAIM,
+            [
+                h
+                for h in _nodes_of_type("H", node_type_map)
+                if not any(
+                    e.get("relation") == "tests"
+                    for e in (*out_edges.get(h, []), *in_edges.get(h, []))
+                )
+            ],
+        )
+    if AP_EVIDENCE_NON_UPTAKE in selected:
+        record(
+            AP_EVIDENCE_NON_UPTAKE,
+            [
+                ev
+                for ev in _nodes_of_type("E", node_type_map)
+                if not _has_evidence_uptake(ev, node_by_id, out_edges)
+            ],
+        )
+    if AP_UNSUPPORTED_JUDGMENT in selected:
+        record(
+            AP_UNSUPPORTED_JUDGMENT,
+            [
+                j
+                for j in _nodes_of_type("J", node_type_map)
+                if not any(
+                    e.get("relation") == "informs"
+                    and node_type_map.get(e.get("dst")) == "E"
+                    for e in out_edges.get(j, [])
+                )
+                and not any(
+                    e.get("relation") == "informs"
+                    and node_type_map.get(e.get("src")) == "E"
+                    for e in in_edges.get(j, [])
+                )
+            ],
+        )
+    if AP_STALLED_REVISION in selected:
+        record(
+            AP_STALLED_REVISION,
+            [
+                h
+                for h in _nodes_of_type("H", node_type_map)
+                if any(e.get("relation") == "updates_to" for e in in_edges.get(h, []))
+                and not any(e.get("relation") == "tests" for e in out_edges.get(h, []))
+            ],
+        )
+    if AP_CONTRADICTION_WITHOUT_REPAIR in selected:
+        unresolved: list[str] = []
+        for nid in list(node_type_map):
+            for e in out_edges.get(nid, []):
+                if e.get("relation") != "contradicts":
+                    continue
+                dst = e.get("dst")
+                if dst is None or node_type_map.get(dst) != "H":
+                    continue
+                h_t = node_time(node_by_id.get(dst, {}))
+                resolved = any(
+                    ie.get("relation") == "updates_to"
+                    and node_type_map.get(ie.get("src")) == "H"
+                    and node_time(node_by_id.get(ie.get("src"), {})) >= h_t
+                    for ie in in_edges.get(dst, [])
+                ) or any(
+                    edge.get("relation") == "competes_with"
+                    for edge in (*out_edges.get(dst, []), *in_edges.get(dst, []))
+                )
+                if not resolved:
+                    unresolved.extend([nid, dst])
+        record(AP_CONTRADICTION_WITHOUT_REPAIR, unresolved)
+    if AP_UNINFORMATIVE_TEST in selected:
+        record(
+            AP_UNINFORMATIVE_TEST,
+            [
+                t
+                for t in _nodes_of_type("T", node_type_map)
+                if not any(
+                    e.get("relation") in ("observes", "tests")
+                    and node_type_map.get(e.get("dst")) == "E"
+                    for e in out_edges.get(t, [])
+                )
+                and not any(
+                    e.get("relation") in ("observes", "tests")
+                    and node_type_map.get(e.get("src")) == "E"
+                    for e in in_edges.get(t, [])
+                )
+            ],
+        )
+    if AP_DISCONNECTED_EVIDENCE in selected:
+        record(
+            AP_DISCONNECTED_EVIDENCE,
+            [
+                ev
+                for ev in _nodes_of_type("E", node_type_map)
+                if not out_edges.get(ev) and not in_edges.get(ev)
+            ],
+        )
+    if AP_PREMATURE_COMMITMENT in selected or AP_ONE_SIDED_CONFIRMATION in selected:
+        h_linked: list[str] = []
+        for j in _nodes_of_type("J", node_type_map):
+            if not any(
+                e.get("relation") == "informs"
+                and node_type_map.get(e.get("dst")) == "C"
+                for e in out_edges.get(j, [])
+            ):
+                continue
+            h_linked.extend(
+                e["dst"]
+                for e in out_edges.get(j, [])
+                if e.get("relation") == "informs"
+                and node_type_map.get(e.get("dst")) == "H"
+            )
+        if AP_PREMATURE_COMMITMENT in selected:
+            record(
+                AP_PREMATURE_COMMITMENT,
+                [
+                    h
+                    for h in h_linked
+                    if not any(
+                        e.get("relation") == "tests"
+                        for e in (*out_edges.get(h, []), *in_edges.get(h, []))
+                    )
+                ],
+            )
+        if AP_ONE_SIDED_CONFIRMATION in selected:
+            record(
+                AP_ONE_SIDED_CONFIRMATION,
+                [
+                    h
+                    for h in h_linked
+                    if not any(
+                        e.get("relation") == "contradicts"
+                        for e in (*out_edges.get(h, []), *in_edges.get(h, []))
+                    )
+                ],
+            )
+    if AP_PRECOMMITTED_TEST_PLAN in selected:
+        cs = _nodes_of_type("C", node_type_map)
+        es = _nodes_of_type("E", node_type_map)
+        pre_nodes: list[str] = []
+        for h in _nodes_of_type("H", node_type_map):
+            for t in _neighbours(h, "tests", "T", out_edges, node_type_map):
+                t_time = node_time(node_by_id[t])
+                for c in cs:
+                    c_time = node_time(node_by_id[c])
+                    if c_time <= t_time and any(
+                        node_time(node_by_id[ev]) > c_time for ev in es
+                    ):
+                        pre_nodes.extend([h, t, c])
+                        break
+        record(AP_PRECOMMITTED_TEST_PLAN, pre_nodes)
+    return witnesses
 
 
 def _answer_provenance_absence_limits(graph):

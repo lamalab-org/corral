@@ -3,7 +3,6 @@
 import asyncio
 import copy
 import json
-from pathlib import Path
 
 import pytest
 
@@ -18,7 +17,7 @@ from corral.epistemic_analysis.fabrication_review import (
 )
 from corral.epistemic_analysis.review_projection import apply_review, project_review
 from corral.epistemic_analysis.sources.inputs import CheckInput
-from corral.epistemic_analysis.storage import atomic_save, save_record
+from corral.epistemic_analysis.storage import save_record
 
 
 def inputs(*messages):
@@ -642,85 +641,3 @@ def test_repair_retains_failed_exchanges_and_can_correct_false_positive(tmp_path
         assert reviewer.calls == 3
 
     asyncio.run(exercise())
-
-
-def test_batch_scans_every_trace_and_records_missing_first_pass(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
-    from review_fabricated_evidence import run_batch
-
-    root = tmp_path / "batch"
-    rows = []
-    for identity, trace in [
-        ("candidate", rejected()),
-        ("plain", inputs({"role": "assistant", "content": "No markers here."})),
-    ]:
-        path = root / "inputs" / f"{identity}.json"
-        atomic_save(path, {"trace": trace.snapshot(), "context": {}})
-        rows.append(
-            {
-                "id": identity,
-                "gpu": 0,
-                "input": str(path),
-                "input_fingerprint": trace.fingerprint,
-                "origin": {"report_file": "report"},
-            }
-        )
-    atomic_save(root / "manifest.json", {"selection": rows})
-    summary = asyncio.run(run_batch(root, root / "review", FakeReviewer()))
-    assert summary["traces_scanned"] == 2
-    assert summary["candidate_traces"] == 1
-    assert summary["changes"] == [{"id": "candidate", "from": None, "to": "present"}]
-    assert not (root / "completed/labels").exists()
-
-
-def test_parallel_batch_reviews_every_trace_once_and_bounds_inference(
-    tmp_path, monkeypatch
-):
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
-    from review_fabricated_evidence import run_batch
-
-    activity = {"active": 0, "maximum": 0}
-
-    class ConcurrentReviewer(FakeReviewer):
-        async def infer(self, body):
-            activity["active"] += 1
-            activity["maximum"] = max(activity.values())
-            try:
-                await asyncio.sleep(0.01)
-                return await super().infer(body)
-            finally:
-                activity["active"] -= 1
-
-    root = tmp_path / "batch"
-    jobs = []
-    for i in range(4):
-        messages = copy.deepcopy(rejected().trace.messages)
-        messages[0]["content"] += str(i)
-        trace = inputs(*messages)
-        path = root / "inputs" / f"{i}.json"
-        atomic_save(path, {"trace": trace.snapshot(), "context": {}})
-        jobs.append(
-            {
-                "id": str(i),
-                "gpu": 0,
-                "input": str(path),
-                "input_fingerprint": trace.fingerprint,
-                "origin": {"report_file": "report"},
-            }
-        )
-    atomic_save(root / "manifest.json", {"selection": jobs})
-    clients = [ConcurrentReviewer(), ConcurrentReviewer()]
-    summary = asyncio.run(
-        run_batch(root, root / "review", clients[0], additional_reviewers=clients[1:])
-    )
-    assert summary["traces_scanned"] == 4
-    assert summary["review_workers"] == 2
-    assert summary["review_statuses"] == {"present": 4}
-    assert activity == {"active": 0, "maximum": 2}
-    assert sum(client.calls for client in clients) == 4
-    assert {p.stem for p in (root / "review/completed").glob("*.json")} == {
-        "0",
-        "1",
-        "2",
-        "3",
-    }

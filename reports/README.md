@@ -23,9 +23,9 @@ Mini versions identify subset releases, separate from the full benchmark:
 `<environment>/mini-v1/` holds Psychometrics mini-v1 (28 runs / 420 trials).
 `<environment>/mini-v2/` holds 36 runs / 540 trials for each of AFM, Corral MD,
 inference optimization, Psychometrics, resistor network, retrosynthesis,
-spectra elucidation and wetlab. AFM additionally includes two supplementary
-AI Scientist runs (30 trials), bringing its mini-v2 collection to 38 runs /
-570 trials. The [Stargazer mini-v2 collection](stargazer/mini-v2/) uses the
+spectra elucidation and wetlab. AFM additionally includes four supplementary
+AI Scientist runs (60 trials), bringing its mini-v2 collection to 40 runs /
+600 trials. The [Stargazer mini-v2 collection](stargazer/mini-v2/) uses the
 refreshed Level 1 bank and includes supplementary Epistemic Agent runs.
 Run dates and source commits belong in metadata and provenance, not collection names.
 
@@ -264,11 +264,14 @@ from the `runs.csv` files:
 ```bash
 git lfs pull --include='reports/*/full/runs.csv' --exclude=''
 python reports/scores.py [<environment> ...] [--markdown scores.md]
+python reports/scores.py --mini-v2 [<environment> ...] [--markdown scores.md]
 ```
 
-The `Scores` workflow (`.github/workflows/scores.yaml`) posts these tables on a
-pull request whenever a `runs.csv` changes, and on the `scores` label or a
-`/scores [<environment> ...]` comment. It updates its own comment in place.
+The `Scores` workflow (`.github/workflows/scores.yaml`) posts a table when a
+Full or Mini v2 `runs.csv` changes. Adding the `scores` label to a PR with a
+matching change refreshes the table, including the Mini v2 environments changed
+by that PR. A `/scores [<environment> ...]` comment requests the Full table.
+The workflow updates its own comment in place.
 
 The `Reports` workflow (`.github/workflows/reports.yaml`) runs both checks on
 every push and pull request to `report_audit` that touches `reports/`. It fails

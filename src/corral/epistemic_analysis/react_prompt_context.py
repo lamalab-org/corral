@@ -11,7 +11,6 @@ import ast
 import copy
 import hashlib
 import json
-import logging
 import sys
 import types
 from collections.abc import Mapping
@@ -20,6 +19,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from promptstore import Prompt
+
+from corral.report.logging import logger
 
 from .task_prompt_context import ENVIRONMENT_FILES
 
@@ -151,7 +152,7 @@ class PinnedAgentContext:
         ns.update(
             dataclass=dataclass,
             field=field,
-            logger=logging.getLogger(__name__),
+            logger=logger,
             default_file_tools=lambda _workspace: workspace_tools,
         )
         _execute([_definition(core, "Toolset")], ns, self.root / core_path)

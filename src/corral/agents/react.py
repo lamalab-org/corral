@@ -261,7 +261,7 @@ class ReActAgent(EpistemicSupport):
 
         for _iteration in range(iteration_limit):
             try:
-                if refresh_feedback and completed_rounds >= 2:
+                if refresh_feedback and self._should_review_turn(completed_rounds):
                     await self._before_turn(
                         session, messages, provider_messages(session.messages), usage
                     )
