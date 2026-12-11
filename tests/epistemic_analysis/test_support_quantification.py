@@ -2315,3 +2315,8 @@ def test_dof_scaled_nmr_smooth_resistor_and_md_afm_dedup() -> None:
     assert md_dup.steps[2].delta_ell != {}
     assert md_dup.steps[3].delta_ell == {}
     assert md_dup.steps[3].scale == "zero_evidence"
+
+    # 4. Unicode-expanding characters (e.g. 'İ'.lower() length 2) never crash find_nid_paths.
+    from corral.epistemic_analysis.support.observers._common import find_nid_paths
+
+    assert find_nid_paths("İ" * 50 + " /data/scan_01.nid") == ["/data/scan_01.nid"]

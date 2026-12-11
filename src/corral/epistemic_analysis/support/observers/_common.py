@@ -110,28 +110,14 @@ def numeric_close(
     return abs(a - b) <= max(abs_tol, rel_tol * max(abs(a), abs(b)))
 
 
+_NID_PATH_RE = re.compile(r"(?<![\w./\\-])[\w./\\-]{1,240}\.nid\b", re.IGNORECASE)
+
+
 def find_nid_paths(text: str) -> list[str]:
-    """Linear-time extractor for ``.nid`` paths (immune to multi-MB base64 ReDoS)."""
+    """Linear-time, Unicode-safe extractor for ``.nid`` paths (immune to base64 ReDoS)."""
     if not text or ".nid" not in text.lower():
         return []
-    low = text.lower()
-    allowed = set(
-        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./\\-:"
-    )
-    found: list[str] = []
-    pos = 0
-    while True:
-        idx = low.find(".nid", pos)
-        if idx < 0:
-            break
-        start = idx
-        while start > 0 and text[start - 1] in allowed:
-            start -= 1
-        cand = text[start : idx + 4]
-        if len(cand) > 4:
-            found.append(cand)
-        pos = idx + 4
-    return found
+    return _NID_PATH_RE.findall(text)
 
 
 def has_token(text: str, token: str) -> bool:
