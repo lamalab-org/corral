@@ -264,11 +264,14 @@ from the `runs.csv` files:
 ```bash
 git lfs pull --include='reports/*/full/runs.csv' --exclude=''
 python reports/scores.py [<environment> ...] [--markdown scores.md]
+python reports/scores.py --mini-v2 [<environment> ...] [--markdown scores.md]
 ```
 
-The `Scores` workflow (`.github/workflows/scores.yaml`) posts these tables on a
-pull request whenever a `runs.csv` changes, and on the `scores` label or a
-`/scores [<environment> ...]` comment. It updates its own comment in place.
+The `Scores` workflow (`.github/workflows/scores.yaml`) posts a table when a
+Full or Mini v2 `runs.csv` changes. Adding the `scores` label to a PR with a
+matching change refreshes the table, including the Mini v2 environments changed
+by that PR. A `/scores [<environment> ...]` comment requests the Full table.
+The workflow updates its own comment in place.
 
 The `Reports` workflow (`.github/workflows/reports.yaml`) runs both checks on
 every push and pull request to `report_audit` that touches `reports/`. It fails
