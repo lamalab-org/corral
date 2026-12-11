@@ -188,6 +188,7 @@ def aggregate_support_curves(
         for t in items:
             verdict_counts[t.verdict] = verdict_counts.get(t.verdict, 0) + 1
 
+        bw_profiles = [t.blackwell_profile() for t in items]
         summary = {
             "count": len(items),
             "mean_p_correct_final": _mean_or_none(
@@ -208,6 +209,15 @@ def aggregate_support_curves(
                 ]
             ),
             "mean_ig_final_bits": _mean_or_none([t.ig_final_bits for t in items]),
+            "mean_stage1_zero_one_gain": _mean_or_none(
+                [b["stage1_zero_one_gain"] for b in bw_profiles]
+            ),
+            "mean_stage1_brier_gain": _mean_or_none(
+                [b["stage1_brier_gain"] for b in bw_profiles]
+            ),
+            "mean_stage1_ig_per_emp": _mean_or_none(
+                [b["stage1_ig_per_emp"] for b in bw_profiles if b["empirical_count"] > 0]
+            ),
             "flat_prior_fraction": round(
                 sum(1 for t in items if t.is_flat_prior) / max(1, len(items)), 4
             ),

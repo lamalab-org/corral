@@ -534,12 +534,16 @@ class WetLabObserver:
         falsification_weight: float = -5.0,
         default_mixture_size: int = 3,
         inference_mode: Literal[
-            "independent_bernoulli", "exact_mixture"
+            "independent_bernoulli", "exact_mixture", "hierarchical_mixture"
         ] = "independent_bernoulli",
+        hierarchical_cardinalities: tuple[int, ...] = (1, 2, 3, 4, 5),
     ) -> None:
         self.falsification_weight = float(falsification_weight)
         self.default_mixture_size = max(1, int(default_mixture_size))
         self.inference_mode = inference_mode
+        self.hierarchical_cardinalities = tuple(
+            sorted({max(1, int(c)) for c in hierarchical_cardinalities})
+        )
 
     def _parse_ions(self, text: str | None, allowed: Sequence[str]) -> tuple[str, ...]:
         if not text:
@@ -576,17 +580,40 @@ class WetLabObserver:
             and k_ions > m
             and math.comb(k_ions, m) <= 20_000
         )
+        valid_cards = tuple(
+            c for c in self.hierarchical_cardinalities if 1 <= c < k_ions
+        )
+        use_hier = (
+            self.inference_mode == "hierarchical_mixture"
+            and bool(valid_cards)
+            and sum(math.comb(k_ions, c) for c in valid_cards) <= 60_000
+        )
         state: dict[str, Any] = {
             "ions": ions,
             "ion_to_idx": {ion: i for i, ion in enumerate(ions)},
             "aliquot_reagents": {},
             "use_exact_mixture": use_exact,
+            "use_hierarchical_mixture": use_hier,
             "mix_size": m,
         }
         if use_exact:
             n_mix = math.comb(k_ions, m)
             state["mix_log_w"] = np.zeros(n_mix, dtype=np.float64)
             state["mix_marginals"] = np.full(k_ions, m / k_ions, dtype=np.float64)
+        elif use_hier:
+            # Uniform hierarchical cardinality prior P(M = c) = 1 / |valid_cards|
+            # with P(S | M = c) = 1 / C(K, c), giving exact step-0 marginal mean(c)/K.
+            state["hier_cards"] = valid_cards
+            state["hier_log_w"] = {
+                c: np.full(
+                    math.comb(k_ions, c),
+                    -math.log(math.comb(k_ions, c)),
+                    dtype=np.float64,
+                )
+                for c in valid_cards
+            }
+            mean_m = sum(valid_cards) / len(valid_cards)
+            state["mix_marginals"] = np.full(k_ions, mean_m / k_ions, dtype=np.float64)
         return candidates, state
 
     def initial_mixture_size(
@@ -596,20 +623,93 @@ class WetLabObserver:
         state: Mapping[str, Any],
     ) -> int | None:
         del actions, submitted_answer, state
+        if self.inference_mode == "hierarchical_mixture" and self.hierarchical_cardinalities:
+            return round(
+                sum(self.hierarchical_cardinalities)
+                / len(self.hierarchical_cardinalities)
+            )
         return self.default_mixture_size
+
+    @staticmethod
+    def _update_mixture_block_logw(
+        log_w: np.ndarray,
+        mat: np.ndarray,
+        pos_items: Sequence[tuple[int, float]],
+        neg_items: Sequence[tuple[int, float]],
+        pos_scale: float = 2.0,
+    ) -> np.ndarray:
+        """Apply exact logical-OR positive and additive exclusion evidence to one block."""
+        out = log_w
+        if pos_items:
+            max_pos = max(w for _, w in pos_items)
+            min_pos = min(w for _, w in pos_items)
+            if len(pos_items) == 1 or (min_pos / max_pos) >= 0.70:
+                pos_contrib = np.zeros_like(out)
+                for idx, weight in pos_items:
+                    pos_contrib = np.maximum(
+                        pos_contrib, mat[:, idx] * (pos_scale * weight)
+                    )
+                out = out + pos_contrib
+            else:
+                for idx, weight in pos_items:
+                    out = out + mat[:, idx] * (pos_scale * weight)
+        for idx, weight in neg_items:
+            out = out + mat[:, idx] * weight
+        return out
+
+    def _project_hierarchical_mixture(
+        self,
+        pos_items: Sequence[tuple[int, float]],
+        neg_items: Sequence[tuple[int, float]],
+        state: dict[str, Any],
+    ) -> dict[str, float]:
+        """Exact variable-cardinality marginalization over m in hier_cards."""
+        ions: list[str] = state["ions"]
+        k_ions = len(ions)
+        cards: tuple[int, ...] = state["hier_cards"]
+        hier_log_w: dict[int, np.ndarray] = state["hier_log_w"]
+        old_marg: np.ndarray = state["mix_marginals"]
+
+        updated: dict[int, np.ndarray] = {}
+        global_max = -math.inf
+        for c in cards:
+            mat = _mixture_membership_matrix(k_ions, c)
+            lw = self._update_mixture_block_logw(hier_log_w[c], mat, pos_items, neg_items)
+            updated[c] = lw
+            bmax = float(np.max(lw))
+            if bmax > global_max:
+                global_max = bmax
+
+        num = np.zeros(k_ions, dtype=np.float64)
+        denom = 0.0
+        for c in cards:
+            mat = _mixture_membership_matrix(k_ions, c)
+            w_c = np.exp(updated[c] - global_max)
+            denom += float(np.sum(w_c))
+            num += w_c @ mat
+        new_marg = np.clip(num / (denom or 1.0), 1e-9, 1.0 - 1e-9)
+
+        old_clip = np.clip(old_marg, 1e-9, 1.0 - 1e-9)
+        diff = np.log(new_marg / (1.0 - new_marg)) - np.log(old_clip / (1.0 - old_clip))
+        state["hier_log_w"] = updated
+        state["mix_marginals"] = new_marg
+        return {
+            ions[i]: float(diff[i])
+            for i in range(k_ions)
+            if abs(float(diff[i])) > 1e-6
+        }
 
     def _project_exact_mixture(
         self, raw_deltas: Mapping[str, float], state: dict[str, Any]
     ) -> dict[str, float]:
         """Update joint mixture log-weights via logical-OR and return marginal logit deltas."""
-        if not raw_deltas or not state.get("use_exact_mixture"):
+        if not raw_deltas or (
+            not state.get("use_exact_mixture")
+            and not state.get("use_hierarchical_mixture")
+        ):
             return dict(raw_deltas)
         ions: list[str] = state["ions"]
         ion_to_idx: dict[str, int] = state["ion_to_idx"]
-        mat = _mixture_membership_matrix(len(ions), int(state["mix_size"]))
-        log_w: np.ndarray = state["mix_log_w"]
-        old_marg: np.ndarray = state["mix_marginals"]
-
         pos_items = [
             (ion_to_idx[k], v)
             for k, v in raw_deltas.items()
@@ -620,43 +720,21 @@ class WetLabObserver:
             for k, v in raw_deltas.items()
             if v < 0.0 and k in ion_to_idx
         ]
+        if state.get("use_hierarchical_mixture"):
+            return self._project_hierarchical_mixture(pos_items, neg_items, state)
 
-        # Mixture-space positive evidence scale (~2x Bernoulli surrogate) so decisive
-        # observations overcome the ln(K - m + 1) ~ 3.0 slot-competition denominator:
-        # - Equal/near-equal group weights (e.g. HCl white ppt {Ag+, Pb+2, Hg2+2},
-        #   SO4 white, red flame) combine via exact logical-OR (max over ions in S),
-        #   enabling automatic explaining-away when one ion in the group is later confirmed.
-        # - Asymmetric primary+secondary weights (e.g. "partially dissolves, stays white":
-        #   Ag+ dissolved + Pb+2 residual) combine additively as distinct sub-observations.
-        pos_scale = 2.0
-        if pos_items:
-            max_pos = max(w for _, w in pos_items)
-            min_pos = min(w for _, w in pos_items)
-            if len(pos_items) == 1 or (min_pos / max_pos) >= 0.70:
-                pos_contrib = np.zeros_like(log_w)
-                for idx, weight in pos_items:
-                    pos_contrib = np.maximum(
-                        pos_contrib, mat[:, idx] * (pos_scale * weight)
-                    )
-                log_w = log_w + pos_contrib
-            else:
-                for idx, weight in pos_items:
-                    log_w = log_w + mat[:, idx] * (pos_scale * weight)
-
-        # Exclusion evidence: every contradicted ion present in S penalizes S.
-        for idx, weight in neg_items:
-            log_w = log_w + mat[:, idx] * weight
-
+        mat = _mixture_membership_matrix(len(ions), int(state["mix_size"]))
+        old_marg: np.ndarray = state["mix_marginals"]
+        log_w = self._update_mixture_block_logw(
+            state["mix_log_w"], mat, pos_items, neg_items
+        )
         shifted = log_w - float(np.max(log_w))
         w = np.exp(shifted)
         w /= float(np.sum(w)) or 1.0
         new_marg = np.clip(w @ mat, 1e-9, 1.0 - 1e-9)
 
         old_clip = np.clip(old_marg, 1e-9, 1.0 - 1e-9)
-        old_lo = np.log(old_clip / (1.0 - old_clip))
-        new_lo = np.log(new_marg / (1.0 - new_marg))
-        diff = new_lo - old_lo
-
+        diff = np.log(new_marg / (1.0 - new_marg)) - np.log(old_clip / (1.0 - old_clip))
         state["mix_log_w"] = log_w
         state["mix_marginals"] = new_marg
         return {

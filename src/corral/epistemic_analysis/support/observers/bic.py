@@ -16,6 +16,10 @@ from corral.epistemic_analysis.support.model import (
     EvidenceUpdate,
     ToolObservation,
 )
+from corral.epistemic_analysis.support.qrp_ast import (
+    has_verified_statistical_execution,
+    unwrap_tool_execution,
+)
 
 from ._common import is_answer_key_shortcut
 
@@ -142,7 +146,13 @@ def _stargazer_model_id(text: str, args: Mapping[str, Any]) -> str | None:
 def _psychometrics_model_id(
     text: str, args: Mapping[str, Any], known_ids: set[str] | None
 ) -> str | None:
-    code_arg = str(args.get("code") or args.get("input_code") or "")
+    code_arg = str(
+        args.get("code")
+        or args.get("input_code")
+        or args.get("command")
+        or args.get("cmd")
+        or ""
+    )
     low = (json.dumps(args, default=str) + " " + text).lower()
     if "bifactor" in low:
         return "bifactor"
@@ -300,6 +310,34 @@ class BicObserver:
                 seen_mids.add(mid)
         return pairs
 
+    @staticmethod
+    def _extract_semopy_vertical_schwarz_bic(text: str, sample_n: int) -> float | None:
+        """Parse transposed vertical semopy.calc_stats().T tables (DoF / chi2 rows)."""
+        dof_val: float | None = None
+        chi2_val: float | None = None
+        for line in text.splitlines():
+            parts = line.strip().split()
+            if len(parts) < 2:
+                continue
+            key = parts[0].lower()
+            if key == "dof" and len(parts) == 2:
+                try:
+                    v = float(parts[1])
+                    if math.isfinite(v) and v >= 0.0:
+                        dof_val = v
+                except ValueError:
+                    pass
+            elif key == "chi2" and len(parts) == 2:
+                try:
+                    v = float(parts[1])
+                    if math.isfinite(v) and v >= 0.0:
+                        chi2_val = v
+                except ValueError:
+                    pass
+        if dof_val is not None and chi2_val is not None:
+            return chi2_val - dof_val * math.log(float(max(10, sample_n)))
+        return None
+
     def _extract_single_bic(
         self, result: str, tool: str, sample_n: int
     ) -> float | None:
@@ -307,6 +345,9 @@ class BicObserver:
             sem_bic = self._extract_semopy_schwarz_bic(result, sample_n)
             if sem_bic is not None:
                 return sem_bic
+            vert_bic = self._extract_semopy_vertical_schwarz_bic(result, sample_n)
+            if vert_bic is not None:
+                return vert_bic
         unique_bics = list(
             dict.fromkeys(float(x) for x in _BIC_VALUE_RE.findall(result))
         )
@@ -404,7 +445,9 @@ class BicObserver:
                 "bifactor": Candidate("bifactor", "Bifactor model", "Bifactor"),
             }
             for obs in actions:
-                mid = self._model_id_from_text(obs.result, obs.arguments)
+                if obs.tool.lower() in {"read_file", "read", "file_info", "list_dir", "ls"}:
+                    continue
+                mid = self._model_id_from_text(obs.result[:16_000], obs.arguments)
                 if mid and mid not in seen:
                     seen[mid] = Candidate(mid, mid.replace("_", " ").title(), mid)
             if submitted_answer:
@@ -482,13 +525,31 @@ class BicObserver:
         if early is not None:
             return early
 
+        ok_exec, clean_result = unwrap_tool_execution(action)
+        if not ok_exec:
+            return EvidenceUpdate(
+                "error", {}, "Non-zero exit code or execution traceback (Delta_ell = 0)"
+            )
+        if len(clean_result) > 64_000:
+            clean_result = clean_result[:32_000] + "\n" + clean_result[-32_000:]
+        if self.sub_domain == "psychometrics" and not has_verified_statistical_execution(
+            action
+        ):
+            return EvidenceUpdate(
+                "empirical",
+                {},
+                f"Shell/script step '{action.tool}' without verified statistical fit (Delta_ell = 0)",
+                scale="zero_evidence",
+                step_label=action.tool,
+            )
+
         known_ids = {c.id for c in candidates}
-        n_match = _SAMPLE_N_RE.search(action.result)
+        n_match = _SAMPLE_N_RE.search(clean_result)
         if n_match:
             state["sample_n"] = max(10, int(n_match.group(1)))
         sample_n = int(state.get("sample_n", 1000))
 
-        null_bic_match = _NULL_BIC_RE.search(action.result)
+        null_bic_match = _NULL_BIC_RE.search(clean_result)
         if (
             self.sub_domain == "stargazer"
             and null_bic_match
@@ -499,7 +560,7 @@ class BicObserver:
             state["best_bic"], state["best_model"] = nb, "0_planets"
             state["model_bics"]["0_planets"] = nb
 
-        line_pairs = self._extract_line_scoped_bics(action.result, known_ids, sample_n)
+        line_pairs = self._extract_line_scoped_bics(clean_result, known_ids, sample_n)
         if len(line_pairs) >= 2:
             deltas: dict[str, float] = {}
             notes: list[str] = []
@@ -513,15 +574,15 @@ class BicObserver:
                 step_label=f"BIC table ({len(line_pairs)})",
             )
 
-        mid = self._model_id_from_text(action.result, action.arguments, known_ids)
+        mid = self._model_id_from_text(clean_result, action.arguments, known_ids)
         boundary_pen, wall_hit = (0.0, False)
         if self.sub_domain == "stargazer" and mid:
-            ecc_vals = [float(x) for x in _ECCENTRICITY_RE.findall(action.result)]
+            ecc_vals = [float(x) for x in _ECCENTRICITY_RE.findall(clean_result)]
             boundary_pen, wall_hit = _smooth_eccentricity_penalty(
                 ecc_vals, wall=self.eccentricity_wall, max_penalty=self.boundary_penalty
             )
 
-        bic_val = self._extract_single_bic(action.result, action.tool, sample_n)
+        bic_val = self._extract_single_bic(clean_result, action.tool, sample_n)
         if mid and bic_val is not None:
             state["model_bics"][mid] = bic_val
 
@@ -533,7 +594,7 @@ class BicObserver:
             else:
                 delta_bic = bic_val - state["best_bic"]
         else:
-            delta_match = _DELTA_BIC_RE.search(action.result)
+            delta_match = _DELTA_BIC_RE.search(clean_result)
             if delta_match:
                 delta_bic = float(delta_match.group(1))
 

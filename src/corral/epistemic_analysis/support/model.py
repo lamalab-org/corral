@@ -23,7 +23,13 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from corral.epistemic_analysis.bookkeeping import TEST_KINDS
 
-from .math_core import bernoulli_log_odds, entropy_bits, softmax_log_weights
+from .math_core import (
+    bernoulli_log_odds,
+    brier_gain,
+    entropy_bits,
+    softmax_log_weights,
+    zero_one_gain,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -199,6 +205,31 @@ class SupportTrajectory:
         if self.p_submitted_final <= min(0.10, self.prior_prob):
             return "refuted_submission"
         return "ignored_evidence"
+
+    def blackwell_profile(self) -> dict[str, Any]:
+        """Blackwell (1953) two-stage experimental profile for this trajectory.
+
+        Separates Stage-1 experimental informativeness (0-1 gain, Brier quadratic
+        gain, Shannon IG, and per-call efficiency) from Stage-2 reasoning/handoff
+        garbling (``deficit_at_submit``).
+        """
+        prior_vec = list(self.steps[0].posteriors.values())
+        final_vec = list(self.final_step.posteriors.values())
+        is_multi = self.mode == "bernoulli"
+        emp_n = self.empirical_count
+        return {
+            "stage1_zero_one_gain": round(zero_one_gain(prior_vec, final_vec), 6),
+            "stage1_brier_gain": round(
+                brier_gain(prior_vec, final_vec, multi=is_multi), 6
+            ),
+            "stage1_ig_bits": round(self.ig_final_bits, 6),
+            "stage1_ig_per_emp": round(self.ig_final_bits / emp_n, 6)
+            if emp_n > 0
+            else 0.0,
+            "stage2_garbling_deficit": self.deficit_at_submit,
+            "empirical_count": emp_n,
+            "is_flat_prior": self.is_flat_prior,
+        }
 
     def curves(self) -> dict[str, list[Any]]:
         """Aligned 1-D series over t = 0..T ready for plotting or dataframe export."""

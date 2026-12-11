@@ -778,24 +778,219 @@ def gaussian_rel_log_bf(
     return -min(max_penalty, mean_nll)
 
 
+# ---------------------------------------------------------------------------
+# Blackwell (1953) convex functionals, exact Le Cam (1964) binary ROC
+# deficiency, and unbiased pass@k / pass^k reliability estimators.
+# ---------------------------------------------------------------------------
+
+
+def zero_one_gain(
+    prior_probs: Sequence[float], posterior_probs: Sequence[float]
+) -> float:
+    """Blackwell Stage-1 0-1 decision-value gain: max_i p_i(T) - max_i pi_0,i."""
+    if not prior_probs or not posterior_probs:
+        return 0.0
+    return float(max(posterior_probs) - max(prior_probs))
+
+
+def brier_gain(
+    prior_probs: Sequence[float],
+    posterior_probs: Sequence[float],
+    *,
+    multi: bool = False,
+) -> float:
+    """Blackwell Stage-1 quadratic (Brier) convex functional gain.
+
+    For categorical simplex posteriors: ``sum_i p_i(T)^2 - sum_i pi_0,i^2`` in ``[0, 1]``.
+    For independent Bernoulli mixtures (``multi=True``): mean per-slot quadratic gain
+    ``(1/K) * sum_i [(p_i^2 + (1-p_i)^2) - (pi_i^2 + (1-pi_i)^2)]``.
+    """
+    if not prior_probs or not posterior_probs:
+        return 0.0
+    if not multi:
+        return float(
+            sum(p * p for p in posterior_probs) - sum(p * p for p in prior_probs)
+        )
+    k = len(posterior_probs)
+    post_q = sum(p * p + (1.0 - p) * (1.0 - p) for p in posterior_probs) / k
+    prior_q = sum(p * p + (1.0 - p) * (1.0 - p) for p in prior_probs) / max(
+        1, len(prior_probs)
+    )
+    return float(post_q - prior_q)
+
+
+def _raw_binary_roc_points(
+    scores: Sequence[float], labels: Sequence[int | bool]
+) -> list[tuple[float, float]]:
+    """Exact tie-aware empirical (FPR, TPR) ROC points ordered from (0,0) to (1,1)."""
+    pairs = [
+        (float(s), 1 if bool(y) else 0)
+        for s, y in zip(scores, labels, strict=True)
+        if math.isfinite(float(s))
+    ]
+    n_pos = sum(y for _, y in pairs)
+    n_neg = len(pairs) - n_pos
+    if n_pos == 0 or n_neg == 0:
+        return [(0.0, 0.0), (1.0, 1.0)]
+    pairs.sort(key=lambda item: -item[0])
+    pts: list[tuple[float, float]] = [(0.0, 0.0)]
+    tp = fp = 0
+    idx = 0
+    total = len(pairs)
+    while idx < total:
+        thr = pairs[idx][0]
+        while idx < total and pairs[idx][0] == thr:
+            if pairs[idx][1] == 1:
+                tp += 1
+            else:
+                fp += 1
+            idx += 1
+        pts.append((fp / n_neg, tp / n_pos))
+    return pts
+
+
+def _upper_concave_hull(
+    points: Sequence[tuple[float, float]],
+) -> list[tuple[float, float]]:
+    """Upper concave envelope (Blackwell ROC zonotope boundary) from (0,0) to (1,1)."""
+    hull: list[tuple[float, float]] = []
+    for pt in points:
+        while len(hull) >= 2:
+            x1, y1 = hull[-2]
+            x2, y2 = hull[-1]
+            x3, y3 = pt
+            # Pop middle vertex if (x1->x2->x3) turns counter-clockwise or is collinear
+            cross = (x2 - x1) * (y3 - y1) - (y2 - y1) * (x3 - x1)
+            if cross >= -1e-12:
+                hull.pop()
+            else:
+                break
+        hull.append(pt)
+    return hull
+
+
+def binary_roc_curve(
+    scores: Sequence[float],
+    labels: Sequence[int | bool],
+    *,
+    concave_envelope: bool = True,
+) -> list[tuple[float, float]]:
+    """Return empirical binary ROC curve (optionally its upper concave Blackwell zonotope)."""
+    raw = _raw_binary_roc_points(scores, labels)
+    return _upper_concave_hull(raw) if concave_envelope else raw
+
+
+def roc_auroc(scores: Sequence[float], labels: Sequence[int | bool]) -> float:
+    """Exact tie-aware area under the empirical ROC curve (Mann-Whitney U / trapezoidal)."""
+    pts = _raw_binary_roc_points(scores, labels)
+    if len(pts) < 2:
+        return 0.5
+    area = 0.0
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:], strict=False):
+        area += (x1 - x0) * 0.5 * (y0 + y1)
+    return float(max(0.0, min(1.0, area)))
+
+
+def _eval_piecewise_linear(pts: Sequence[tuple[float, float]], x: float) -> float:
+    """Evaluate upper value of a monotone piecewise-linear curve defined on x in [0, 1]."""
+    if x <= pts[0][0] + 1e-15:
+        return max(y for px, y in pts if abs(px - pts[0][0]) <= 1e-15)
+    if x >= pts[-1][0] - 1e-15:
+        return max(y for px, y in pts if abs(px - pts[-1][0]) <= 1e-15)
+    exact_ys = [y for px, y in pts if abs(px - x) <= 1e-15]
+    if exact_ys:
+        return max(exact_ys)
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:], strict=False):
+        if x0 <= x <= x1 and (x1 - x0) > 1e-15:
+            t = (x - x0) / (x1 - x0)
+            return y0 + t * (y1 - y0)
+    return pts[-1][1]
+
+
+def le_cam_binary_deficiency(
+    scores_a: Sequence[float],
+    scores_b: Sequence[float],
+    labels: Sequence[int | bool],
+) -> float:
+    """Exact Blackwell (1953) / Le Cam (1964) binary ROC deficiency delta(E_A, E_B).
+
+    Measures how much experiment ``A`` fails to Blackwell-dominate experiment ``B``
+    on binary hypothesis testing:
+        ``delta(A, B) = sup_{alpha in [0, 1]} max(0, ROC_B(alpha) - ROC_A(alpha))``
+    where ``ROC_A`` and ``ROC_B`` are the exact upper concave ROC zonotopes.
+    ``delta(A, B) == 0.0`` iff ``A`` pointwise Blackwell-dominates ``B`` (i.e. ``B``
+    is a garbling of ``A`` for every possible binary loss function and prior).
+    """
+    hull_a = binary_roc_curve(scores_a, labels, concave_envelope=True)
+    hull_b = binary_roc_curve(scores_b, labels, concave_envelope=True)
+    # By convexity of (ROC_B - ROC_A) between breakpoints, the supremum over [0, 1]
+    # is attained at a vertex of hull_a or hull_b.
+    xs = sorted({pt[0] for pt in hull_a} | {pt[0] for pt in hull_b})
+    max_gap = 0.0
+    for alpha in xs:
+        gap = _eval_piecewise_linear(hull_b, alpha) - _eval_piecewise_linear(
+            hull_a, alpha
+        )
+        if gap > max_gap:
+            max_gap = gap
+    return float(max(0.0, min(1.0, max_gap)))
+
+
+def pass_at_k_unbiased(n: int, c: int, k: int) -> float:
+    """Exact unbiased hypergeometric pass@k estimator (Chen et al., 2021).
+
+    ``pass@k = 1 - C(n - c, k) / C(n, k)`` for ``c`` successes in ``n >= k`` trials.
+    """
+    if k <= 0:
+        raise ValueError("k must be >= 1")
+    if n < k:
+        raise ValueError(f"n ({n}) must be >= k ({k})")
+    c_clamped = max(0, min(n, int(c)))
+    if n - c_clamped < k:
+        return 1.0
+    return float(1.0 - math.comb(n - c_clamped, k) / math.comb(n, k))
+
+
+def pass_pow_k_unbiased(n: int, c: int, k: int) -> float:
+    """Exact unbiased hypergeometric pass^k reliability estimator (Yao et al., 2024).
+
+    ``pass^k = C(c, k) / C(n, k)`` for ``c`` successes in ``n >= k`` trials.
+    """
+    if k <= 0:
+        raise ValueError("k must be >= 1")
+    if n < k:
+        raise ValueError(f"n ({n}) must be >= k ({k})")
+    c_clamped = max(0, min(n, int(c)))
+    if c_clamped < k:
+        return 0.0
+    return float(math.comb(c_clamped, k) / math.comb(n, k))
+
+
 __all__ = [
     "H1Multiplet",
     "NmrComparison",
     "bernoulli_log_odds",
     "beta_binomial_log_bf",
     "bic_log_bf",
+    "binary_roc_curve",
+    "brier_gain",
     "canonical_smiles",
     "compare_nmr_spectra",
     "dp4_nmr_log_bf",
     "entropy_bits",
     "gaussian_rel_log_bf",
     "inference_opt_log_bf",
+    "le_cam_binary_deficiency",
     "nmr_peak_mae",
     "parse_c13_peaks",
     "parse_h1_multiplets",
     "parse_h1_peaks",
+    "pass_at_k_unbiased",
+    "pass_pow_k_unbiased",
+    "roc_auroc",
     "smiles_equivalence_key",
     "smiles_wl_key",
     "softmax_log_weights",
     "spectra_log_bf",
+    "zero_one_gain",
 ]

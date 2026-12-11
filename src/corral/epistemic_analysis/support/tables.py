@@ -60,6 +60,7 @@ def _clean_float(val: float | None, ndigits: int = 6) -> float | None:
 def trajectory_to_summary_row(trajectory: SupportTrajectory) -> dict[str, Any]:
     """Flatten a single ``SupportTrajectory`` into one per-trace summary row."""
     total_steps = max(0, len(trajectory.steps) - 1)
+    bw = trajectory.blackwell_profile()
     row: dict[str, Any] = {
         "trace_id": trajectory.trace_id,
         "task_id": trajectory.task_id,
@@ -84,6 +85,9 @@ def trajectory_to_summary_row(trajectory: SupportTrajectory) -> dict[str, Any]:
             trajectory.correct_minus_submitted_at_submit
         ),
         "ig_final_bits": _clean_float(trajectory.ig_final_bits),
+        "stage1_zero_one_gain": _clean_float(bw["stage1_zero_one_gain"]),
+        "stage1_brier_gain": _clean_float(bw["stage1_brier_gain"]),
+        "stage1_ig_per_emp": _clean_float(bw["stage1_ig_per_emp"]),
         "correct_resolved_via": trajectory.correct_resolved_via,
         "submitted_resolved_via": trajectory.submitted_resolved_via,
         "submitted_answer": trajectory.submitted_answer,

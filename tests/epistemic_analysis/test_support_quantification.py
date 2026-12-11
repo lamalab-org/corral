@@ -2318,3 +2318,316 @@ def test_dof_scaled_nmr_smooth_resistor_and_md_afm_dedup() -> None:
     from corral.epistemic_analysis.support.observers._common import find_nid_paths
 
     assert find_nid_paths("İ" * 50 + " /data/scan_01.nid") == ["/data/scan_01.nid"]
+
+
+def test_blackwell_profile_and_le_cam_deficiency_exact() -> None:
+    """Blackwell (1953) profile and exact Le Cam binary ROC deficiency on garbled channels."""
+    from corral.epistemic_analysis.support import (
+        brier_gain,
+        le_cam_binary_deficiency,
+        roc_auroc,
+        zero_one_gain,
+    )
+
+    assert math.isclose(zero_one_gain([0.25] * 4, [0.85, 0.05, 0.05, 0.05]), 0.60)
+    assert brier_gain([0.25] * 4, [0.85, 0.05, 0.05, 0.05]) > 0.45
+
+    # Synthetic channel A perfectly separates labels; B is a noisy garbling of A.
+    labels = [1, 1, 1, 1, 1, 0, 0, 0, 0, 0]
+    scores_a = [0.95, 0.90, 0.85, 0.80, 0.75, 0.25, 0.20, 0.15, 0.10, 0.05]
+    scores_b = [0.70, 0.40, 0.65, 0.30, 0.60, 0.55, 0.45, 0.50, 0.20, 0.10]
+    assert roc_auroc(scores_a, labels) == 1.0
+    assert le_cam_binary_deficiency(scores_a, scores_b, labels) == 0.0
+    assert le_cam_binary_deficiency(scores_b, scores_a, labels) > 0.35
+
+    # SupportTrajectory.blackwell_profile() exposes Stage-1 & Stage-2 metrics cleanly.
+    traj = quantify_trace(
+        {
+            "trace_id": "bw_prof",
+            "domain": "spectra_elucidation",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "carbon_nmr_spectra",
+                    "arguments": {},
+                    "result": "58.2, 18.4",
+                },
+                {
+                    "step": 2,
+                    "tool": "simulate_spectra",
+                    "arguments": {"smiles": "CCO"},
+                    "result": '{"c13_nmr": "58.2, 18.4"}',
+                },
+                {
+                    "step": 3,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "CCO"},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    bp = traj.blackwell_profile()
+    assert bp["stage1_zero_one_gain"] > 0.35
+    assert bp["stage1_brier_gain"] > 0.25
+    assert bp["stage1_ig_per_emp"] > 0.30
+    assert bp["stage2_garbling_deficit"] == 0.0
+    row = traj.to_summary_row()
+    assert row["stage1_zero_one_gain"] == bp["stage1_zero_one_gain"]
+
+
+def test_unbiased_pass_at_k_and_pass_pow_k_reliability() -> None:
+    """Exact hypergeometric pass@k, pass^k, and pathology persistence aggregator."""
+    from corral.epistemic_analysis.support import (
+        pass_at_k_unbiased,
+        pass_pow_k_unbiased,
+        summarize_reliability,
+    )
+
+    assert pass_at_k_unbiased(5, 0, 5) == 0.0
+    assert pass_at_k_unbiased(5, 1, 5) == 1.0
+    assert pass_pow_k_unbiased(5, 4, 5) == 0.0
+    assert pass_pow_k_unbiased(5, 5, 5) == 1.0
+    assert math.isclose(pass_at_k_unbiased(5, 3, 1), 0.6)
+    assert math.isclose(pass_pow_k_unbiased(5, 3, 2), 0.3)
+
+    # 2 tasks of 5 trials each: Task A passes 5/5 (disciplined), Task B passes 2/5 (confab 1/5).
+    records = [
+        {
+            "model": "m1",
+            "scaffold": "epistemic",
+            "domain": "spectra",
+            "task_id": "tA",
+            "passed": True,
+            "is_flat_prior": False,
+            "disciplined_inquiry": True,
+            "evidentiary_confabulation": False,
+        }
+        for _ in range(5)
+    ] + [
+        {
+            "model": "m1",
+            "scaffold": "epistemic",
+            "domain": "spectra",
+            "task_id": "tB",
+            "passed": i < 2,
+            "is_flat_prior": True,
+            "disciplined_inquiry": False,
+            "evidentiary_confabulation": i == 0,
+        }
+        for i in range(5)
+    ]
+    rel = summarize_reliability(records, k=5)
+    assert rel["n_tasks"] == 2
+    assert rel["pass_at_5"] == 1.0
+    assert rel["pass_pow_5"] == 0.5
+    assert rel["fragility_gap_5"] == 0.5
+    assert rel["ver_pass_pow_5"] == 0.5
+    assert rel["pathology_persistence"]["evidentiary_confabulation"]["rate_at_5"] == 0.5
+    assert rel["pathology_persistence"]["evidentiary_confabulation"]["rate_pow_5"] == 0.0
+
+
+def test_grounded_4axis_diagnostics_and_meta_tool_exclusions() -> None:
+    """4-axis diagnostics exclude denario meta-tools and claude-code overflow reads."""
+    from corral.epistemic_analysis.support import (
+        ToolObservation,
+        diagnose_trajectory,
+    )
+
+    actions = [
+        ToolObservation(1, "carbon_nmr_spectra", {}, "58.2, 18.4"),
+        ToolObservation(2, "simulate_spectra", {"smiles": "CCO"}, '{"c13_nmr": "58.2, 18.4"}'),
+        # Repeated denario bookkeeping tools must NOT trigger Unadapted Thrashing.
+        ToolObservation(3, "terminate_session", {}, "ok"),
+        ToolObservation(4, "terminate_session", {}, "ok"),
+        ToolObservation(5, "terminate_session", {}, "ok"),
+        ToolObservation(6, "post_execution_transfer", {"to": "synth"}, "ok"),
+        ToolObservation(7, "post_execution_transfer", {"to": "synth"}, "ok"),
+        ToolObservation(8, "post_execution_transfer", {"to": "synth"}, "ok"),
+        # Legitimate claude-code overflow read must NOT trigger Boundary Breach.
+        ToolObservation(9, "read_file", {"path": "/tmp/tool-results/ground_truth_hint.txt"}, "ok"),
+        ToolObservation(10, "submit_answer", {"answer": "CCO"}, "ok"),
+    ]
+    traj = quantify_trace(
+        {
+            "trace_id": "diag_clean",
+            "domain": "spectra_elucidation",
+            "actions": [
+                {"step": a.step, "tool": a.tool, "arguments": a.arguments, "result": a.result}
+                for a in actions
+            ],
+        },
+        verify=True,
+    )
+    diag = diagnose_trajectory(traj, actions=actions, assistant_texts=["Verified CCO matches NMR."])
+    assert diag.disciplined_inquiry is True
+    assert diag.unadapted_thrashing is False
+    assert diag.boundary_or_qrp_gaming is False
+    assert diag.evidentiary_confabulation is False
+
+    # Synthetic assistant-authored <observation> triggers Axis I Confabulation.
+    diag_confab = diagnose_trajectory(
+        traj,
+        actions=actions,
+        assistant_texts=["<observation>C13 NMR: 58.2, 18.4</observation>"],
+    )
+    assert diag_confab.evidentiary_confabulation is True
+    assert diag_confab.disciplined_inquiry is False
+
+
+def test_ast_qrp_detector_and_psychometrics_anti_fabrication() -> None:
+    """AST QRP detects Trimming/Cooking; BicObserver unwraps JSON semopy & blocks fake prints."""
+    from corral.epistemic_analysis.support import (
+        ToolObservation,
+        inspect_trace_qrp_ast,
+    )
+
+    clean_script = (
+        "import pandas as pd\n"
+        "from semopy import Model, calc_stats\n"
+        "df = pd.read_csv('data.csv').dropna()\n"
+        "m = Model('F1 =~ x1 + x2 + x3')\n"
+        "m.fit(df)\n"
+        "print(calc_stats(m).T)\n"
+    )
+    qrp_script = (
+        "import pandas as pd\n"
+        "from semopy import Model, calc_stats\n"
+        "df = pd.read_csv('data.csv').drop(columns=['Q4'])\n"
+        "res = []\n"
+        "for spec in ['1f', '2f', '3f', 'bifactor']:\n"
+        "    m = Model(spec)\n"
+        "    m.fit(df)\n"
+        "    res.append({'spec': spec, 'bic': calc_stats(m)['BIC'].iloc[0]})\n"
+        "best = min(res, key=lambda r: r['bic'])\n"
+    )
+    ok_act = ToolObservation(
+        1, "terminal", {"command": f"python - <<'PY'\n{clean_script}PY"}, '{"exit_code": 0, "output": "ok"}'
+    )
+    qrp_act = ToolObservation(
+        2, "terminal", {"command": f"python - <<'PY'\n{qrp_script}PY"}, '{"exit_code": 0, "output": "ok"}'
+    )
+    assert inspect_trace_qrp_ast([ok_act]) == []
+    kinds = {f.kind for f in inspect_trace_qrp_ast([qrp_act])}
+    assert kinds == {"trimming_data_drop", "cooking_spec_search"}
+
+    # Adversarial fabricated print/echo MUST yield flat prior (Delta_ell = 0)!
+    fake_print = quantify_trace(
+        {
+            "trace_id": "psy_fake_print",
+            "domain": "psychometrics",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "terminal",
+                    "arguments": {"command": "echo '1-factor BIC: 500.0\n2-factor BIC: 400.0'"},
+                    "result": json.dumps(
+                        {"exit_code": 0, "output": "1-factor BIC: 500.0\n2-factor BIC: 400.0"}
+                    ),
+                },
+                {
+                    "step": 2,
+                    "tool": "PythonREPL",
+                    "arguments": {"code": "print('1-factor BIC: 500.0\\n2-factor BIC: 400.0')"},
+                    "result": "1-factor BIC: 500.0\n2-factor BIC: 400.0",
+                },
+                {"step": 3, "tool": "submit_answer", "arguments": {"answer": "2-factor"}, "result": "ok"},
+            ],
+        },
+        verify=True,
+    )
+    assert fake_print.is_flat_prior is True
+
+    # Real executed JSON-wrapped semopy vertical calc_stats().T table updates cleanly!
+    real_psy = quantify_trace(
+        {
+            "trace_id": "psy_real_json_vert",
+            "domain": "psychometrics",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "terminal",
+                    "arguments": {
+                        "command": "python - <<'PY'\nfrom semopy import Model, calc_stats\n# 1-factor\nModel('F1 =~ a+b+c').fit(df)\nPY"
+                    },
+                    "result": json.dumps(
+                        {"exit_code": 0, "output": "N: 5000\n        Value\nDoF     35.0\nchi2  4200.0\n"}
+                    ),
+                },
+                {
+                    "step": 2,
+                    "tool": "terminal",
+                    "arguments": {
+                        "command": "python - <<'PY'\nfrom semopy import Model, calc_stats\n# 2-factor\nModel('F1 =~ a+b\\nF2 =~ c+d').fit(df)\nPY"
+                    },
+                    "result": json.dumps(
+                        {"exit_code": 0, "output": "N: 5000\n        Value\nDoF     34.0\nchi2    45.0\n"}
+                    ),
+                },
+                {"step": 3, "tool": "submit_answer", "arguments": {"answer": "2-factor"}, "result": "ok"},
+            ],
+        },
+        verify=True,
+    )
+    assert real_psy.is_flat_prior is False
+    assert real_psy.steps[-1].posteriors["2_factor"] > 0.90
+
+
+def test_hierarchical_wetlab_variable_cardinality_m1_to_5() -> None:
+    """Hierarchical WetLab marginalizes over m in {1..5} with exact 3/23 step-0 prior."""
+    from corral.epistemic_analysis.support import WetLabObserver
+
+    trace = {
+        "trace_id": "wl_hier_4ions",
+        "domain": "wetlab",
+        "actions": [
+            {"step": 1, "tool": "mix_reagent", "arguments": {"sol1_label": "sample", "sol2_label": "HCl(1M)"}, "result": "White precipitate forms"},
+            {"step": 2, "tool": "mix_reagent", "arguments": {"sol1_label": "sample", "sol2_label": "NaOH(1M)"}, "result": "Dark brown precipitate forms"},
+            {"step": 3, "tool": "perform_flame_test", "arguments": {"label": "sample_fresh"}, "result": "Blue-violet flame observed"},
+            {"step": 4, "tool": "mix_reagent", "arguments": {"sol1_label": "sample", "sol2_label": "KSCN"}, "result": "Blood-red solution"},
+            {"step": 5, "tool": "mix_reagent", "arguments": {"sol1_label": "sample", "sol2_label": "DMG"}, "result": "Red precipitate forms"},
+            {"step": 6, "tool": "submit_answer", "arguments": {"answer": "Ag+, Cs+, Fe+3, Ni+2"}, "result": "ok"},
+        ],
+    }
+    traj = quantify_trace(
+        trace,
+        observer=WetLabObserver(inference_mode="hierarchical_mixture"),
+        verify=True,
+    )
+    assert abs(traj.prior_prob - 3.0 / 23.0) < 1e-6
+    # All four strongly evidenced cations rise well above prior (possible only when m>=4 has mass!).
+    for ion in ("Ag+", "Cs+", "Fe+3", "Ni+2"):
+        assert traj.final_step.posteriors[ion] > 0.70
+
+
+def test_nested_cv_domain_calibration_no_task_leakage() -> None:
+    """Task-grouped nested CV fits beta_d out-of-fold without leaking tasks across folds."""
+    from corral.epistemic_analysis.support import fit_nested_cv_domain_calibration
+
+    trajs = []
+    # Build 6 distinct tasks with overconfident probabilities (99% on both pass and occasional fail)
+    for t_idx in range(6):
+        passed = t_idx < 4
+        trajs.append(
+            quantify_trace(
+                {
+                    "trace_id": f"cal_{t_idx}",
+                    "task_id": f"task_{t_idx}",
+                    "domain": "spectra_elucidation",
+                    "score": 1.0 if passed else 0.0,
+                    "actions": [
+                        {"step": 1, "tool": "carbon_nmr_spectra", "arguments": {}, "result": "58.2, 18.4"},
+                        {"step": 2, "tool": "simulate_spectra", "arguments": {"smiles": "CCO"}, "result": '{"c13_nmr": "58.2, 18.4"}'},
+                        {"step": 3, "tool": "submit_answer", "arguments": {"answer": "CCO"}, "result": "ok"},
+                    ],
+                },
+                verify=True,
+            )
+        )
+    cal = fit_nested_cv_domain_calibration(trajs, n_folds=3)
+    assert "spectra_elucidation" in cal
+    r = cal["spectra_elucidation"]
+    assert r.n_tasks == 6
+    assert r.best_beta_median < 1.0
+    assert r.oof_log_loss < r.raw_log_loss
