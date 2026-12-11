@@ -1,10 +1,9 @@
-# AFM Kimi K3.1 Pro / ReAct Level 2 reruns — review only
+# AFM Kimi K3.1 Pro / ReAct Level 2 rerun sources
 
-Raw, uncompressed reports for tasks 5, 6 and 10. These runs are for review
-and are excluded from the canonical full and mini-v2 indexes. No trials have
-been substituted, merged or rescored. Original reports and launcher metadata
-are byte-identical to the supplied files; provenance records SHA-256 hashes.
-Langfuse exports have not been verified.
+Raw reports for tasks 5, 6, and 10. All 15 trials feed the
+[canonical Mini v2 report](../../mini-v2/level_2/react__kimi-k3.1-pro/).
+The original reports and launcher metadata are byte-identical to the supplied
+files. Provenance records SHA-256 hashes. Langfuse exports have not been verified.
 
 | Run | Trials | Passes | Terminal errors |
 |---|---:|---:|---:|
