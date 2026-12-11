@@ -46,6 +46,7 @@ from .extract import (
 )
 from .math_core import (
     beta_binomial_log_bf,
+    gaussian_rel_log_bf,
     inference_opt_log_bf,
     smiles_equivalence_key,
     smiles_wl_key,
@@ -114,6 +115,7 @@ __all__ = [
     "dp4_nmr_log_bf",
     "export_support_tables",
     "extract_actions",
+    "gaussian_rel_log_bf",
     "get_domain_observer",
     "inference_opt_log_bf",
     "nmr_peak_mae",

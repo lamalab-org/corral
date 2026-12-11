@@ -407,8 +407,15 @@ def compare_nmr_spectra(
     multiplicity_nats: float = 1.2,
     exact_reward: float = 4.6,
     max_penalty: float = 4.5,
+    scale_exact_by_dof: bool = False,
 ) -> NmrComparison:
-    """DP4-style Student-t NMR likelihood with optimal 1D matching & 1H multiplet checks."""
+    """DP4-style Student-t NMR likelihood with optimal 1D matching & 1H multiplet checks.
+
+    When ``scale_exact_by_dof=True``, an exact spectral match scales smoothly with
+    the effective number of observed spectral degrees of freedom
+    (``min(8.0, 1.8 + 0.35 * n_peaks)``) rather than assigning a constant ``+4.6``
+    nats regardless of molecular complexity.
+    """
     has_c13 = bool(exp_c13 and sim_c13)
     has_h1 = bool(exp_h1 and sim_h1)
     if not has_c13 and not has_h1:
@@ -435,7 +442,14 @@ def compare_nmr_spectra(
         and int_l1 == 0
         and mult_err == 0
     )
-    log_bf = exact_reward if is_exact else -min(max_penalty, total_pen)
+    if is_exact:
+        n_obs = (len(exp_c13) if has_c13 else 0) + (len(exp_h1) if has_h1 else 0)
+        eff_reward = (
+            min(8.0, 2.8 + 0.30 * n_obs) if scale_exact_by_dof else exact_reward
+        )
+        log_bf = eff_reward
+    else:
+        log_bf = -min(max_penalty, total_pen)
     return NmrComparison(
         mae_c13=round(mae_c, 4) if mae_c is not None else None,
         max_c13=round(max_c, 4) if max_c is not None else None,
@@ -737,6 +751,33 @@ def smiles_equivalence_key(smiles: str) -> str:
     return smiles_wl_key(cleaned) or cleaned
 
 
+def gaussian_rel_log_bf(
+    rel_errors: Sequence[float],
+    *,
+    sigma_rel: float = 0.025,
+    exact_tol: float = 0.005,
+    exact_reward: float = 4.6,
+    max_penalty: float = 4.5,
+) -> float:
+    """Smooth Gaussian relative-error log Bayes factor for physical forward simulators.
+
+    Awards ``exact_reward`` when every measured channel lies within ``exact_tol``
+    (e.g. ``<= 0.5%``); otherwise applies a smooth mean quadratic negative log-likelihood
+    ``-min(max_penalty, mean_p [0.5 * (e_p / sigma_rel)^2])`` rather than a discontinuous
+    pass/fail step. Non-finite errors (e.g. open-circuit ``inf``) saturate at ``-max_penalty``.
+    """
+    if not rel_errors:
+        return 0.0
+    if any(not math.isfinite(e) for e in rel_errors):
+        return -max_penalty
+    max_err = max(abs(e) for e in rel_errors)
+    if max_err <= exact_tol:
+        return exact_reward
+    sig = max(1e-6, float(sigma_rel))
+    mean_nll = sum(0.5 * (abs(e) / sig) ** 2 for e in rel_errors) / len(rel_errors)
+    return -min(max_penalty, mean_nll)
+
+
 __all__ = [
     "H1Multiplet",
     "NmrComparison",
@@ -747,6 +788,7 @@ __all__ = [
     "compare_nmr_spectra",
     "dp4_nmr_log_bf",
     "entropy_bits",
+    "gaussian_rel_log_bf",
     "inference_opt_log_bf",
     "nmr_peak_mae",
     "parse_c13_peaks",

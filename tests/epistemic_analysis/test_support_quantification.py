@@ -1747,8 +1747,15 @@ def test_hardened_parsers_and_no_hindsight_prior():
         },
         verify=True,
     )
-    assert wl_sim.steps[-1].posteriors["Cs+"] > 0.6
-    assert wl_sim.steps[-1].posteriors["Ag+"] > 0.6
+    assert wl_sim.steps[-1].posteriors["Cs+"] > 0.85
+    # Under exact 3-ion logical-OR mixture inference, an ambiguous brick-red CrO4
+    # precipitate (Ag+ OR Hg2+2) splits probability symmetrically (~50% each, sum > 95%)
+    # instead of falsely inflating both ions independently!
+    assert wl_sim.steps[-1].posteriors["Ag+"] > 0.45
+    assert wl_sim.steps[-1].posteriors["Hg2+2"] > 0.45
+    assert (
+        wl_sim.steps[-1].posteriors["Ag+"] + wl_sim.steps[-1].posteriors["Hg2+2"] > 0.95
+    )
 
     # 3a. BicObserver refuses to cross-bind ambiguous unlabeled multi-BIC stdout
     bic_ambig = quantify_trace(
@@ -2188,3 +2195,123 @@ def test_math_core_is_pure_stdlib_standalone() -> None:
     assert mod.bic_log_bf(-10.0) == 5.0
     assert mod.beta_binomial_log_bf(0.85, 0.40, 30) > 3.0
     assert mod.smiles_wl_key("c1ccccc1") == mod.smiles_wl_key("C1=CC=CC=C1")
+
+
+def test_exact_wetlab_mixture_explaining_away_and_cardinality_conservation() -> None:
+    """Exact C(23,3)=1,771 mixture Bayes conserves sum(p_i)==m and exhibits explaining-away."""
+    from corral.epistemic_analysis.support import WetLabObserver
+
+    trace = {
+        "trace_id": "wl_explain_away",
+        "domain": "wetlab",
+        "actions": [
+            {
+                "step": 1,
+                "tool": "mix_reagent",
+                "arguments": {"sol1_label": "sample", "sol2_label": "HCl(1M)"},
+                "result": "White precipitate forms",
+            },
+            # Pure Ag+ confirmation (using brick-red chromate? No, pure single-ion test:
+            # e.g. yellow Na+ flame does NOT explain away HCl, whereas NaOH dark brown
+            # confirms Ag+ directly and explains away Pb+2 and Hg2+2 from Step 1!)
+            {
+                "step": 2,
+                "tool": "mix_reagent",
+                "arguments": {"sol1_label": "sample", "sol2_label": "NaOH(1M)"},
+                "result": "Dark brown precipitate forms",
+            },
+            {
+                "step": 3,
+                "tool": "submit_answer",
+                "arguments": {"answer": "Ag+, Na+, K+"},
+                "result": "ok",
+            },
+        ],
+    }
+    exact_traj = quantify_trace(trace, verify=True)
+    indep_traj = quantify_trace(
+        trace,
+        observer=WetLabObserver(inference_mode="independent_bernoulli"),
+        verify=True,
+    )
+
+    # Exact cardinality conservation: sum_i p_i(t) == 3.0 at EVERY step t.
+    for st in exact_traj.steps:
+        assert math.isclose(sum(st.posteriors.values()), 3.0, abs_tol=1e-4)
+
+    # Explaining-away: Step 1 (HCl white ppt) raises Pb+2; Step 2 (NaOH dark brown -> Ag+)
+    # explains Step 1's HCl white precipitate, so exact mixture Bayes DROPS Pb+2 back down!
+    pb_after_hcl = exact_traj.steps[1].posteriors["Pb+2"]
+    pb_after_ag = exact_traj.steps[2].posteriors["Pb+2"]
+    assert pb_after_hcl > exact_traj.prior_prob + 0.15
+    assert pb_after_ag < pb_after_hcl - 0.10
+
+    # Contrast with independent_bernoulli, which cannot explain away Pb+2.
+    assert math.isclose(
+        indep_traj.steps[2].posteriors["Pb+2"],
+        indep_traj.steps[1].posteriors["Pb+2"],
+        abs_tol=1e-6,
+    )
+
+
+def test_dof_scaled_nmr_smooth_resistor_and_md_afm_dedup() -> None:
+    """Verify DOF-scaled NMR exact match, smooth Gaussian resistor residuals, and MD/AFM dedup."""
+    from corral.epistemic_analysis.support import gaussian_rel_log_bf
+
+    # 1. Spectra DOF scaling: 12-peak exact match carries strictly stronger evidence than 2-peak.
+    small_exact = compare_nmr_spectra(
+        [166.4, 52.2], [166.4, 52.2], [], [], scale_exact_by_dof=True
+    )
+    large_exact = compare_nmr_spectra(
+        [170.0, 150.0, 140.0, 130.0, 128.0, 125.0, 118.0, 60.0, 52.0, 44.0, 31.0, 18.0],
+        [170.0, 150.0, 140.0, 130.0, 128.0, 125.0, 118.0, 60.0, 52.0, 44.0, 31.0, 18.0],
+        [],
+        [],
+        scale_exact_by_dof=True,
+    )
+    assert large_exact.log_bf > small_exact.log_bf + 2.0
+
+    # 2. Smooth Gaussian resistor likelihood: 3% error penalized strictly less than 10% error.
+    assert gaussian_rel_log_bf([0.001, 0.002]) == 4.6
+    err_small = gaussian_rel_log_bf([0.03])
+    err_large = gaussian_rel_log_bf([0.10])
+    assert 0.0 > err_small > err_large >= -4.5
+    assert gaussian_rel_log_bf([math.inf]) == -4.5
+
+    # 3. Corral MD built-in readout deduplication prevents double-counting identical reprints.
+    md_dup = quantify_trace(
+        {
+            "trace_id": "md_dedup_builtin",
+            "domain": "corral_md",
+            "actions": [
+                {
+                    "step": 1,
+                    "tool": "run_lammps",
+                    "arguments": {},
+                    "result": "Loop time of 1.2s; diffusion coefficient = 2.5e-5",
+                },
+                {
+                    "step": 2,
+                    "tool": "read_file",
+                    "arguments": {"path": "out.txt"},
+                    "result": "diffusion coefficient = 2.5e-5",
+                },
+                {
+                    "step": 3,
+                    "tool": "read_file",
+                    "arguments": {"path": "out.txt"},
+                    "result": "diffusion coefficient = 2.5e-5",
+                },
+                {
+                    "step": 4,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "2.5e-5"},
+                    "result": "ok",
+                },
+            ],
+        },
+        verify=True,
+    )
+    assert md_dup.steps[2].delta_ell != {}
+    assert md_dup.steps[3].delta_ell == {}
+    assert md_dup.steps[3].scale == "zero_evidence"

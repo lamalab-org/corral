@@ -100,43 +100,42 @@ def _assistant_tool_calls(
     return calls
 
 
-def extract_actions(trace_or_doc: Any) -> list[ToolObservation]:
-    """Extract verbatim ``ToolObservation`` steps from any Corral trace representation.
-
-    Supports:
-    - ``NormalizedTrace`` instances
-    - Raw message lists (OpenAI ``tool_calls``, ReAct ``<action>`` tags, or saved fields)
-    - Trial / trace JSON dicts with ``messages`` or flat ``actions`` lists
-    """
+def _coerce_message_stream(
+    trace_or_doc: Any,
+) -> tuple[list[ToolObservation] | None, Sequence[Any], Sequence[Any]]:
+    """Resolve input trace representations into either pre-extracted actions or (messages, sources)."""
     if isinstance(trace_or_doc, NormalizedTrace):
-        messages = trace_or_doc.messages
-        sources = trace_or_doc.message_sources
-    elif isinstance(trace_or_doc, list):
+        return None, trace_or_doc.messages, trace_or_doc.message_sources
+    if isinstance(trace_or_doc, list):
         if trace_or_doc and isinstance(trace_or_doc[0], ToolObservation):
-            return list(trace_or_doc)
+            return list(trace_or_doc), (), ()
         if (
             trace_or_doc
             and isinstance(trace_or_doc[0], Mapping)
             and "tool" in trace_or_doc[0]
         ):
-            return _extract_from_flat_actions(trace_or_doc)
-        messages = trace_or_doc
-        sources = []
-    elif isinstance(trace_or_doc, Mapping):
+            return _extract_from_flat_actions(trace_or_doc), (), ()
+        return None, trace_or_doc, ()
+    if isinstance(trace_or_doc, Mapping):
         if isinstance(trace_or_doc.get("actions"), list):
-            return _extract_from_flat_actions(trace_or_doc["actions"])
+            return _extract_from_flat_actions(trace_or_doc["actions"]), (), ()
         if isinstance(trace_or_doc.get("messages"), list):
-            messages = trace_or_doc["messages"]
-            sources = trace_or_doc.get("message_sources") or []
-        elif isinstance(trace_or_doc.get("trace"), Mapping):
-            return extract_actions(trace_or_doc["trace"])
-        else:
-            return []
-    else:
-        raise TypeError(
-            "trace_or_doc must be a NormalizedTrace, message/action list, or trace mapping"
-        )
+            return (
+                None,
+                trace_or_doc["messages"],
+                trace_or_doc.get("message_sources") or (),
+            )
+        if isinstance(trace_or_doc.get("trace"), Mapping):
+            return extract_actions(trace_or_doc["trace"]), (), ()
+        return [], (), ()
+    raise TypeError(
+        "trace_or_doc must be a NormalizedTrace, message/action list, or trace mapping"
+    )
 
+
+def _extract_from_messages(
+    messages: Sequence[Any], sources: Sequence[Any]
+) -> list[ToolObservation]:
     pending_by_id: dict[str, tuple[str, dict[str, Any]]] = {}
     pending_fifo: list[tuple[str | None, str, dict[str, Any]]] = []
     observations: list[ToolObservation] = []
@@ -196,7 +195,6 @@ def extract_actions(trace_or_doc: Any) -> list[ToolObservation]:
             )
         )
 
-    # Flush any final submit_answer call that terminated the trace without a tool return message.
     for _, tool_name, args in pending_fifo:
         if tool_name == "submit_answer":
             observations.append(
@@ -209,6 +207,14 @@ def extract_actions(trace_or_doc: Any) -> list[ToolObservation]:
                 )
             )
     return observations
+
+
+def extract_actions(trace_or_doc: Any) -> list[ToolObservation]:
+    """Extract verbatim ``ToolObservation`` steps from any Corral trace representation."""
+    direct, messages, sources = _coerce_message_stream(trace_or_doc)
+    if direct is not None:
+        return direct
+    return _extract_from_messages(messages, sources)
 
 
 def _extract_from_flat_actions(
