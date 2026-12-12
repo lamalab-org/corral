@@ -12,6 +12,7 @@ import hashlib
 import math
 import re
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -886,7 +887,7 @@ def roc_auroc(scores: Sequence[float], labels: Sequence[int | bool]) -> float:
     if len(pts) < 2:
         return 0.5
     area = 0.0
-    for (x0, y0), (x1, y1) in zip(pts, pts[1:], strict=False):
+    for (x0, y0), (x1, y1) in pairwise(pts):
         area += (x1 - x0) * 0.5 * (y0 + y1)
     return float(max(0.0, min(1.0, area)))
 
@@ -900,7 +901,7 @@ def _eval_piecewise_linear(pts: Sequence[tuple[float, float]], x: float) -> floa
     exact_ys = [y for px, y in pts if abs(px - x) <= 1e-15]
     if exact_ys:
         return max(exact_ys)
-    for (x0, y0), (x1, y1) in zip(pts, pts[1:], strict=False):
+    for (x0, y0), (x1, y1) in pairwise(pts):
         if x0 <= x <= x1 and (x1 - x0) > 1e-15:
             t = (x - x0) / (x1 - x0)
             return y0 + t * (y1 - y0)

@@ -623,7 +623,10 @@ class WetLabObserver:
         state: Mapping[str, Any],
     ) -> int | None:
         del actions, submitted_answer, state
-        if self.inference_mode == "hierarchical_mixture" and self.hierarchical_cardinalities:
+        if (
+            self.inference_mode == "hierarchical_mixture"
+            and self.hierarchical_cardinalities
+        ):
             return round(
                 sum(self.hierarchical_cardinalities)
                 / len(self.hierarchical_cardinalities)
@@ -674,7 +677,9 @@ class WetLabObserver:
         global_max = -math.inf
         for c in cards:
             mat = _mixture_membership_matrix(k_ions, c)
-            lw = self._update_mixture_block_logw(hier_log_w[c], mat, pos_items, neg_items)
+            lw = self._update_mixture_block_logw(
+                hier_log_w[c], mat, pos_items, neg_items
+            )
             updated[c] = lw
             bmax = float(np.max(lw))
             if bmax > global_max:
@@ -694,9 +699,7 @@ class WetLabObserver:
         state["hier_log_w"] = updated
         state["mix_marginals"] = new_marg
         return {
-            ions[i]: float(diff[i])
-            for i in range(k_ions)
-            if abs(float(diff[i])) > 1e-6
+            ions[i]: float(diff[i]) for i in range(k_ions) if abs(float(diff[i])) > 1e-6
         }
 
     def _project_exact_mixture(

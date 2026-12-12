@@ -445,7 +445,13 @@ class BicObserver:
                 "bifactor": Candidate("bifactor", "Bifactor model", "Bifactor"),
             }
             for obs in actions:
-                if obs.tool.lower() in {"read_file", "read", "file_info", "list_dir", "ls"}:
+                if obs.tool.lower() in {
+                    "read_file",
+                    "read",
+                    "file_info",
+                    "list_dir",
+                    "ls",
+                }:
                     continue
                 mid = self._model_id_from_text(obs.result[:16_000], obs.arguments)
                 if mid and mid not in seen:
@@ -532,8 +538,9 @@ class BicObserver:
             )
         if len(clean_result) > 64_000:
             clean_result = clean_result[:32_000] + "\n" + clean_result[-32_000:]
-        if self.sub_domain == "psychometrics" and not has_verified_statistical_execution(
-            action
+        if (
+            self.sub_domain == "psychometrics"
+            and not has_verified_statistical_execution(action)
         ):
             return EvidenceUpdate(
                 "empirical",

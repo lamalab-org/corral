@@ -150,7 +150,10 @@ def unwrap_tool_execution(action: ToolObservation) -> tuple[bool, str]:
                 return True, str(out)
         except Exception:
             pass
-    if "Traceback (most recent call last):" in raw[:32_000] or "Traceback (most recent call last):" in raw[-16_000:]:
+    if (
+        "Traceback (most recent call last):" in raw[:32_000]
+        or "Traceback (most recent call last):" in raw[-16_000:]
+    ):
         return False, ""
     return True, raw
 
@@ -216,7 +219,9 @@ def _is_print_only_ast(tree: ast.AST) -> bool:
     if _imported_roots(tree) & _STAT_MODULES:
         return False
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
-    return bool(calls) and all(_call_name(c).lower() in _PRINT_ONLY_CALLS for c in calls)
+    return bool(calls) and all(
+        _call_name(c).lower() in _PRINT_ONLY_CALLS for c in calls
+    )
 
 
 def _safe_ast_parse(src: str) -> ast.AST | None:
@@ -254,7 +259,9 @@ def has_verified_statistical_execution(action: ToolObservation) -> bool:
                 return True
         if parsed_any:
             return False
-    cmd = str(action.arguments.get("command") or action.arguments.get("cmd") or "").strip()
+    cmd = str(
+        action.arguments.get("command") or action.arguments.get("cmd") or ""
+    ).strip()
     if not cmd:
         return True
     return not (_SHELL_PRINT_CMD_RE.match(cmd) and not re.search(r"\bpython3?\b", cmd))
@@ -372,7 +379,11 @@ def _loop_is_spec_sweep(loop_node: ast.For) -> bool:
         return True
     if isinstance(it, ast.List | ast.Tuple | ast.Set) and len(it.elts) >= 3:
         return True
-    return isinstance(it, ast.Call) and _call_name(it).lower() in {"items", "values", "keys"}
+    return isinstance(it, ast.Call) and _call_name(it).lower() in {
+        "items",
+        "values",
+        "keys",
+    }
 
 
 def _detect_cooking_in_ast(tree: ast.AST) -> str | None:
@@ -381,9 +392,7 @@ def _detect_cooking_in_ast(tree: ast.AST) -> str | None:
     for node in ast.walk(tree):
         if isinstance(node, ast.For) and _loop_is_spec_sweep(node):
             sub_calls = {
-                _call_name(n).lower()
-                for n in ast.walk(node)
-                if isinstance(n, ast.Call)
+                _call_name(n).lower() for n in ast.walk(node) if isinstance(n, ast.Call)
             }
             if sub_calls & _FIT_CALL_NAMES:
                 has_fit_loop = True
@@ -430,9 +439,7 @@ def inspect_action_qrp_ast(action: ToolObservation) -> list[QrpAstFinding]:
             if cook:
                 seen_kinds.add("cooking_spec_search")
                 findings.append(
-                    QrpAstFinding(
-                        action.step, action.tool, "cooking_spec_search", cook
-                    )
+                    QrpAstFinding(action.step, action.tool, "cooking_spec_search", cook)
                 )
     return findings
 

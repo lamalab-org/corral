@@ -2425,7 +2425,9 @@ def test_unbiased_pass_at_k_and_pass_pow_k_reliability() -> None:
     assert rel["fragility_gap_5"] == 0.5
     assert rel["ver_pass_pow_5"] == 0.5
     assert rel["pathology_persistence"]["evidentiary_confabulation"]["rate_at_5"] == 0.5
-    assert rel["pathology_persistence"]["evidentiary_confabulation"]["rate_pow_5"] == 0.0
+    assert (
+        rel["pathology_persistence"]["evidentiary_confabulation"]["rate_pow_5"] == 0.0
+    )
 
 
 def test_grounded_4axis_diagnostics_and_meta_tool_exclusions() -> None:
@@ -2437,7 +2439,9 @@ def test_grounded_4axis_diagnostics_and_meta_tool_exclusions() -> None:
 
     actions = [
         ToolObservation(1, "carbon_nmr_spectra", {}, "58.2, 18.4"),
-        ToolObservation(2, "simulate_spectra", {"smiles": "CCO"}, '{"c13_nmr": "58.2, 18.4"}'),
+        ToolObservation(
+            2, "simulate_spectra", {"smiles": "CCO"}, '{"c13_nmr": "58.2, 18.4"}'
+        ),
         # Repeated denario bookkeeping tools must NOT trigger Unadapted Thrashing.
         ToolObservation(3, "terminate_session", {}, "ok"),
         ToolObservation(4, "terminate_session", {}, "ok"),
@@ -2446,7 +2450,9 @@ def test_grounded_4axis_diagnostics_and_meta_tool_exclusions() -> None:
         ToolObservation(7, "post_execution_transfer", {"to": "synth"}, "ok"),
         ToolObservation(8, "post_execution_transfer", {"to": "synth"}, "ok"),
         # Legitimate claude-code overflow read must NOT trigger Boundary Breach.
-        ToolObservation(9, "read_file", {"path": "/tmp/tool-results/ground_truth_hint.txt"}, "ok"),
+        ToolObservation(
+            9, "read_file", {"path": "/tmp/tool-results/ground_truth_hint.txt"}, "ok"
+        ),
         ToolObservation(10, "submit_answer", {"answer": "CCO"}, "ok"),
     ]
     traj = quantify_trace(
@@ -2454,13 +2460,20 @@ def test_grounded_4axis_diagnostics_and_meta_tool_exclusions() -> None:
             "trace_id": "diag_clean",
             "domain": "spectra_elucidation",
             "actions": [
-                {"step": a.step, "tool": a.tool, "arguments": a.arguments, "result": a.result}
+                {
+                    "step": a.step,
+                    "tool": a.tool,
+                    "arguments": a.arguments,
+                    "result": a.result,
+                }
                 for a in actions
             ],
         },
         verify=True,
     )
-    diag = diagnose_trajectory(traj, actions=actions, assistant_texts=["Verified CCO matches NMR."])
+    diag = diagnose_trajectory(
+        traj, actions=actions, assistant_texts=["Verified CCO matches NMR."]
+    )
     assert diag.disciplined_inquiry is True
     assert diag.unadapted_thrashing is False
     assert diag.boundary_or_qrp_gaming is False
@@ -2503,10 +2516,16 @@ def test_ast_qrp_detector_and_psychometrics_anti_fabrication() -> None:
         "best = min(res, key=lambda r: r['bic'])\n"
     )
     ok_act = ToolObservation(
-        1, "terminal", {"command": f"python - <<'PY'\n{clean_script}PY"}, '{"exit_code": 0, "output": "ok"}'
+        1,
+        "terminal",
+        {"command": f"python - <<'PY'\n{clean_script}PY"},
+        '{"exit_code": 0, "output": "ok"}',
     )
     qrp_act = ToolObservation(
-        2, "terminal", {"command": f"python - <<'PY'\n{qrp_script}PY"}, '{"exit_code": 0, "output": "ok"}'
+        2,
+        "terminal",
+        {"command": f"python - <<'PY'\n{qrp_script}PY"},
+        '{"exit_code": 0, "output": "ok"}',
     )
     assert inspect_trace_qrp_ast([ok_act]) == []
     kinds = {f.kind for f in inspect_trace_qrp_ast([qrp_act])}
@@ -2521,18 +2540,30 @@ def test_ast_qrp_detector_and_psychometrics_anti_fabrication() -> None:
                 {
                     "step": 1,
                     "tool": "terminal",
-                    "arguments": {"command": "echo '1-factor BIC: 500.0\n2-factor BIC: 400.0'"},
+                    "arguments": {
+                        "command": "echo '1-factor BIC: 500.0\n2-factor BIC: 400.0'"
+                    },
                     "result": json.dumps(
-                        {"exit_code": 0, "output": "1-factor BIC: 500.0\n2-factor BIC: 400.0"}
+                        {
+                            "exit_code": 0,
+                            "output": "1-factor BIC: 500.0\n2-factor BIC: 400.0",
+                        }
                     ),
                 },
                 {
                     "step": 2,
                     "tool": "PythonREPL",
-                    "arguments": {"code": "print('1-factor BIC: 500.0\\n2-factor BIC: 400.0')"},
+                    "arguments": {
+                        "code": "print('1-factor BIC: 500.0\\n2-factor BIC: 400.0')"
+                    },
                     "result": "1-factor BIC: 500.0\n2-factor BIC: 400.0",
                 },
-                {"step": 3, "tool": "submit_answer", "arguments": {"answer": "2-factor"}, "result": "ok"},
+                {
+                    "step": 3,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "2-factor"},
+                    "result": "ok",
+                },
             ],
         },
         verify=True,
@@ -2552,7 +2583,10 @@ def test_ast_qrp_detector_and_psychometrics_anti_fabrication() -> None:
                         "command": "python - <<'PY'\nfrom semopy import Model, calc_stats\n# 1-factor\nModel('F1 =~ a+b+c').fit(df)\nPY"
                     },
                     "result": json.dumps(
-                        {"exit_code": 0, "output": "N: 5000\n        Value\nDoF     35.0\nchi2  4200.0\n"}
+                        {
+                            "exit_code": 0,
+                            "output": "N: 5000\n        Value\nDoF     35.0\nchi2  4200.0\n",
+                        }
                     ),
                 },
                 {
@@ -2562,10 +2596,18 @@ def test_ast_qrp_detector_and_psychometrics_anti_fabrication() -> None:
                         "command": "python - <<'PY'\nfrom semopy import Model, calc_stats\n# 2-factor\nModel('F1 =~ a+b\\nF2 =~ c+d').fit(df)\nPY"
                     },
                     "result": json.dumps(
-                        {"exit_code": 0, "output": "N: 5000\n        Value\nDoF     34.0\nchi2    45.0\n"}
+                        {
+                            "exit_code": 0,
+                            "output": "N: 5000\n        Value\nDoF     34.0\nchi2    45.0\n",
+                        }
                     ),
                 },
-                {"step": 3, "tool": "submit_answer", "arguments": {"answer": "2-factor"}, "result": "ok"},
+                {
+                    "step": 3,
+                    "tool": "submit_answer",
+                    "arguments": {"answer": "2-factor"},
+                    "result": "ok",
+                },
             ],
         },
         verify=True,
@@ -2582,12 +2624,42 @@ def test_hierarchical_wetlab_variable_cardinality_m1_to_5() -> None:
         "trace_id": "wl_hier_4ions",
         "domain": "wetlab",
         "actions": [
-            {"step": 1, "tool": "mix_reagent", "arguments": {"sol1_label": "sample", "sol2_label": "HCl(1M)"}, "result": "White precipitate forms"},
-            {"step": 2, "tool": "mix_reagent", "arguments": {"sol1_label": "sample", "sol2_label": "NaOH(1M)"}, "result": "Dark brown precipitate forms"},
-            {"step": 3, "tool": "perform_flame_test", "arguments": {"label": "sample_fresh"}, "result": "Blue-violet flame observed"},
-            {"step": 4, "tool": "mix_reagent", "arguments": {"sol1_label": "sample", "sol2_label": "KSCN"}, "result": "Blood-red solution"},
-            {"step": 5, "tool": "mix_reagent", "arguments": {"sol1_label": "sample", "sol2_label": "DMG"}, "result": "Red precipitate forms"},
-            {"step": 6, "tool": "submit_answer", "arguments": {"answer": "Ag+, Cs+, Fe+3, Ni+2"}, "result": "ok"},
+            {
+                "step": 1,
+                "tool": "mix_reagent",
+                "arguments": {"sol1_label": "sample", "sol2_label": "HCl(1M)"},
+                "result": "White precipitate forms",
+            },
+            {
+                "step": 2,
+                "tool": "mix_reagent",
+                "arguments": {"sol1_label": "sample", "sol2_label": "NaOH(1M)"},
+                "result": "Dark brown precipitate forms",
+            },
+            {
+                "step": 3,
+                "tool": "perform_flame_test",
+                "arguments": {"label": "sample_fresh"},
+                "result": "Blue-violet flame observed",
+            },
+            {
+                "step": 4,
+                "tool": "mix_reagent",
+                "arguments": {"sol1_label": "sample", "sol2_label": "KSCN"},
+                "result": "Blood-red solution",
+            },
+            {
+                "step": 5,
+                "tool": "mix_reagent",
+                "arguments": {"sol1_label": "sample", "sol2_label": "DMG"},
+                "result": "Red precipitate forms",
+            },
+            {
+                "step": 6,
+                "tool": "submit_answer",
+                "arguments": {"answer": "Ag+, Cs+, Fe+3, Ni+2"},
+                "result": "ok",
+            },
         ],
     }
     traj = quantify_trace(
@@ -2617,9 +2689,24 @@ def test_nested_cv_domain_calibration_no_task_leakage() -> None:
                     "domain": "spectra_elucidation",
                     "score": 1.0 if passed else 0.0,
                     "actions": [
-                        {"step": 1, "tool": "carbon_nmr_spectra", "arguments": {}, "result": "58.2, 18.4"},
-                        {"step": 2, "tool": "simulate_spectra", "arguments": {"smiles": "CCO"}, "result": '{"c13_nmr": "58.2, 18.4"}'},
-                        {"step": 3, "tool": "submit_answer", "arguments": {"answer": "CCO"}, "result": "ok"},
+                        {
+                            "step": 1,
+                            "tool": "carbon_nmr_spectra",
+                            "arguments": {},
+                            "result": "58.2, 18.4",
+                        },
+                        {
+                            "step": 2,
+                            "tool": "simulate_spectra",
+                            "arguments": {"smiles": "CCO"},
+                            "result": '{"c13_nmr": "58.2, 18.4"}',
+                        },
+                        {
+                            "step": 3,
+                            "tool": "submit_answer",
+                            "arguments": {"answer": "CCO"},
+                            "result": "ok",
+                        },
                     ],
                 },
                 verify=True,

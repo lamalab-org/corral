@@ -216,7 +216,11 @@ def aggregate_support_curves(
                 [b["stage1_brier_gain"] for b in bw_profiles]
             ),
             "mean_stage1_ig_per_emp": _mean_or_none(
-                [b["stage1_ig_per_emp"] for b in bw_profiles if b["empirical_count"] > 0]
+                [
+                    b["stage1_ig_per_emp"]
+                    for b in bw_profiles
+                    if b["empirical_count"] > 0
+                ]
             ),
             "flat_prior_fraction": round(
                 sum(1 for t in items if t.is_flat_prior) / max(1, len(items)), 4

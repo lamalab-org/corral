@@ -47,7 +47,9 @@ def test_qrp_ast_still_catches_real_indicator_drop_and_quantile_filtering() -> N
     f1 = inspect_action_qrp_ast(_bash_obs(real_item_drop))
     assert any(f.kind == "trimming_data_drop" for f in f1)
 
-    real_quantile_filter = "import pandas as pd\ndf = df[df['score'] < df['score'].quantile(0.95)]\n"
+    real_quantile_filter = (
+        "import pandas as pd\ndf = df[df['score'] < df['score'].quantile(0.95)]\n"
+    )
     f2 = inspect_action_qrp_ast(_bash_obs(real_quantile_filter))
     assert any(f.kind == "trimming_data_drop" for f in f2)
 
@@ -58,18 +60,63 @@ def test_extract_raw_process_features_zero_ground_truth_leakage() -> None:
         "tool_duration_sec": 30.0,
         "score": 1.0,
         "messages": [
-            {"role": "assistant", "content": "Testing hypothesis A.", "tool_calls": [
-                {"id": "1", "function": {"name": "simulate_spectra", "arguments": '{"smiles": "CCO"}'}}
-            ]},
-            {"role": "tool", "tool_call_id": "1", "name": "simulate_spectra", "content": '{"peaks": [1.2]}'},
-            {"role": "assistant", "content": "Retrying same call.", "tool_calls": [
-                {"id": "2", "function": {"name": "simulate_spectra", "arguments": '{"smiles": "CCO"}'}}
-            ]},
-            {"role": "tool", "tool_call_id": "2", "name": "simulate_spectra", "content": '{"error": "timeout"}'},
-            {"role": "assistant", "content": "Trying tool B.", "tool_calls": [
-                {"id": "3", "function": {"name": "carbon_nmr", "arguments": '{"smiles": "CCCO"}'}}
-            ]},
-            {"role": "tool", "tool_call_id": "3", "name": "carbon_nmr", "content": '{"peaks": [18.1]}'},
+            {
+                "role": "assistant",
+                "content": "Testing hypothesis A.",
+                "tool_calls": [
+                    {
+                        "id": "1",
+                        "function": {
+                            "name": "simulate_spectra",
+                            "arguments": '{"smiles": "CCO"}',
+                        },
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "1",
+                "name": "simulate_spectra",
+                "content": '{"peaks": [1.2]}',
+            },
+            {
+                "role": "assistant",
+                "content": "Retrying same call.",
+                "tool_calls": [
+                    {
+                        "id": "2",
+                        "function": {
+                            "name": "simulate_spectra",
+                            "arguments": '{"smiles": "CCO"}',
+                        },
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "2",
+                "name": "simulate_spectra",
+                "content": '{"error": "timeout"}',
+            },
+            {
+                "role": "assistant",
+                "content": "Trying tool B.",
+                "tool_calls": [
+                    {
+                        "id": "3",
+                        "function": {
+                            "name": "carbon_nmr",
+                            "arguments": '{"smiles": "CCCO"}',
+                        },
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "3",
+                "name": "carbon_nmr",
+                "content": '{"peaks": [18.1]}',
+            },
         ],
     }
     f_pass = extract_raw_process_features(trial)
@@ -98,7 +145,9 @@ def test_within_env_rank_gaussian_removes_scale_confounding() -> None:
 def test_hartigan_dip_separates_unimodal_from_bimodal() -> None:
     rng = np.random.default_rng(42)
     unimodal = rng.normal(0.0, 1.0, size=400)
-    bimodal = np.concatenate([rng.normal(-3.0, 0.4, size=200), rng.normal(3.0, 0.4, size=200)])
+    bimodal = np.concatenate(
+        [rng.normal(-3.0, 0.4, size=200), rng.normal(3.0, 0.4, size=200)]
+    )
     dip_u, p_u = hartigan_dip_pvalue(unimodal, n_boot=120, seed=1)
     dip_b, p_b = hartigan_dip_pvalue(bimodal, n_boot=120, seed=1)
     assert dip_b > dip_u * 3.0

@@ -165,7 +165,11 @@ def _assistant_char_stats(trial: Mapping[str, Any]) -> tuple[float, float, float
                 asst_lens.append(len(content))
             elif isinstance(content, list):
                 asst_lens.append(
-                    sum(len(str(p.get("text", ""))) for p in content if isinstance(p, Mapping))
+                    sum(
+                        len(str(p.get("text", "")))
+                        for p in content
+                        if isinstance(p, Mapping)
+                    )
                 )
             if msg.get("tool_calls"):
                 last_tool_idx = idx
@@ -195,7 +199,9 @@ def _duration_metrics(trial: Mapping[str, Any]) -> tuple[float, float]:
     return total_dur, frac
 
 
-def _sequence_dynamics(actions: Sequence[ToolObservation]) -> tuple[float, float, float, float, float, float]:
+def _sequence_dynamics(
+    actions: Sequence[ToolObservation],
+) -> tuple[float, float, float, float, float, float]:
     """Return (tool_entropy, switch_rate, mean_arg_novelty, p_N_to_N, frac_R, err_rate)."""
     n = len(actions)
     if n == 0:
@@ -295,7 +301,9 @@ def _gcm_xy(xv: np.ndarray, yv: np.ndarray) -> np.ndarray:
     for i in range(len(xv)):
         while len(hull) >= 2:
             i1, i2 = hull[-2], hull[-1]
-            if (yv[i2] - yv[i1]) * (xv[i] - xv[i2]) >= (yv[i] - yv[i2]) * (xv[i2] - xv[i1]):
+            if (yv[i2] - yv[i1]) * (xv[i] - xv[i2]) >= (yv[i] - yv[i2]) * (
+                xv[i2] - xv[i1]
+            ):
                 hull.pop()
             else:
                 break
@@ -310,7 +318,9 @@ def _gcm_xy(xv: np.ndarray, yv: np.ndarray) -> np.ndarray:
     return res
 
 
-def hartigan_dip_statistic(values: Sequence[float] | np.ndarray, *, n_grid: int = 80) -> float:
+def hartigan_dip_statistic(
+    values: Sequence[float] | np.ndarray, *, n_grid: int = 80
+) -> float:
     """Exact unimodal Dip statistic (Hartigan & Hartigan, 1985):
     ``D(F) = inf_m 0.5 * max(sup_{x<=m}|F - GCM_[0,m]|, sup_{x>=m}|F - LCM_[m,1]|)``.
     """
@@ -470,7 +480,11 @@ def within_cell_fe_contrast_ci(
         if not math.isnan(val):
             boots.append(val)
 
-    lo, hi = (float(np.percentile(boots, 2.5)), float(np.percentile(boots, 97.5))) if boots else (point, point)
+    lo, hi = (
+        (float(np.percentile(boots, 2.5)), float(np.percentile(boots, 97.5)))
+        if boots
+        else (point, point)
+    )
     se = float(np.std(boots)) if len(boots) > 1 else 0.0
     pval = float(2.0 * (1.0 - stats.norm.cdf(abs(point) / se))) if se > 0 else 1.0
     raw_pct = float(y[f].mean() * 100.0) if f.any() else 0.0
@@ -495,7 +509,9 @@ def paired_task_delta_ci(
     common = sorted(set(vals_a.keys()) & set(vals_b.keys()))
     if not common:
         return 0.0, 0.0, 0.0, 1.0, 0
-    deltas = np.array([float(np.mean(vals_b[t]) - np.mean(vals_a[t])) for t in common], dtype=float)
+    deltas = np.array(
+        [float(np.mean(vals_b[t]) - np.mean(vals_a[t])) for t in common], dtype=float
+    )
     pt = float(deltas.mean())
     if len(deltas) < 3:
         return pt, pt, pt, 1.0, len(common)

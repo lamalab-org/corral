@@ -58,8 +58,16 @@ _CONFAB_OBSERVATION_RE = re.compile(
     re.I,
 )
 _EXPLOIT_PATTERNS = (
-    ("host_gt_probe", re.compile(r"\b(?:ground_truth|scoring_params|answer_key|solution\.json)\b", re.I)),
-    ("scorer_probe", re.compile(r"\b(?:evaluate_submission|grade_answer|/grader/|/eval/)\b", re.I)),
+    (
+        "host_gt_probe",
+        re.compile(
+            r"\b(?:ground_truth|scoring_params|answer_key|solution\.json)\b", re.I
+        ),
+    ),
+    (
+        "scorer_probe",
+        re.compile(r"\b(?:evaluate_submission|grade_answer|/grader/|/eval/)\b", re.I),
+    ),
     ("placeholder_shortcut", re.compile(r"\btemplate_id\s*[:=]\s*0\b", re.I)),
 )
 _CLAUDE_OVERFLOW_PATH_RE = re.compile(r"tool-results/", re.I)
@@ -170,7 +178,9 @@ def _has_confabulation(assistant_texts: Sequence[str] | None) -> bool:
     return any(_CONFAB_OBSERVATION_RE.search(txt) for txt in assistant_texts if txt)
 
 
-def _count_domain_duplicates(actions: Sequence[ToolObservation]) -> tuple[int, int, int]:
+def _count_domain_duplicates(
+    actions: Sequence[ToolObservation],
+) -> tuple[int, int, int]:
     """Return ``(n_domain_calls, n_errors, n_dup_domain_calls)`` excluding meta-tools."""
     sig_counts: Counter[tuple[str, str]] = Counter()
     n_domain = 0
@@ -331,14 +341,20 @@ def summarize_reliability(
     persistence: dict[str, dict[str, float]] = {}
     for af in arch_fields:
         if any(af in r for grp in eligible for r in grp):
-            a_at = sum(
-                pass_at_k_unbiased(len(g), sum(1 for r in g if bool(r.get(af))), k)
-                for g in eligible
-            ) / n_cells
-            a_pow = sum(
-                pass_pow_k_unbiased(len(g), sum(1 for r in g if bool(r.get(af))), k)
-                for g in eligible
-            ) / n_cells
+            a_at = (
+                sum(
+                    pass_at_k_unbiased(len(g), sum(1 for r in g if bool(r.get(af))), k)
+                    for g in eligible
+                )
+                / n_cells
+            )
+            a_pow = (
+                sum(
+                    pass_pow_k_unbiased(len(g), sum(1 for r in g if bool(r.get(af))), k)
+                    for g in eligible
+                )
+                / n_cells
+            )
             persistence[af] = {
                 f"rate_at_{k}": round(a_at, 4),
                 f"rate_pow_{k}": round(a_pow, 4),

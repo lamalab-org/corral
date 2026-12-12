@@ -70,7 +70,9 @@ class DomainCalibrationResult:
         }
 
 
-def temper_submitted_probability(trajectory: SupportTrajectory, beta: float) -> float | None:
+def temper_submitted_probability(
+    trajectory: SupportTrajectory, beta: float
+) -> float | None:
     """Exact closed-form re-tempering of final P_S(T) at inverse temperature ``beta``."""
     if trajectory.p_submitted_final is None or not trajectory.submitted_ids:
         return None
@@ -144,9 +146,7 @@ def expected_calibration_error(
 def _deterministic_task_folds(task_ids: Sequence[str], n_folds: int) -> dict[str, int]:
     uniq = sorted(set(task_ids))
     # Deterministic hash sort avoids alphabetical level ordering bias
-    ordered = sorted(
-        uniq, key=lambda t: hashlib.sha1(t.encode("utf-8")).hexdigest()
-    )
+    ordered = sorted(uniq, key=lambda t: hashlib.sha1(t.encode("utf-8")).hexdigest())
     k = max(2, min(n_folds, len(ordered)))
     return {tid: idx % k for idx, tid in enumerate(ordered)}
 
@@ -181,10 +181,7 @@ def fit_nested_cv_domain_calibration(
 
         # Precompute tempered probabilities for every beta on the grid
         grid_probs: dict[float, list[float]] = {
-            b: [
-                float(temper_submitted_probability(t, b) or 0.0)
-                for t in items
-            ]
+            b: [float(temper_submitted_probability(t, b) or 0.0) for t in items]
             for b in beta_grid
         }
 
