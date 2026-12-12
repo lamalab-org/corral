@@ -1,5 +1,12 @@
 """Shared test fixtures and mock classes for agent tests."""
 
+import os
+
+# LiteLLM downloads its model cost map when imported and, offline, retries in a
+# background thread that the OpenRouter tests' network guard then catches. Use
+# the bundled map instead; this must run before anything imports LiteLLM.
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
 from contextlib import AsyncExitStack
 from typing import Any
 
