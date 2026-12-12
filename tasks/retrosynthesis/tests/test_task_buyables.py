@@ -1,13 +1,22 @@
 """Regression tests for task-leaf coverage and level-3 price budgets."""
 
 import json
+import os
 import runpy
+from contextlib import closing
 from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 
+import psycopg2
 import pytest
-from retrosynthesis.price_db import lookup_prices
-from retrosynthesis.score import collect_leaf_molecules
+from retrosynthesis import retrosynthesis_utils
+from retrosynthesis.price_db import canonicalize_smiles, lookup_prices
+from retrosynthesis.score import (
+    collect_leaf_molecules,
+    score_final,
+    score_final_without_price,
+)
+from retrosynthesis.tools import verify_step
 
 ENVIRONMENTS = Path(__file__).parents[1] / "environments"
 
@@ -27,6 +36,58 @@ def test_all_reference_route_leaves_are_buyable(task_number):
     prices = lookup_prices(leaves)
 
     assert all(prices[smiles] is not None for smiles in leaves)
+
+
+@pytest.mark.parametrize("task_number", range(1, 11))
+def test_catalog_templates_reproduce_reference_route(task_number, monkeypatch):
+    dsn = os.getenv("RETRO_TEST_DB_DSN")
+    if not dsn:
+        pytest.skip("Set RETRO_TEST_DB_DSN to test the restored catalog")
+
+    def connect():
+        conn = psycopg2.connect(dsn)
+        conn.set_session(readonly=True)
+        return conn
+
+    monkeypatch.setattr(retrosynthesis_utils, "get_production_connection", connect)
+    route = _task(ENVIRONMENTS / "level_2" / "tasks_json" / f"make_{task_number}.json")[
+        "output"
+    ][0]["target"]
+    level_3 = _task(ENVIRONMENTS / "level_3" / "tasks_json" / f"make_{task_number}.json")[
+        "output"
+    ][0]["target"]
+
+    with closing(connect()) as conn, conn.cursor() as cur:
+        pending = [route]
+        while pending:
+            product = pending.pop()
+            for step in product.get("children", []):
+                template_id = step["template_id"]
+                cur.execute(
+                    """SELECT mol_from_smiles(%s) @> product_qmol
+                       FROM reactions WHERE reaction_id = %s""",
+                    (product["smiles"], template_id),
+                )
+                assert cur.fetchone() == (True,), template_id
+                outcomes = retrosynthesis_utils.apply_template_retro(
+                    product["smiles"], str(template_id)
+                )
+                expected = sorted(
+                    canonicalize_smiles(node["smiles"]) for node in step["children"]
+                )
+                assert any(
+                    sorted(map(canonicalize_smiles, outcome)) == expected
+                    for outcome in outcomes
+                ), template_id
+                assert verify_step.execute(
+                    molecule_smiles=product["smiles"],
+                    template_id=str(template_id),
+                    precursors=[node["smiles"] for node in step["children"]],
+                ) == "True", template_id
+                pending.extend(step["children"])
+
+    assert score_final_without_price(route, route) == 1
+    assert score_final(route, level_3) == 1
 
 
 @pytest.mark.parametrize("task_number", [1, 2, 3, 4, 9, 10])

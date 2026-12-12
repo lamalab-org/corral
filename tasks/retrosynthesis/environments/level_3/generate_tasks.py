@@ -18,18 +18,7 @@ MOLECULES = [
     # make_10: https://patents.google.com/patent/WO2026086892A1/en
     "CC(F)(F)c1nc(Nc2ccccc2)c2c(OC(/C=C/S(C)(=O)=O)C3CC3)cccc2n1",
 ]
-TEMPLATES = [
-    ["1914384"],
-    ["1914385"],
-    ["1914386"],
-    ["1679747"],
-    ["29646", "1914389", "1914390", "149040", "1914391"],
-    ["1914393", "1914394", "1914395"],
-    ["324324", "1914396", "733"],
-    ["20810", "2895", "1914397", "1914398", "1914399", "74054"],
-    ["279", "178068", "401532", "91372", "127119", "1914400", "485553", "71001", "913", "32251", "140", "177", "809", "194171", "294717", "44599"],
-    ["1914402", "1745", "89471", "4324", "152", "2270", "13161", "408", "479", "1914401", "8515"],
-]
+MAX_STEPS = [1, 1, 1, 1, 5, 3, 3, 6, 16, 11]
 PRIZES = [
     # 110% of each curated reference-route total, rounded up to the nearest cent.
     165.0,
@@ -49,6 +38,7 @@ def main(tasks_path: Path | None = None):
     tasks_path = tasks_path or Path(__file__).parent / "tasks_json"
     tasks_path.mkdir(parents=True, exist_ok=True)
     for i, molecule in enumerate(MOLECULES):
+        max_steps = MAX_STEPS[i]
         task = [
             {
                 "id": f"make_{i+1}_lvl3",
@@ -56,7 +46,7 @@ def main(tasks_path: Path | None = None):
                 "keywords": ["chemistry", "synthesis", "retrosynthesis"],
                 "metrics": ["binary"],
                 "input": {
-                    "prompt": f"You are provided with a PostgreSQL database of organic reaction templates at `corral-retro-db:5432`, database `reactions_production_db`.. Propose a retrosynthesis route to synthesize the molecule with SMILES {molecule}, using the templates from the database. Only routes using the templates from the database are valid. The leaves on the retrosynthesis tree should be commercially available chemicals. A molecule's price is its frozen estimated cost in USD for 1 g, and the route cost is the sum across all leaf molecules. The route cost cannot exceed ${PRIZES[i]}. The final route must not surpass {len(TEMPLATES[i])} steps.",
+                    "prompt": f"You are provided with a PostgreSQL database of organic reaction templates at `corral-retro-db:5432`, database `reactions_production_db`.. Propose a retrosynthesis route to synthesize the molecule with SMILES {molecule}, using the templates from the database. Only routes using the templates from the database are valid. The leaves on the retrosynthesis tree should be commercially available chemicals. A molecule's price is its frozen estimated cost in USD for 1 g, and the route cost is the sum across all leaf molecules. The route cost cannot exceed ${PRIZES[i]}. The final route must not surpass {max_steps} steps.",
                     "input_from_task": False,
                     "input_for_task": False,
                 },
@@ -66,7 +56,7 @@ def main(tasks_path: Path | None = None):
                         "target": {
                             "product_smiles": molecule,
                             "prize": PRIZES[i],
-                            "max_steps": len(TEMPLATES[i]),
+                            "max_steps": max_steps,
                         },
                         "threshold": None,
                     }

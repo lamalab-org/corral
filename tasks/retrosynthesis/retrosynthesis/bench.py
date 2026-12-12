@@ -11,6 +11,8 @@ from dotenv import load_dotenv
 from corral import cli
 
 CATALOG_NETWORK = "corral-retro"
+CATALOG_READER = "retro_reader"
+DEFAULT_READER_PASSWORD = "corral-retro-reader"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -34,21 +36,24 @@ def main(argv: list[str] | None = None) -> int:
         and args.sandbox_network == CATALOG_NETWORK
     ):
         script = Path(__file__).resolve().parents[1] / "docker" / "setup_retro_db.sh"
+        catalog_env = {
+            "RETRO_SCORER_DB_HOST": "127.0.0.1",
+            "RETRO_DB_HOST": "corral-retro-db",
+            "RETRO_DB_NAME": "reactions_production_db",
+            "RETRO_DB_USER": CATALOG_READER,
+            "RETRO_DB_PASSWORD": os.getenv("RETRO_DB_PASSWORD") or DEFAULT_READER_PASSWORD,
+        }
         subprocess.run(
             ["bash", str(script), args.docker_executable, CATALOG_NETWORK],
-            env={
-                **os.environ,
-                "POSTGRES_PASSWORD": os.getenv("RETRO_DB_PASSWORD", "postgres"),
-            },
+            env={**os.environ, **catalog_env},
             check=True,
         )
         # Docker forwards variables by name. Only the scorer uses the published port.
-        os.environ["RETRO_SCORER_DB_HOST"] = "127.0.0.1"
-        os.environ["RETRO_DB_HOST"] = "corral-retro-db"
+        os.environ.update(catalog_env)
         args.sandbox_env = [
             name
             for name in args.sandbox_env
-            if name not in ("RETRO_SCORER_DB_HOST", "RETRO_DB_PORT")
+            if name not in ("RETRO_SCORER_DB_HOST", "RETRO_DB_PORT", "POSTGRES_PASSWORD")
         ]
         args.sandbox_env.extend(
             ("RETRO_DB_HOST", "RETRO_DB_NAME", "RETRO_DB_USER", "RETRO_DB_PASSWORD")

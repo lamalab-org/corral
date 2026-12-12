@@ -1,5 +1,4 @@
 import json
-import re
 from typing import Any
 
 from rdkit import Chem
@@ -7,7 +6,6 @@ from rdkit.Chem import AllChem, rdDeprotect
 from retrosynthesis.constants import FUNCTIONAL_GROUPS, PG
 from retrosynthesis.retrosynthesis_utils import (
     _is_buyable,
-    apply_template_forward,
     apply_template_retro,
     check_price,
     get_functional_groups,
@@ -131,8 +129,8 @@ def apply_template(
 
     [CONTEXTUAL] How this tool works:
     - The function takes a SMILES string representing the target molecule and a template ID as inputs.
-    - It applies the retrosynthetic template associated with the given ID to the molecule using the `rxnutils` package.
-    - If the template is successfully applied, it returns a list of SMILES strings representing the precursor molecules.
+    - It applies the catalog's retrosynthetic SMARTS to the molecule using `rxnutils`.
+    - Each outcome contains the SMILES of a complete precursor set.
     - If the template cannot be applied (e.g., due to incompatibility with the molecule structure), it returns an empty list.
     [/CONTEXTUAL]
 
@@ -186,7 +184,7 @@ def apply_template(
     [LIMITATIONS] Known limitations:
     - The function relies on the availability and correctness of the retrosynthetic templates. If the template database is incomplete or contains errors, the results may be affected.
     - The function may not handle all edge cases in chemical structures, such as unusual bonding patterns or rare functional groups.
-    - The accuracy of the retrosynthetic predictions is dependent on the quality of the underlying reaction templates and algorithms used in the `rxnutils` package.
+    - The accuracy of the retrosynthetic predictions depends on the underlying reaction templates and their application by `rxnutils`.
     [/LIMITATIONS]
     """
     mol = Chem.MolFromSmiles(molecule_smiles)
@@ -203,26 +201,24 @@ def apply_template(
 @tool(trusted=True)
 def verify_step(molecule_smiles: str, template_id: str, precursors: list[str]) -> bool:
     """
-    [BRIEF] Checks whether the predicted product matches the target's connectivity, ignoring stereochemistry. This check can fail for intramolecular reactions. [/BRIEF]
+    [BRIEF] Checks whether the proposed precursors match a complete outcome of applying a retrosynthetic template to the target. [/BRIEF]
 
-    [DETAILED] This function checks whether applying a given retrosynthetic template to a set of precursor molecules results in the target molecule.
-    It is used to validate retrosynthetic steps in a synthesis route. [/DETAILED]
+    [DETAILED] The template is applied to the target molecule. The proposed precursors must match one complete outcome by molecular connectivity and multiplicity. [/DETAILED]
 
     [PROCEDURAL] When to use this tool:
     - When you have a proposed retrosynthetic step and want to confirm its validity.
     - When validating a synthesis route to ensure each step correctly leads to the intended product. [/PROCEDURAL]
 
     [WORKFLOW_INTEGRATION] Typical workflow integration:
-    1. [PREREQUISITE] Identify the rethrosynthetic template to use and use `apply_template` to generate the precursors. [/PREREQUISITE]
-    2. [CURRENT] Use `verify_step` to check if the precursors lead to the target molecule when the template is applied. [/CURRENT]
+    1. [PREREQUISITE] Identify the retrosynthetic template and use `apply_template` to generate the precursors. [/PREREQUISITE]
+    2. [CURRENT] Use `verify_step` to check the proposed precursors against the template outcomes. [/CURRENT]
     3. [FOLLOW_UP] If the step is valid, proceed with the next steps in the synthesis route. If invalid, reconsider the choice of precursors or template. [/FOLLOW_UP]
     [/WORKFLOW_INTEGRATION]
 
     [CONTEXTUAL] How this tool works:
     - The function takes a target molecule in SMILES format, a retrosynthetic template, and a list of precursor SMILES strings.
-    - It applies the retrosynthetic template to the precursors to generate a product.
-    - It then compares the generated product to the target molecule to determine if they match.
-    - If the generated product matches the target molecule, the function returns True, indicating a valid retrosynthetic step. Otherwise, it returns False. [/CONTEXTUAL]
+    - It applies the template to the target to generate possible precursor sets.
+    - It returns True if the supplied precursors match one of those sets. [/CONTEXTUAL]
 
     [SYNTACTICAL] Usage examples:
     [
@@ -240,7 +236,7 @@ def verify_step(molecule_smiles: str, template_id: str, precursors: list[str]) -
 
         template_id (str):
             [ARGS_BRIEF] Numeric catalog template ID or retrosynthetic SMARTS. [/ARGS_BRIEF]
-            [ARGS_DETAILED] Pass the numeric ID returned by the template catalog, or the template's retrosynthetic SMARTS in product>>precursors orientation. A SMARTS template is reversed for this forward validation. Synthesis route submissions still require catalog template IDs. [/ARGS_DETAILED]
+            [ARGS_DETAILED] Pass the numeric ID returned by the template catalog, or the template's retrosynthetic SMARTS in product>>precursors orientation. Synthesis route submissions require catalog template IDs. [/ARGS_DETAILED]
             [ARGS_SYNTACTICAL] Numeric ID string or valid retrosynthetic SMARTS string [/ARGS_SYNTACTICAL]
             [ARGS_EXAMPLES] "123", "[C:1][O:2]>>[C:1].[O:2]" [/ARGS_EXAMPLES]
 
@@ -253,15 +249,15 @@ def verify_step(molecule_smiles: str, template_id: str, precursors: list[str]) -
     Returns:
         bool:
             [RETURNS_BRIEF] True if the retrosynthetic step is valid, False otherwise. [/RETURNS_BRIEF]
-            [RETURNS_DETAILED] The function returns True if applying the retrosynthetic template to the provided precursors results in the target molecule. If the generated product does not match the target molecule, it returns False. [/RETURNS_DETAILED]
+            [RETURNS_DETAILED] The function returns True if the proposed precursors match a complete template outcome. [/RETURNS_DETAILED]
             [RETURNS_SYNTACTICAL] Boolean value (True or False) [/RETURNS_SYNTACTICAL]
             [RETURNS_EXAMPLES] True, False [/RETURNS_EXAMPLES]
 
     [RAISES] Exceptions:
         ValueError:
             [ERROR_WHEN] Raised when the template is invalid or cannot be applied. [/ERROR_WHEN]
-            [ERROR_DETAILS] This occurs if the provided template is not a valid SMARTS string or if it cannot be applied to the given precursors. [/ERROR_DETAILS]
-            [ERROR_RECOVERY] Ensure the template is correct and compatible with the precursors. [/ERROR_RECOVERY]
+            [ERROR_DETAILS] The template ID must exist in the catalog or the SMARTS must describe a valid reaction. [/ERROR_DETAILS]
+            [ERROR_RECOVERY] Check that the template is valid and applies to the target. [/ERROR_RECOVERY]
     [/RAISES]
 
     [LIMITATIONS] Known limitations:
@@ -271,9 +267,14 @@ def verify_step(molecule_smiles: str, template_id: str, precursors: list[str]) -
     - The function does not account for reaction conditions or other factors that may influence the outcome of a retrosynthetic step.
     [/LIMITATIONS]
     """
-    reactants = ".".join(precursors)
-    real_products = apply_template_forward(reactants, template_id)
-    return species_match([molecule_smiles], real_products) if real_products else False
+    if ">>" in template_id:
+        outcomes = apply_template_retro(
+            molecule_smiles,
+            reaction_data={"retro_smarts_template": template_id},
+        )
+    else:
+        outcomes = apply_template_retro(molecule_smiles, template_id)
+    return species_match(precursors, outcomes)
 
 
 # Trusted like the other catalog tools: restricted tool workers drop RETRO_DB_*,

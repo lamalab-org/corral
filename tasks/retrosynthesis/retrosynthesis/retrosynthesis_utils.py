@@ -8,6 +8,7 @@ from retrosynthesis.config import get_db_config
 from retrosynthesis.constants import FG_PATTERNS
 from retrosynthesis.price_db import lookup_prices
 from rxnutils.chem.reaction import ChemicalReaction
+from rxnutils.chem.template import ReactionTemplate
 
 
 def get_production_connection():
@@ -74,8 +75,7 @@ def apply_template_retro(
     reaction_data: dict[str, Any] | None = None,
 ) -> tuple[tuple[str, ...], ...]:
     """
-    Verify a retrosynthesis step by checking if the given reaction template can produce the expected product.
-    This function should be replaced with a call to a retrosynthesis prediction model or API.
+    Apply a catalog's retrosynthetic SMARTS to a product to obtain precursor sets.
 
     product_smiles: str
         The SMILES of the expected product molecule.
@@ -84,7 +84,7 @@ def apply_template_retro(
     reaction_data: dict[str, Any] | None
         Optional dictionary containing reaction information. If provided, it will be used directly
         instead of querying the database. This avoids redundant database queries.
-        Expected keys: 'mapped_rxn', 'retro_smarts_template', etc.
+        Provide 'retro_smarts_template', or 'mapped_rxn' when SMARTS are unavailable.
 
     Returns:
         tuple[tuple[str, ...], ...]: A tuple of tuples, where each inner tuple contains SMILES strings
@@ -103,12 +103,17 @@ def apply_template_retro(
     )
 
     try:
+        if retro_smarts := reaction_data.get("retro_smarts_template"):
+            return ReactionTemplate(retro_smarts, direction="retro").apply(product_smiles)
+
+        # Older callers may supply a representative reaction without stored SMARTS.
         rxn = ChemicalReaction(reaction_data["mapped_rxn"])
         rxn.generate_reaction_template()
         return rxn.retro_template.apply(product_smiles)
     except RuntimeError as e:
         # Handle stereochemistry violation errors by removing E/Z stereochemistry
-        if "Stereo atoms should be specified before specifying CIS/TRANS" in str(e):
+        mapped_rxn = reaction_data.get("mapped_rxn")
+        if mapped_rxn and "Stereo atoms should be specified before specifying CIS/TRANS" in str(e):
             logger.warning(
                 f"Stereochemistry error for template {template_identifier}. "
                 "Retrying with E/Z stereochemistry removed."
@@ -116,9 +121,7 @@ def apply_template_retro(
             try:
                 # Remove E/Z (cis/trans) stereochemistry markers (/ and \)
                 # while preserving tetrahedral stereochemistry (@ and @@)
-                sanitized_rxn = (
-                    reaction_data["mapped_rxn"].replace("/", "").replace("\\", "")
-                )
+                sanitized_rxn = mapped_rxn.replace("/", "").replace("\\", "")
                 rxn = ChemicalReaction(sanitized_rxn)
                 rxn.generate_reaction_template()
                 return rxn.retro_template.apply(product_smiles)
@@ -273,8 +276,6 @@ def apply_template_forward(
         # verify_step has always documented a retrosynthetic SMARTS input.
         # Reverse that template for the forward check instead of treating the
         # SMARTS string as an integer database identifier.
-        from rxnutils.chem.template import ReactionTemplate
-
         parts = template_id.split('>>')
         if len(parts) != 2 or not all(parts):
             raise ValueError('Expected a retrosynthetic SMARTS template: product>>precursors')

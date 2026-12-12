@@ -15,8 +15,8 @@ definition. The model receives the chemistry prompt and submission format.
 Level 3 accepts catalog routes to the requested product within the step limit
 and price budget. It requires at least one reaction. Level 3 and `verify_route`
 check each submitted reaction against the catalog and compare precursor
-connectivity, including multiplicity. `verify_step` also supports custom SMARTS
-for exploring transformations.
+connectivity, including multiplicity. `verify_step` uses the same comparison and
+also accepts custom SMARTS for exploring transformations.
 
 The 2026-10-23 correction adds the missing reaction checks to `check_reactants`
 and fixes the reversed traversal condition in the previous route validator.
@@ -44,11 +44,12 @@ options. It defaults to level 2. To select level 3, add `--env-kwargs '{"level":
 uv run python -m retrosynthesis.bench --agent react
 ```
 
-On a fresh Docker runner the launcher pulls `ghcr.io/lamalab-org/corral-retro-db:v2`, starts
-PostgreSQL in the background, and waits for a query against the restored
-RDKit catalog to succeed. Trials share the `corral-retro` Docker network and
-the `corral-retro-db` database container. Subsequent runs reuse its named
-data volume and start the container again if it was stopped.
+The launcher pins `ghcr.io/lamalab-org/corral-retro-db:v3` by digest and
+verifies the restored catalog before starting benchmark trials. Trials share
+the `corral-retro` network and the `corral-retro-db` database container.
+Subsequent runs reuse the v3 data volume. To upgrade an older managed
+container, stop and rename it before launching v3. This keeps the old
+container and its volume available for rollback.
 
 | Caller | PostgreSQL address | Database |
 | --- | --- | --- |
@@ -57,9 +58,12 @@ data volume and start the container again if it was stopped.
 
 The runner publishes the host port on loopback. Set `RETRO_DB_PORT` before
 the first launch to use a different host port. Trials still use port 5432.
-Set `RETRO_DB_PASSWORD` before initialization to configure the PostgreSQL
-password for the database and scorer. For a private GHCR package, authenticate
-Docker on the runner with a token that has `read:packages` access.
+Managed trials and the scorer connect over TCP as `retro_reader`, which has
+read access to the catalog. Set `RETRO_DB_PASSWORD` before first startup to
+configure that role's password. Administrative connections use the Unix
+socket inside the database container as its OS `postgres` user.
+For a private GHCR package, authenticate Docker on the runner with a token
+that has `read:packages` access.
 To use an externally managed database, pass its network with `--sandbox-network`
 and forward its connection settings with `--sandbox-env`. When using the shared
 `corral bench --environment retrosynthesis` command directly, start the catalog
@@ -69,6 +73,8 @@ For host-only development, the same service can be started manually:
 
 ```bash
 bash tasks/retrosynthesis/docker/setup_retro_db.sh
+export RETRO_DB_USER=retro_reader
+export RETRO_DB_PASSWORD=${RETRO_DB_PASSWORD:-corral-retro-reader}
 ```
 
 First-start restore progress is available through `docker logs -f corral-retro-db`.
