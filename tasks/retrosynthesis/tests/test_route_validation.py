@@ -34,10 +34,10 @@ def catalog():
 def test_real_catalog_reaction_passes_all_validators(catalog):
     answer = json.dumps(route())
     assert validate_route_reactions(route())[0]
-    assert check_reactants(answer, ["CC=O"]) == 1.0
-    assert score_final_without_price(answer, ["CC=O"]) == 1.0
+    assert check_reactants(answer, route()) == 1.0
+    assert score_final_without_price(answer, route()) == 1.0
     with patch("retrosynthesis.score.check_price", return_value={"CC=O": [{"Price": 2}]}):
-        assert score_final(answer, {"prize": 2, "max_steps": 1}) == 1.0
+        assert score_final(answer, {"product_smiles": "CCO", "prize": 2, "max_steps": 1}) == 1.0
     result = verify_route.execute(route=answer)
     assert result.startswith("(True,")
     assert "catalog reaction steps" in result
@@ -47,10 +47,10 @@ def test_real_catalog_reaction_passes_all_validators(catalog):
 @pytest.mark.parametrize("precursors", [("C",), ("CC=O", "O"), ("CC=O", "CC=O")])
 def test_correct_expected_leaves_cannot_hide_wrong_reaction(catalog, precursors):
     answer = json.dumps(route(precursors=precursors))
-    assert check_reactants(answer, list(precursors)) == 0.0
-    assert score_final_without_price(answer, list(precursors)) == 0.0
+    assert check_reactants(answer, route()) == 0.0
+    assert score_final_without_price(answer, route()) == 0.0
     with patch("retrosynthesis.score.check_price") as prices:
-        assert score_final(answer, {"prize": 100, "max_steps": 1}) == 0.0
+        assert score_final(answer, {"product_smiles": "CCO", "prize": 100, "max_steps": 1}) == 0.0
         prices.assert_not_called()
     assert verify_route.execute(route=answer).startswith("(False,")
 
@@ -111,7 +111,80 @@ def test_malformed_nodes_cannot_bypass_reaction_checks(bad_node):
 def test_database_outage_is_not_a_failed_synthesis(catalog):
     catalog.side_effect = psycopg2.OperationalError("catalog unavailable")
     answer = json.dumps(route())
+    assert check_reactants(answer, route()) == 1
+    catalog.assert_not_called()
     with pytest.raises(psycopg2.OperationalError):
-        check_reactants(answer, ["CC=O"])
-    with pytest.raises(psycopg2.OperationalError):
-        score_final(answer, {"prize": 100, "max_steps": 1})
+        score_final(answer, {"product_smiles": "CCO", "prize": 100, "max_steps": 1})
+
+@pytest.mark.parametrize("submitted_root", ["O", "CCO"])
+def test_scored_routes_require_a_reaction_even_if_the_leaf_is_buyable(submitted_root):
+    answer = {"type": "mol", "smiles": submitted_root}
+    assert (
+        score_final(answer, {"product_smiles": "CCO", "max_steps": 1, "prize": 1000})
+        == 0
+    )
+    assert check_reactants(answer, route(precursors=[submitted_root])) == 0
+
+
+def test_wrong_product_is_rejected_before_pricing_or_catalog_lookup(catalog):
+    with patch("retrosynthesis.score.check_price") as prices:
+        assert (
+            score_final(route(), {"product_smiles": "CO", "max_steps": 1, "prize": 100})
+            == 0
+        )
+        assert check_reactants(route(), route(product="CO")) == 0
+        prices.assert_not_called()
+    catalog.assert_not_called()
+
+
+def test_product_comparison_accepts_equivalent_smiles_and_preserves_stereochemistry(
+    catalog,
+):
+    assert check_reactants(route(), route(product="[OH:4][CH2:3][CH3:2]")) == 1
+    assert (
+        check_reactants(route(product="C[C@@H](O)F"), route(product="C[C@H](O)F")) == 0
+    )
+
+
+def test_guided_route_rejects_a_different_id_even_for_the_same_chemistry(catalog):
+    assert check_reactants(route(template_id=456), route(template_id=123)) == 0
+    catalog.assert_not_called()
+
+
+def test_prescribed_route_checks_each_branch_and_preserves_duplicate_precursors():
+    import copy
+
+    expected = route(1, (), "CCOC")
+    expected["children"][0]["children"] = [
+        route(2, ["C", "C"], "CC"),
+        route(3, ["O"], "CO"),
+    ]
+    submitted = copy.deepcopy(expected)
+    branches = submitted["children"][0]["children"]
+    branches.reverse()
+    assert check_reactants(submitted, expected) == 1
+
+    branches[1]["children"][0]["children"].pop()
+    assert check_reactants(submitted, expected) == 0
+    branches[1]["children"][0]["children"].append({"type": "mol", "smiles": "C"})
+    branches[0]["children"], branches[1]["children"] = (
+        branches[1]["children"],
+        branches[0]["children"],
+    )
+    assert check_reactants(submitted, expected) == 0
+
+
+def test_prescribed_route_requires_correct_intermediates_and_their_stereo():
+    import copy
+
+    expected = route()
+    expected["children"][0]["children"] = [route(456, ["C"], "C[C@H](O)F")]
+    submitted = copy.deepcopy(expected)
+    intermediate = submitted["children"][0]["children"][0]
+    for wrong_smiles in ["C[C@@H](O)F", "CCC"]:
+        intermediate["smiles"] = wrong_smiles
+        assert check_reactants(submitted, expected) == 0
+    intermediate["smiles"] = "C[C@H](O)F"
+    intermediate.pop("children")
+    assert check_reactants(submitted, expected) == 0
+    assert check_reactants(expected, expected) == 1

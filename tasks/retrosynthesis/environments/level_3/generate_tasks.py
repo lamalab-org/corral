@@ -56,23 +56,25 @@ def main(tasks_path: Path | None = None):
                 "keywords": ["chemistry", "synthesis", "retrosynthesis"],
                 "metrics": ["binary"],
                 "input": {
-                    "prompt": f"Propose a retrosynthesis route to synthesize the molecule with SMILES {molecule}. The leaves on the retrosynthesis tree should be commercially available chemicals. A molecule's price is its frozen estimated cost in USD for 1 g, and the route cost is the sum across all leaf molecules. The route cost cannot exceed ${PRIZES[i]}. The final route should not surpass {len(TEMPLATES[i])} steps.",
+                    "prompt": f"You are provided with a PostgreSQL database of organic reaction templates at `corral-retro-db:5432`, database `reactions_production_db`.. Propose a retrosynthesis route to synthesize the molecule with SMILES {molecule}, using the templates from the database. Only routes using the templates from the database are valid. The leaves on the retrosynthesis tree should be commercially available chemicals. A molecule's price is its frozen estimated cost in USD for 1 g, and the route cost is the sum across all leaf molecules. The route cost cannot exceed ${PRIZES[i]}. The final route must not surpass {len(TEMPLATES[i])} steps.",
                     "input_from_task": False,
                     "input_for_task": False,
                 },
                 "output": [
                     {
                         "type": "integer",
-                        "target": {"prize": PRIZES[i], "max_steps": len(TEMPLATES[i])},
+                        "target": {
+                            "product_smiles": molecule,
+                            "prize": PRIZES[i],
+                            "max_steps": len(TEMPLATES[i]),
+                        },
                         "threshold": None,
                     }
                 ],
                 "scoring_function": "score_final",
                 "submission_format": """Submit a JSON object representing the retrosynthesis route. It must follow the same JSON format as the next example: `{\n  "type": "mol",\n  "smiles": "CO",\n  "children": [\n    {\n      "type": "reaction",\n      "template_id": 1234,\n      "children": [\n        {\n          "type": "mol",\n          "smiles": "BrC"\n        },\n        {\n          "type": "mol",\n          "smiles": "[OH-]"\n        }\n      ]\n    }\n  ]\n}`.""",
                 "tools": [
-                    "check_smiles_reaction_template_matching",
-                    "search_template_catalog_by_criteria",
-                    "get_template",
+                    "get_qmol_similarity_guide",
                     "get_available_functional_groups",
                     "apply_template",
                     "verify_step",

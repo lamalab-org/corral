@@ -1,15 +1,15 @@
 import ast
 import json
 
-import psycopg2
 from loguru import logger
 from rdkit import Chem
+from retrosynthesis.price_db import canonicalize_smiles
 from retrosynthesis.retrosynthesis_utils import (
     apply_template_retro,
     check_price,
     check_templates_equal,
     search_by_template,
-    valid_smiles,
+    validate_molecule,
     validate_route_reactions,
 )
 
@@ -19,7 +19,8 @@ def count_reactions(node):
     Recursively count the total number of reactions in the tree.
     Each reaction node counts as 1, and we recursively check all children.
     """
-    node = json.loads(str(node).replace("'", '"'))
+    if isinstance(node, str):
+        node = json.loads(node.replace("'", '"'))
     count = 0
 
     if node["type"] == "reaction":
@@ -43,7 +44,8 @@ def collect_leaf_molecules(node):
     Recursively collect all leaf molecules (molecules without children).
     These are the starting materials that need to be buyable.
     """
-    node = json.loads(str(node).replace("'", '"'))
+    if isinstance(node, str):
+        node = json.loads(node.replace("'", '"'))
     if node["type"] == "mol":
         if "children" not in node or not node["children"]:
             # This is a leaf molecule (starting material)
@@ -74,157 +76,81 @@ def validate_reactions_with_products(node, expected_product=None):
     return valid
 
 
-def score_final(prediction: dict, target: dict) -> float:
-    """
-    Function to score the retrosynthesis route based on the provided conditions.
-    These conditions include:
-        - All reactions must be valid.
-        - All starting materials must be buyable.
-        - Total price of starting materials must be within the budget.
-    Returns 1.0 if all conditions are met, else returns 0.0.
+def _parse_route(prediction: str | dict) -> dict:
+    if isinstance(prediction, str):
+        answer = prediction.strip().removeprefix("```json").removeprefix("```")
+        return json.loads(answer.removesuffix("```").strip())
+    return prediction
 
-    Args:
-        prediction: The retrosynthesis route in JSON format.
-        target: Target specifications for the route, including price and max steps.
 
-    Returns:
-        float that will be 1.0 if all conditions are met, 0.0 if any condition is violated.
-    """
+def _scored_route(
+    prediction: str | dict, product_smiles: str, min_steps: int, max_steps: int
+) -> dict | None:
+    expected = canonicalize_smiles(product_smiles)
+    if expected is None:
+        raise ValueError("Invalid product_smiles in route scoring target")
     try:
-        max_steps = int(target.get("max_steps"))
-        if max_steps is None:
-            raise NotImplementedError(
-                "Step count validation is not implemented in this scoring function."
-            )
-        price_budget = float(target.get("prize"))
-    except Exception as e:
-        raise ValueError(f"Invalid target format: {e}") from e
-    prediction = prediction.replace("```json", "").replace("```", "").strip()
+        prediction = _parse_route(prediction)
+        if (
+            not isinstance(prediction, dict)
+            or canonicalize_smiles(prediction.get("smiles")) != expected
+        ):
+            return None
+        if not min_steps <= count_reactions(prediction) <= max_steps:
+            return None
+        if validate_reactions_with_products(prediction):
+            return prediction
+    except (ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return None
+
+
+def score_final(prediction: str | dict, target: dict) -> float:
+    """Score a route to the requested product against the step limit and leaf budget."""
     try:
-        # Parse the JSON string into a dictionary
-        prediction = json.loads(prediction)
+        product = target["product_smiles"]
+        max_steps = int(target["max_steps"])
+        budget = float(target["prize"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid route scoring target: {exc}") from exc
 
-        # Step 0: Check if the number of reactions exceeds max_steps
-        num_reactions = count_reactions(prediction)
-        if num_reactions > max_steps:
-            return 0.0
+    route = _scored_route(prediction, product, 1, max_steps)
+    if route is None:
+        return 0.0
+    leaves = collect_leaf_molecules(route)
+    prices = check_price(leaves, limit=1)
+    if not all(prices.get(smiles) for smiles in leaves):
+        return 0.0
+    return float(sum(float(prices[smiles][0]["Price"]) for smiles in leaves) <= budget)
 
-        # Step 1: Validate all reactions in the pathway
-        if not validate_reactions_with_products(prediction):
-            return 0.0
 
-        # Step 2: Collect all leaf molecules (starting materials)
-        leaf_molecules = collect_leaf_molecules(prediction)
+def _route_key(molecule: dict) -> tuple:
+    """Compare the full tree independently of atom maps, SMILES spelling and sibling order."""
+    smiles = canonicalize_smiles(molecule["smiles"])
+    if smiles is None:
+        raise ValueError("Invalid molecule in route")
+    if not molecule.get("children"):
+        return smiles, 0, ()
+    reaction = molecule["children"][0]
+    precursors = tuple(sorted(_route_key(child) for child in reaction["children"]))
+    return smiles, reaction["template_id"], precursors
 
-        if not leaf_molecules:
-            return 0.0
 
-        # Steps 3 and 4: validate each leaf, then fetch availability and price once.
-        for smiles in leaf_molecules:
-            if not valid_smiles(smiles):
-                return 0.0
-
-        price_data = check_price(leaf_molecules, limit=1)
-        total_price = 0.0
-        for smiles in leaf_molecules:
-            entries = price_data.get(smiles, [])
-            if not entries:
-                return 0.0
-            total_price += float(entries[0]["Price"])
-
-        # Step 5: Check if total price is within budget
-        if total_price <= price_budget:
-            return 1.0
-        else:
-            return 0.0
-
-    except psycopg2.Error:
-        # An unavailable catalog is an evaluation error, not a failed synthesis.
-        raise
-    except Exception as e:
-        # Any exception during validation means failure
-        logger.warning(f"Exception during scoring: {e}")
+def score_final_without_price(prediction: str | dict, target: dict) -> float:
+    """Require the reference product, template ID and complete precursor tree at every step."""
+    if not isinstance(target, dict) or target.get("type") != "mol" or not target.get("children"):
+        raise ValueError("Level 2 requires a reference route. Regenerate the task definitions.")
+    expected = _route_key(target)
+    try:
+        route = _parse_route(prediction)
+        valid, _ = validate_molecule(route)
+        return float(valid and _route_key(route) == expected)
+    except (ValueError, KeyError, TypeError, RecursionError):
         return 0.0
 
 
-def score_final_without_price(prediction: dict, target: list) -> float:
-    """
-    Function to score the retrosynthesis route based on the conditions:
-        - All reactions must be valid.
-        - All starting materials must be valid SMILES.
-        - Leaf molecules must contain all target molecules.
-    Returns 1.0 if all conditions are met, else returns 0.0.
-
-    Args:
-        prediction: The retrosynthesis route in JSON format.
-        target: Target molecules (SMILES) that must be present in the leaf molecules.
-
-    Returns:
-        1.0 if all conditions are met, else 0.0.
-    """
-    prediction = prediction.replace("```json", "").replace("```", "").strip()
-    try:
-        prediction = json.loads(prediction)
-        # Step 1: Validate all reactions in the pathway
-        if not validate_reactions_with_products(prediction):
-            return 0.0
-
-        # Step 2: Collect all leaf molecules (starting materials)
-        leaf_molecules = collect_leaf_molecules(prediction)
-
-        if not leaf_molecules:
-            return 0.0
-
-        # Step 3: Check if all starting materials are valid SMILES
-        for smiles in leaf_molecules:
-            if not valid_smiles(smiles):
-                return 0.0
-
-        # Step 4: Check that leaf molecules contain all target molecules
-        # Convert leaf molecules to canonical SMILES for comparison
-        leaf_mols_canonical = set()
-        for smiles in leaf_molecules:
-            mol = Chem.MolFromSmiles(smiles)
-            if mol is not None:
-                # Remove atom mapping numbers
-                for atom in mol.GetAtoms():
-                    atom.SetAtomMapNum(0)
-                # Remove stereochemistry for comparison
-                Chem.RemoveStereochemistry(mol)
-                leaf_mols_canonical.add(Chem.MolToSmiles(mol))
-
-        # Convert target molecules to canonical SMILES
-        for target_smiles in target:
-            target_mol = Chem.MolFromSmiles(target_smiles)
-            if target_mol is None:
-                return 0.0
-            # Remove atom mapping numbers
-            for atom in target_mol.GetAtoms():
-                atom.SetAtomMapNum(0)
-            # Remove stereochemistry for comparison
-            Chem.RemoveStereochemistry(target_mol)
-            target_canonical = Chem.MolToSmiles(target_mol)
-            if target_canonical not in leaf_mols_canonical:
-                return 0.0
-
-        return 1.0
-
-    except psycopg2.Error:
-        # An unavailable catalog is an evaluation error, not a failed synthesis.
-        raise
-    except Exception as e:
-        # Any exception during validation means failure
-        logger.warning(f"Exception during scoring: {e}")
-        return 0.0
-
-
-def check_reactants(prediction: dict, target: list) -> float:
-    """Require valid catalog reactions as well as the expected leaf molecules.
-
-    ``target`` is the list of required starting-material SMILES. As before,
-    their comparison ignores atom maps and stereochemistry and permits extra
-    leaves, but every leaf must now be connected by a validated reaction.
-    """
+def check_reactants(prediction: str | dict, target: dict) -> float:
+    """Score the prescribed level-2 route."""
     return score_final_without_price(prediction, target)
 
 

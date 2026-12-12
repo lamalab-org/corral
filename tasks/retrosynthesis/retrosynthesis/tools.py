@@ -12,8 +12,6 @@ from retrosynthesis.retrosynthesis_utils import (
     check_price,
     get_functional_groups,
     return_matching,
-    search_by_template,
-    search_reactions_by_criteria,
     species_match,
     validate_route_reactions,
 )
@@ -22,286 +20,36 @@ from rxnmapper import RXNMapper
 from corral.core.tool import Tool, tool
 
 
-# TODO: Include reaction type in the search_template_catalog tool
-@tool(trusted=True)
-def search_template_catalog_by_criteria(
-    molecule_smiles: str,
-    functional_groups_broken: list[str] | None = None,
-    functional_groups_formed: list[str] | None = None,
-    bonds_formed: list[str] | None = None,
-    bonds_broken: list[str] | None = None,
-    bonds_order_changed: list[str] | None = None,
-    limit: int = 10,
-) -> list[dict[str, Any]]:
-    """[BRIEF] Searches the retrosynthetic template database based on specified criteria. The search criteria refer to the forward reaction. [/BRIEF]
-
-    [DETAILED] This function allows users to search a retrosynthetic template database using various chemical criteria, including functional groups that are broken or formed, as well as specific bonds that are formed, broken, or have their order changed.
-    This changes refer to the forward reaction, meaning that if you are looking for a retrosynthetic template that breaks the alcohol in the current molecule to form an alkene, you should specify "alcohol" in `functional_groups_formed` and "alkene" in `functional_groups_broken`.
-    It returns a list of templates that match the given criteria, each represented as a dictionary containing relevant information, and ranked by Tanimoto similarity with respect the reference molecule. [/DETAILED]
-
-    [PROCEDURAL] When to use this tool:
-    - When you need to find retrosynthetic templates that involve specific functional group transformations.
-    - When you want to explore templates based on bond changes in a target molecule.
-    - When planning retrosynthetic routes and looking for applicable templates based on chemical features. [/PROCEDURAL]
-
-    [WORKFLOW_INTEGRATION] Typical workflow integration:
-    1. [PREREQUISITE] Identify the chemical features (functional groups, bonds) relevant to your retrosynthetic analysis. You can use the tool `get_available_functional_groups` to see the list of functional groups that can be used for searching. [/PREREQUISITE]
-    2. [CURRENT] Use `search_template_catalog_by_criteria` to find templates that match your specified criteria. [/CURRENT]
-    3. [FOLLOW_UP] Review the returned templates and select those that are most relevant to your synthesis planning. You can then apply these templates using the `apply_template` tool or validate retrosynthetic steps with `verify_step`. [/FOLLOW_UP]
-    [/WORKFLOW_INTEGRATION]
-
-    [CONTEXTUAL] How this tool works:
-    - The function takes a SMILES string representing the target molecule and optional criteria for functional groups and bonds.
-    - It analyzes the molecule to identify its functional groups and bond structure.
-    - It searches the retrosynthetic template database for templates that match the specified criteria.
-    - It ranks the matching templates based on their Tanimoto similarity to the reference molecule.
-    - It checks that all returned templates can be applied to the target molecule.
-    - The search results are returned as a list of dictionaries, each containing details about a matching template. [/CONTEXTUAL]
-
-    [SYNTACTICAL] Usage examples:
-    [
-        `search_template_catalog_by_criteria("CCO", functional_groups_broken=["alcohol"], functional_groups_formed=["alkene"])`,
-        `search_template_catalog_by_criteria("c1ccccc1O", bonds_broken=["C-O"], bonds_formed=["C-C"])`,
-        `search_template_catalog_by_criteria("C1=CC=CC=C1", functional_groups_formed=["carboxylic_acid"])`,
-        `search_template_catalog_by_criteria("C1=CC=CC=C1", bonds_order_changed=["C=C"])`,
-        `search_template_catalog_by_criteria("C1=CC=CC=C1C(=O)O", functional_groups_broken=["carboxylic_acid"], bonds_broken=["C=O"])`,
-    ]
-    [/SYNTACTICAL]
+@tool
+def get_qmol_similarity_guide() -> str:
+    """[BRIEF] Show how to filter reaction templates by substructure and sort them by similarity in SQL. [/BRIEF]
 
     Args:
-        molecule_smiles (str):
-            [ARGS_BRIEF] SMILES string of the target molecule. [/ARGS_BRIEF]
-            [ARGS_DETAILED] SMILES string of the molecule to be analyzed for retrosynthetic template matching. The SMILES string must be valid and represent a real chemical structure. [/ARGS_DETAILED]
-            [ARGS_SYNTACTICAL] Valid SMILES string [/ARGS_SYNTACTICAL]
-            [ARGS_EXAMPLES] "CCO", "c1ccccc1O", "C1=CC=CC=C1" [/ARGS_EXAMPLES]
-
-        functional_groups_broken (list[str] | None):
-            [ARGS_BRIEF] List of functional groups that are broken in the forward reaction. None will result in not filtering with this criterion. [/ARGS_BRIEF]
-            [ARGS_DETAILED] A list of functional groups (from a predefined set) that are expected to be broken during the forward reaction. This helps to filter templates that involve the cleavage of these groups. [/ARGS_DETAILED]
-            [ARGS_SYNTACTICAL] List of valid functional group strings or None [/ARGS_SYNTACTICAL]
-            [ARGS_EXAMPLES] ["alcohol", "amine"], None [/ARGS_EXAMPLES]
-
-        functional_groups_formed (list[str] | None):
-            [ARGS_BRIEF] List of functional groups that are formed in the forward reaction. None will result in not filtering with this criterion. [/ARGS_BRIEF]
-            [ARGS_DETAILED] A list of functional groups (from a predefined set) that are expected to be formed during the forward reaction. This helps to filter templates that involve the creation of these groups. [/ARGS_DETAILED]
-            [ARGS_SYNTACTICAL] List of valid functional group strings or None [/ARGS_SYNTACTICAL]
-            [ARGS_EXAMPLES] ["alkene", "carboxylic_acid"], None [/ARGS_EXAMPLES]
-
-        bonds_formed (list[str] | None):
-            [ARGS_BRIEF] List of bonds that are formed in the forward reaction (e.g., "6-6", "6-8"). None will result in not filtering with this criterion. [/ARGS_BRIEF]
-            [ARGS_DETAILED] A list of bond types (e.g., "6-6", "6-8") that are expected to be formed during the forward reaction. This helps to filter templates that involve the formation of these bonds. [/ARGS_DETAILED]
-            [ARGS_SYNTACTICAL] List of valid bond type strings or None [/ARGS_SYNTACTICAL]
-            [ARGS_EXAMPLES] ["6-6", "6-8"], None [/ARGS_EXAMPLES]
-
-        bonds_broken (list[str] | None):
-            [ARGS_BRIEF] List of bonds that are broken in the forward reaction (e.g., "6-6", "6-8"). None will result in not filtering with this criterion. [/ARGS_BRIEF]
-            [ARGS_DETAILED] A list of bond types (e.g., "6-6", "6-8") that are expected to be broken during the forward reaction. This helps to filter templates that involve the cleavage of these bonds. [/ARGS_DETAILED]
-            [ARGS_SYNTACTICAL] List of valid bond type strings or None [/ARGS_SYNTACTICAL]
-            [ARGS_EXAMPLES] ["6-6", "6-8"], None [/ARGS_EXAMPLES]
-
-        bonds_order_changed (list[str] | None):
-            [ARGS_BRIEF] List of bonds whose order is changed in the forward reaction (e.g., "6-6 (1.0->2.0)"). None will result in not filtering with this criterion. [/ARGS_BRIEF]
-            [ARGS_DETAILED] A list of bond types (e.g., "6-6 (3.0->2.0)", "6-8 (1.0->2.0)") whose order is expected to change during the forward reaction. This helps to filter templates that involve changes in bond order. [/ARGS_DETAILED]
-            [ARGS_SYNTACTICAL] List of valid bond type strings or None [/ARGS_SYNTACTICAL]
-            [ARGS_EXAMPLES] ['6-6 (1.0->2.0)'], None [/ARGS_EXAMPLES]
-
-        limit (int):
-            [ARGS_BRIEF] Maximum number of templates to return. Default is 10. [/ARGS_BRIEF]
-            [ARGS_DETAILED] An integer specifying the maximum number of retrosynthetic templates to return from the search results. This helps to limit the output to a manageable number of templates for review. If more templates are needed, one can call the tool with higher limit. [/ARGS_DETAILED]
-            [ARGS_SYNTACTICAL] Positive integer [/ARGS_SYNTACTICAL]
-            [ARGS_EXAMPLES] 5, 10, 20 [/ARGS_EXAMPLES]
+        None
 
     Returns:
-        list[dict[str, Any]]:
-            [RETURNS_BRIEF] List of dictionaries representing matching retrosynthetic templates. [/RETURNS_BRIEF]
-            [RETURNS_DETAILED] Each dictionary in the returned list contains details about a retrosynthetic template that matches the specified criteria, including its SMARTS representation and other relevant information. If no templates match the criteria, an empty list is returned. [/RETURNS_DETAILED]
-            [RETURNS_SYNTACTICAL] List of dictionaries or an empty list [/RETURNS_SYNTACTICAL]
-            [RETURNS_EXAMPLES] [{"template_id": "123", "smarts": "..."}], [] [/RETURNS_EXAMPLES]
-
-    [RAISES] Exceptions:
-        ValueError:
-            [ERROR_WHEN] Raised when none of the criteria parameters are provided. [/ERROR_WHEN]
-            [ERROR_DETAILS] At least one of the parameters `functional_groups_broken`, `functional_groups_formed`, `bonds_formed`, `bonds_broken`, or `bonds_order_changed` must be provided as a list of strings to perform a search. [/ERROR_DETAILS]
-            [ERROR_RECOVERY] Provide at least one of the criteria parameters as a list of strings to perform the search. [/ERROR_RECOVERY]
-
-        TypeError:
-            [ERROR_WHEN] Raised when any of the list parameters is not a list. [/ERROR_WHEN]
-            [ERROR_DETAILS] This occurs if the user provides a string or other non-list type for any of the parameters that expect a list of strings. [/ERROR_DETAILS]
-            [ERROR_RECOVERY] Ensure that all parameters expecting lists are provided with list types, even if they contain only a single string. [/ERROR_RECOVERY]
-
-        ValueError:
-            [ERROR_WHEN] Raised when invalid functional groups are provided. [/ERROR_WHEN]
-            [ERROR_DETAILS] This occurs if any functional group in `functional_groups_broken` or `functional_groups_formed` is not in the list of available functional groups. [/ERROR_DETAILS]
-            [ERROR_RECOVERY] Use the tool `get_available_functional_groups` to see the list of valid functional groups and ensure all provided functional groups are in that list. [/ERROR_RECOVERY]
-
-        ValueError:
-            [ERROR_WHEN] Raised when bonds are provided in an invalid format. [/ERROR_WHEN]
-            [ERROR_DETAILS] This occurs if bonds in `bonds_formed` or `bonds_broken` don't follow the format "X-Y" (e.g., "6-6", "6-8"), or if bonds in `bonds_order_changed` don't follow the format "X-Y (A->B)" (e.g., "6-6 (1.0->2.0)"). [/ERROR_DETAILS]
-            [ERROR_RECOVERY] Ensure bonds follow the expected format: "X-Y" for bonds_formed/bonds_broken, or "X-Y (A->B)" for bonds_order_changed. [/ERROR_RECOVERY]
-
-        ValueError:
-            [ERROR_WHEN] Raised when the provided SMILES string is invalid. [/ERROR_WHEN]
-            [ERROR_DETAILS] This occurs if the SMILES string cannot be parsed into a valid molecular structure. [/ERROR_DETAILS]
-            [ERROR_RECOVERY] Check the SMILES string for correctness and try again. [/ERROR_RECOVERY]
-
-        Exception:
-            [ERROR_WHEN] Raised for any unexpected errors during the search process. [/ERROR_WHEN]
-            [ERROR_DETAILS] This can occur due to various reasons, such as issues with the retrosynthetic template database or internal processing errors. [/ERROR_DETAILS]
-            [ERROR_RECOVERY] Check the input parameters and try again. If the issue persists, let the user know and try another way of solving the task. [/ERROR_RECOVERY]
-    [/RAISES]
-
-    [LIMITATIONS] Known limitations:
-        - The function relies on the completeness and accuracy of the retrosynthetic template catalog. If the catalog is incomplete or contains errors, the search results may be affected.
-        - The criteria provided must be specific enough to yield meaningful results; overly broad criteria may return too many templates, while overly narrow criteria may return none.
-        - The function may not handle all edge cases in chemical structures, such as unusual bonding patterns or rare functional groups.
-        - The accuracy of the search results is dependent on the quality of the underlying reaction templates and algorithms used in the retrosynthetic analysis.
-    [/LIMITATIONS]
+        str:
+            [RETURNS_BRIEF] A plain-text guide with a SQL query for ranking matching reaction templates. [/RETURNS_BRIEF]
+            [RETURNS_DETAILED] The example filters on product_qmol, ranks matches by fingerprint Tanimoto similarity,
+            and explains which columns to substitute for a reactant-side search. [/RETURNS_DETAILED]
+            [RETURNS_EXAMPLES] "Replace 'CCO' with your target SMILES." [/RETURNS_EXAMPLES]
     """
-    # Validate that list parameters are actually lists, not strings
-    list_params = {
-        "functional_groups_broken": functional_groups_broken,
-        "functional_groups_formed": functional_groups_formed,
-        "bonds_formed": bonds_formed,
-        "bonds_broken": bonds_broken,
-        "bonds_order_changed": bonds_order_changed,
-    }
+    return """Replace 'CCO' with your target SMILES. The expression target.mol @> r.product_qmol
+keeps templates whose product-side SMARTS matches a substructure of the target.
+Then rank those matches by Tanimoto similarity between the target's RDKit fingerprint
+and the stored fingerprint of each reaction's example product. Scores range from
+0 to 1, with higher scores first.
 
-    for param_name, param_value in list_params.items():
-        if param_value is not None and not isinstance(param_value, list):
-            raise TypeError(
-                f"Parameter '{param_name}' must be a list of strings, not a {type(param_value).__name__}. "
-                f"Received: {param_value!r}. "
-                f"Example: If you want to search for 'alcohol', use [{param_value!r}] instead of {param_value!r}"
-            )
-        if param_value is not None and param_value and len(param_value) == 0:
-            raise ValueError(
-                f"Parameter '{param_name}' cannot be empty. "
-                f"Please provide at least one value or set it to None."
-            )
+WITH target AS (SELECT mol_from_smiles('CCO') AS mol)
+SELECT r.reaction_id, tanimoto_sml(rdkit_fp(target.mol), r.product_pattern_fp) AS similarity
+FROM public.reactions AS r CROSS JOIN target
+WHERE target.mol @> r.product_qmol AND r.product_pattern_fp IS NOT NULL
+ORDER BY similarity DESC, r.reaction_id
+LIMIT 10;
 
-    if all(value is None for value in list_params.values()):
-        raise ValueError(
-            "At least one of the criteria parameters must be provided as a list of strings."
-        )
-
-    # Validate functional groups
-    for fg_param_name, fg_param_value in [
-        ("functional_groups_broken", functional_groups_broken),
-        ("functional_groups_formed", functional_groups_formed),
-    ]:
-        if fg_param_value is not None:
-            invalid_groups = [
-                fg for fg in fg_param_value if fg not in FUNCTIONAL_GROUPS
-            ]
-            if invalid_groups:
-                raise ValueError(
-                    f"Invalid functional group(s) in '{fg_param_name}': {invalid_groups}. "
-                    f"Valid functional groups are: {FUNCTIONAL_GROUPS}. "
-                    f"Use the tool 'get_available_functional_groups' to see the list of available functional groups."
-                )
-
-    # Validate bond format
-    bond_pattern = re.compile(r"^\d+-\d+$")  # e.g., "6-6", "6-8"
-    bond_order_pattern = re.compile(
-        r"^\d+-\d+ \(\d+\.\d+->\d+\.\d+\)$"
-    )  # e.g., "6-6 (1.0->2.0)"
-
-    for bond_param_name, bond_param_value, pattern in [
-        ("bonds_formed", bonds_formed, bond_pattern),
-        ("bonds_broken", bonds_broken, bond_pattern),
-        ("bonds_order_changed", bonds_order_changed, bond_order_pattern),
-    ]:
-        if bond_param_value is not None:
-            invalid_bonds = [
-                bond for bond in bond_param_value if not pattern.match(bond)
-            ]
-            if invalid_bonds:
-                if bond_param_name == "bonds_order_changed":
-                    expected_format = 'e.g., "6-6 (1.0->2.0)", "6-8 (2.0->3.0)"'
-                else:
-                    expected_format = 'e.g., "6-6", "6-8"'
-                raise ValueError(
-                    f"Invalid bond format in '{bond_param_name}': {invalid_bonds}. "
-                    f"Expected format: {expected_format}"
-                )
-
-    mol = Chem.MolFromSmiles(molecule_smiles)
-    if mol is None:
-        raise ValueError(f"Invalid SMILES string: {molecule_smiles}")
-
-    return search_reactions_by_criteria(
-        functional_groups_broken=functional_groups_broken,
-        functional_groups_formed=functional_groups_formed,
-        bonds_formed=bonds_formed,
-        bonds_broken=bonds_broken,
-        bonds_order_changed=bonds_order_changed,
-        reference_smiles=molecule_smiles,
-        limit=limit,
-    )
-
-
-@tool(trusted=True)
-def get_template(template_id: str) -> str:
-    """[BRIEF] Retrieves a retrosynthetic template and other information by its ID. [/BRIEF]
-
-    [DETAILED] This function takes a template ID as input and returns the corresponding retrosynthetic template in SMARTS format.
-    If the template ID is not found, it raises a ValueError.
-    It also retrieves the canonical SMARTS template (template for the forward reaction), and an example reaction for that example reaction.
-    [/DETAILED]
-
-    [PROCEDURAL] When to use this tool:
-    - When you need to retrieve a specific retrosynthetic template for analysis or application.
-    - When you want to explore the details of a known retrosynthetic transformation. [/PROCEDURAL]
-
-    [WORKFLOW_INTEGRATION] Typical workflow integration:
-    1. [PREREQUISITE] Identify the template ID you want to retrieve, you can search the template catalog with `search_template_catalog`. [/PREREQUISITE]
-    2. [CURRENT] Use `get_template` to obtain the SMARTS representation of the template. [/CURRENT]
-    3. [FOLLOW_UP] Use the retrieved template with `apply_template` to explore possible precursors for target molecules or validate retrosynthetic steps with `verify_step`. [/FOLLOW_UP]
-    [/WORKFLOW_INTEGRATION]
-
-    [CONTEXTUAL] How this tool works:
-    - The function takes a string representing the template ID as input.
-    - It looks up the template ID in a predefined database or dictionary of retrosynthetic templates.
-    - If the template ID exists, it retrieves and returns the corresponding SMARTS string.
-    - If the template ID does not exist, it raises a ValueError indicating that the template was not found. [/CONTEXTUAL]
-
-    [SYNTACTICAL] Usage examples:
-    [
-        `get_template("123")`,
-        `get_template("45")`,
-        `get_template("7892")`,
-        `get_template("001999")`,
-        `get_template("9999999")`,
-    ]
-    [/SYNTACTICAL]
-
-    Args:
-        template_id (str):
-            [ARGS_BRIEF] Identifier of the retrosynthetic template to retrieve. [/ARGS_BRIEF]
-            [ARGS_DETAILED] The template ID corresponds to a specific retrosynthetic transformation that can be applied to molecules. The templates ids can be found in the template catalog. [/ARGS_DETAILED]
-            [ARGS_SYNTACTICAL] Valid template ID string [/ARGS_SYNTACTICAL]
-            [ARGS_EXAMPLES] "template_123", "template_456", "template_789" [/ARGS_EXAMPLES]
-    Returns:
-        str: The SMARTS representation of the requested retrosynthetic template.
-            [RETURNS_BRIEF] SMARTS string of the retrosynthetic template. [/RETURNS_BRIEF]
-            [RETURNS_DETAILED] The SMARTS string defines the chemical transformation represented by the retrosynthetic template. It can be used in various cheminformatics applications to apply the transformation to target molecules. [/RETURNS_DETAILED]
-            [RETURNS_SYNTACTICAL] Valid SMARTS string [/RETURNS_SYNTACTICAL]
-            [RETURNS_EXAMPLES] "[C:1][O:2]>>[C:1][C:2]", "[C:1][C:2]>>[C:1][O:2]" [/RETURNS_EXAMPLES]
-
-    [RAISES] Exceptions:
-        ValueError:
-            [ERROR_WHEN] Raised when the template ID is not found. [/ERROR_WHEN]
-            [ERROR_DETAILS] This occurs if the provided template ID does not correspond to any known retrosynthetic template in the database. [/ERROR_DETAILS]
-            [ERROR_RECOVERY] Ensure the template ID is correct and exists in the template catalog. [/ERROR_RECOVERY]
-    [/RAISES]
-
-    [LIMITATIONS] Known limitations:
-        - The function relies on the availability of the specified template in the template catalog.
-        - The SMARTS string must be valid and represent a real chemical transformation.
-        - The function may not account for all possible molecular variations and edge cases.
-    [/LIMITATIONS]
-    """
-    return str(search_by_template(template_id))
+For a reactant-side search, replace both product_qmol and product_pattern_fp with
+reactant_qmol and reactant_pattern_fp. For retrosynthesis, pass a product-side
+reaction_id as the template_id to apply_template to check the resulting precursors."""
 
 
 @tool
@@ -363,7 +111,7 @@ def get_available_functional_groups() -> str:
 @tool(trusted=True)
 def apply_template(
     molecule_smiles: str, template_id: str
-) -> tuple[tuple[str, ...], ...]:
+) -> tuple[tuple[str, ...], ...] | str:
     """[BRIEF] Applies a retrosynthetic template to a molecule. If one template is applicable to different groups, all possible outcomes are returned. [/BRIEF]
 
     [DETAILED] Given a molecule in SMILES format and a template ID, this function applies the retrosynthetic template to the molecule and returns a list of precursor SMILES strings.
@@ -376,7 +124,7 @@ def apply_template(
     [/PROCEDURAL]
 
     [WORKFLOW_INTEGRATION] Typical workflow integration:
-    1. [PREREQUISITE] Ensure you have the template of the reaction you want to apply, you can search the template catalog with `search_template_catalog`. [/PREREQUISITE]
+    1. [PREREQUISITE] Identify the catalog ID of the reaction template you want to apply. [/PREREQUISITE]
     2. [CURRENT] Use `apply_template` to get possible precursors for your target molecule. [/CURRENT]
     3. [FOLLOW_UP] Validate the proposed precursors using `verify_step` to ensure the retrosynthetic step is chemically valid. Use `is_buyable` to check if the proposed precursors are commercially available. [/FOLLOW_UP]
     [/WORKFLOW_INTEGRATION]
@@ -412,8 +160,8 @@ def apply_template(
             [ARGS_EXAMPLES] "template_123", "template_456", "template_789" [/ARGS_EXAMPLES]
 
     Returns:
-        tuple[tuple[str, ...], ...]:
-            [RETURNS_BRIEF] Tuple of tuples representing precursor SMILES strings. Each tuple corresponds to one possible outcome. [/RETURNS_BRIEF]
+        tuple[tuple[str, ...], ...] | str:
+            [RETURNS_BRIEF] Tuple of tuples representing precursor SMILES strings. Each tuple corresponds to one possible outcome. If the template cannot be applied to the SMILES that it is provided, a message indicating it is returned. [/RETURNS_BRIEF]
             [RETURNS_DETAILED] Each inner tuple contains SMILES strings of precursor molecules generated by applying the retrosynthetic template to the target molecule. If the template cannot be applied, an empty tuple is returned. [/RETURNS_DETAILED]
             [RETURNS_SYNTACTICAL] Tuple of tuples of valid SMILES strings or an empty tuple [/RETURNS_SYNTACTICAL]
             [RETURNS_EXAMPLES] (("CCBr", "CO"),), () [/RETURNS_EXAMPLES]
@@ -428,6 +176,11 @@ def apply_template(
             [ERROR_WHEN] Raised for any unexpected errors during template application. [/ERROR_WHEN]
             [ERROR_DETAILS] This will be most likely due to issues with the input SMILES string. [/ERROR_DETAILS]
             [ERROR_RECOVERY] Check that the SMILES string being used is correct. [/ERROR_RECOVERY]
+
+        ValueError:
+            [ERROR_WHEN] Raised when the provided SMILES string is invalid. [/ERROR_WHEN]
+            [ERROR_DETAILS] This occurs if the SMILES string cannot be parsed into a valid molecular structure. [/ERROR_DETAILS]
+            [ERROR_RECOVERY] Ensure the SMILES string is correctly formatted. [/ERROR_RECOVERY]
     [/RAISES]
 
     [LIMITATIONS] Known limitations:
@@ -436,13 +189,21 @@ def apply_template(
     - The accuracy of the retrosynthetic predictions is dependent on the quality of the underlying reaction templates and algorithms used in the `rxnutils` package.
     [/LIMITATIONS]
     """
+    mol = Chem.MolFromSmiles(molecule_smiles)
+    if mol is None:
+        raise ValueError("Invalid SMILES string provided.")
+
+    if not return_matching(molecule_smiles, template_id):
+
+        return "This template cannot be applied to the provided SMILES."
+
     return apply_template_retro(molecule_smiles, template_id)
 
 
 @tool(trusted=True)
 def verify_step(molecule_smiles: str, template_id: str, precursors: list[str]) -> bool:
     """
-    [BRIEF] Verifies if a retrosynthetic step is valid. This tool might fail for intramolecular reactions. [/BRIEF]
+    [BRIEF] Checks whether the predicted product matches the target's connectivity, ignoring stereochemistry. This check can fail for intramolecular reactions. [/BRIEF]
 
     [DETAILED] This function checks whether applying a given retrosynthetic template to a set of precursor molecules results in the target molecule.
     It is used to validate retrosynthetic steps in a synthesis route. [/DETAILED]
@@ -520,7 +281,7 @@ def verify_step(molecule_smiles: str, template_id: str, precursors: list[str]) -
 @tool(trusted=True)
 def verify_route(route: str) -> tuple[bool, str]:
     """
-    [BRIEF] Checks route structure and every reaction against the template catalog. [/BRIEF]
+    [BRIEF] Checks the route structure and each reaction against the template catalog. Precursor comparisons use molecular connectivity and ignore stereochemistry. [/BRIEF]
 
     [DETAILED] Parses a JSON route, checks its molecules and reaction nodes, then
     applies each catalog template to its parent product. The submitted reactants
@@ -537,7 +298,7 @@ def verify_route(route: str) -> tuple[bool, str]:
 
     Args:
         route (str):
-            [ARGS_BRIEF] JSON synthesis tree rooted at a molecule. [/ARGS_BRIEF]
+            [ARGS_BRIEF] JSON retrosynthetic tree rooted at a target molecule. [/ARGS_BRIEF]
             [ARGS_DETAILED] Molecules have type "mol", a valid smiles string, and
             optionally one reaction child. Leaves may omit children or use [].
             Reactions have type "reaction", a positive integer catalog
@@ -568,7 +329,7 @@ def search_catalog_by_smiles(
     buyables_database: str | None = None,
 ) -> dict[str, list[dict[str, Any]]] | str:
     """
-    [BRIEF] Searches a catalog for available precursors. [/BRIEF]
+    [BRIEF] Searches the catalog of commercially available chemicals for available precursors. [/BRIEF]
 
     [DETAILED] This function searches a chemical catalog using for a list of SMILES strings to find available precursor chemicals.
     It returns a mapping from each input SMILES to its chemical information dictionaries, or a clear message when none are available. [/DETAILED]
@@ -1065,92 +826,10 @@ def map_reaction_smiles(reaction_smiles: str) -> str:
     return results[0]["mapped_rxn"]
 
 
-@tool(trusted=True)
-def check_smiles_reaction_template_matching(smiles: str, template_id: str) -> bool:
-    """[BRIEF] Checks if the SMARTS of a reaction template matches any substructure in the given SMILES. [/BRIEF]
-
-    [DETAILED] This function takes a SMILES string and a reaction template in SMARTS format as input.
-    It checks whether the reaction template SMARTS can be applied to the molecule represented by the SMILES string. [/DETAILED]
-
-    [PROCEDURAL] When to use this tool:
-    - When you need to verify if a specific reaction template is applicable to a molecule. [/PROCEDURAL]
-
-    [WORKFLOW_INTEGRATION] Typical workflow integration:
-    1. [PREREQUISITE] Obtain the SMILES string of a molecule and the reaction template. You can use the `search_template_catalog_by_criteria` tool to find the appropriate template. [/PREREQUISITE]
-    2. [CURRENT] Use `check_smiles_reaction_template_matching` to check if the template matches the molecule. [/CURRENT]
-    3. [FOLLOW_UP] Use the result to decide whether to apply the template using the `apply_template` tool or to search for alternative templates. [/FOLLOW_UP]
-    [/WORKFLOW_INTEGRATION]
-
-    [CONTEXTUAL] How this tool works:
-    - The function converts the SMILES string into a molecular structure using RDKit to check if the SMILES is valid.
-    - It retrieves the information relative to the reaction template using the provided template ID.
-    - It checks if the reaction template SMARTS matches any substructure in the molecule.
-    - The function returns True if a match is found, otherwise it returns False. [/CONTEXTUAL]
-
-    [SYNTACTICAL] Usage examples:
-    [
-        `check_smiles_reaction_template_matching("CCO", "123")`,
-        `check_smiles_reaction_template_matching("c1ccccc1O", "456")`,
-        `check_smiles_reaction_template_matching("C1=CC=CC=C1", "789")`,
-        `check_smiles_reaction_template_matching("C1=CC=CC=C1C(=O)O", "101")`,
-        `check_smiles_reaction_template_matching("C1=CC=CC=C1C(=O)Cl", "112")`,
-    ]
-    [/SYNTACTICAL]
-
-    Args:
-        smiles (str):
-            [ARGS_BRIEF] SMILES string of the molecule to check. [/ARGS_BRIEF]
-            [ARGS_DETAILED] A valid SMILES string of the molecule that you want to check against the reaction template. [/ARGS_DETAILED]
-            [ARGS_SYNTACTICAL] Valid SMILES string [/ARGS_SYNTACTICAL]
-            [ARGS_EXAMPLES] "CCO", "c1ccccc1O", "C1=CC=CC=C1" [/ARGS_EXAMPLES]
-
-        template_id (str):
-            [ARGS_BRIEF] ID of the reaction template to check. [/ARGS_BRIEF]
-            [ARGS_DETAILED] The unique identifier of the reaction template you want to check against the molecule. [/ARGS_DETAILED]
-            [ARGS_SYNTACTICAL] String representing a template ID [/ARGS_SYNTACTICAL]
-            [ARGS_EXAMPLES] "123", "456", "789" [/ARGS_EXAMPLES]
-
-    Returns:
-        bool:
-            [RETURNS_BRIEF] True if the template matches the molecule, False otherwise. [/RETURNS_BRIEF]
-            [RETURNS_DETAILED] The function returns a boolean value indicating whether the reaction template matches any substructure in the molecule represented by the SMILES string. [/RETURNS_DETAILED]
-            [RETURNS_SYNTACTICAL] Boolean value [/RETURNS_SYNTACTICAL]
-            [RETURNS_EXAMPLES] True, False [/RETURNS_EXAMPLES]
-
-    [RAISES] Exceptions:
-        ValueError:
-            [ERROR_WHEN] Raised when the provided SMILES string is invalid. [/ERROR_WHEN]
-            [ERROR_DETAILS] This occurs if the SMILES string cannot be parsed into a valid molecular structure. [/ERROR_DETAILS]
-            [ERROR_RECOVERY] Ensure the SMILES string is correctly formatted. [/ERROR_RECOVERY]
-
-        ValueError:
-            [ERROR_WHEN] Raised when the provided template ID is invalid or not found. [/ERROR_WHEN]
-            [ERROR_DETAILS] This occurs if the template ID does not correspond to any known reaction template. [/ERROR_DETAILS]
-            [ERROR_RECOVERY] Verify that the template ID is correct and exists in the template catalog. [/ERROR_RECOVERY]
-
-        Exception:
-            [ERROR_WHEN] Raised for any unexpected errors during the matching process. [/ERROR_WHEN]
-            [ERROR_DETAILS] This could be due to connectivity issues, or server errors in the template retrieval service. [/ERROR_DETAILS]
-            [ERROR_RECOVERY] If the error comes from the template retrieval service, being a server error or similar, inform the user. [/ERROR_RECOVERY]
-    [/RAISES]
-
-    [LIMITATIONS] Known limitations:
-    - The function relies on the accuracy and completeness of the underlying template catalog or service used for template retrieval.
-    - The matching process may not account for all stereochemical or conformational variations of the molecule.
-    - If the template retrieval service is down or unreachable, the function will not be able to return results.
-    [/LIMITATIONS]
-    """
-    mol = Chem.MolFromSmiles(smiles)
-    if mol is None:
-        raise ValueError("Invalid SMILES string provided.")
-    return return_matching(smiles, template_id)
-
-
 def create_tools() -> dict[str, Tool]:
     """Create a dictionary of all available tools for the agent environment"""
     return {
-        "search_template_catalog_by_criteria": search_template_catalog_by_criteria,
-        "get_template": get_template,
+        "get_qmol_similarity_guide": get_qmol_similarity_guide,
         "get_available_functional_groups": get_available_functional_groups,
         "apply_template": apply_template,
         "verify_step": verify_step,
@@ -1161,5 +840,4 @@ def create_tools() -> dict[str, Tool]:
         "detect_protection_groups": detect_protection_groups,
         "detect_functional_groups": detect_functional_groups,
         "map_reaction_smiles": map_reaction_smiles,
-        "check_smiles_reaction_template_matching": check_smiles_reaction_template_matching,
     }

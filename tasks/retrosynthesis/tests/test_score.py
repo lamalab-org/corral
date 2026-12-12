@@ -250,7 +250,7 @@ class TestScoreFinal:
             "CO": [{"Price": 4.0}],
         }
 
-        result = score_final(self.leaf_route("C", "CO"), {"prize": 6.5, "max_steps": 1})
+        result = score_final(self.leaf_route("C", "CO"), {"product_smiles": "CCO", "prize": 6.5, "max_steps": 1})
 
         assert result == 1.0
         mock_validate.assert_called_once()
@@ -264,7 +264,7 @@ class TestScoreFinal:
         mock_check_price.return_value = {"C": [{"Price": 2.5}], "CO": []}
 
         result = score_final(
-            self.leaf_route("C", "CO"), {"prize": 100.0, "max_steps": 1}
+            self.leaf_route("C", "CO"), {"product_smiles": "CCO", "prize": 100.0, "max_steps": 1}
         )
 
         assert result == 0.0
@@ -281,7 +281,7 @@ class TestScoreFinal:
         }
 
         result = score_final(
-            self.leaf_route("C", "CO"), {"prize": 6.49, "max_steps": 1}
+            self.leaf_route("C", "CO"), {"product_smiles": "CCO", "prize": 6.49, "max_steps": 1}
         )
 
         assert result == 0.0
@@ -344,21 +344,21 @@ class TestScoreFinal:
                 ],
             }
         )
-        target = {"prize": 1000.0, "max_steps": 2}
+        target = {"product_smiles": "CCCCO", "prize": 1000.0, "max_steps": 2}
         result = score_final(prediction, target)
         assert result == 0.0
 
     def test_score_final_no_max_steps(self):
         """Test scoring raises error when max_steps is not provided."""
         prediction = json.dumps({"type": "mol", "smiles": "CCO", "children": []})
-        target = {"prize": 1000.0}
+        target = {"product_smiles": "CCO", "prize": 1000.0}
         with pytest.raises(ValueError):
             score_final(prediction, target)
 
     def test_score_final_invalid_json(self):
         """Test scoring with invalid JSON."""
         prediction = "not valid json"
-        target = {"prize": 1000.0, "max_steps": 5}
+        target = {"product_smiles": "CCO", "prize": 1000.0, "max_steps": 5}
         result = score_final(prediction, target)
         assert result == 0.0
 
@@ -368,7 +368,7 @@ class TestScoreFinalWithoutPrice:
     def test_score_without_price_invalid_json(self):
         """Test scoring without price with invalid JSON."""
         prediction = "not valid json"
-        target = []
+        target = json.loads(TestScoreFinal.leaf_route("C", "CO"))
         assert score_final_without_price(prediction, target) == 0.0
 
 class TestCheckReactants:
@@ -377,7 +377,7 @@ class TestCheckReactants:
     def test_check_reactants_invalid_json(self):
         """Test with invalid JSON."""
         prediction = "not valid json"
-        target = ["C", "CO"]
+        target = json.loads(TestScoreFinal.leaf_route("C", "CO"))
         result = check_reactants(prediction, target)
         assert result == 0.0
 

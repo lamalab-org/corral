@@ -2,30 +2,27 @@ import psycopg2
 from loguru import logger
 from retrosynthesis.config import get_db_config
 
-# Expected schema - tables and their required columns
-# This schema only includes columns that are actually used by the retrosynthesis tools
-# to avoid technical debt from schema changes that don't affect functionality.
-# Based on columns used in search_by_template() and search_reactions_by_criteria()
+# Catalog schema used by template lookup and direct SQL searches.
 EXPECTED_SCHEMA = {
     "reactions": [
         # Primary key
         "reaction_id",
-        # Template identifiers and patterns (used in both query functions)
+        # Template identifiers and patterns
         "template_hash",
         "retro_smarts_template",
         "canonical_smarts_template",
         "mapped_rxn",
-        # SMILES strings (used in search_reactions_by_criteria)
+        # Example molecules
         "product_smiles",
         "reactant_smiles",
-        # Metadata (used in search_reactions_by_criteria)
+        # Catalog provenance
         "dataset",
         "source_row_id",
         "derive_version",
-        # RDKit molecule objects (used for substructure matching when reference_smiles provided)
+        # RDKit query molecules for substructure matching
         "product_qmol",
         "reactant_qmol",
-        # RDKit fingerprints (used for similarity calculations when reference_smiles provided)
+        # RDKit fingerprints for similarity ranking
         "product_pattern_fp",
         "reactant_pattern_fp",
     ],
