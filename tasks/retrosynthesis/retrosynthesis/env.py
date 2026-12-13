@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from time import perf_counter
 
+from retrosynthesis.catalog_profile import CATALOG_SERVICE, install_unconfined_profile
 from retrosynthesis.checks import check_database
 from retrosynthesis.config import get_db_config
 from retrosynthesis.score import (
@@ -20,6 +21,7 @@ from corral.core.resources import declare_file_resource
 from corral.core.state import ExecutionState
 from corral.core.task import TaskDefinition, with_fixed_inputs
 from corral.report.logging import event, exception_fields
+from corral.runtime import permissions
 
 BASE_WORK_DIR = os.environ.get("CORRAL_WORK_DIR", "CORRAL_WORK_DIR/rethrosynthesis")
 
@@ -70,7 +72,7 @@ def load_tasks_from_json(
 
 
 def _retro_prompt(env: Environment, _state: ExecutionState) -> str:
-    """Render task instructions and the catalog address for terminal users."""
+    """Render task instructions and connection details for terminal users."""
     task = env.current_task
     catalog = ""
     if "terminal" in env.tools:
@@ -79,6 +81,16 @@ def _retro_prompt(env: Environment, _state: ExecutionState) -> str:
             f"The terminal can query the PostgreSQL reaction catalog at "
             f"{db['host']}:{db['port']} (database {db['database']}).\n\n"
         )
+        if os.environ.get("RETRO_DB_SERVICE") == CATALOG_SERVICE:
+            catalog += (
+                "The terminal has a read-only PostgreSQL profile in "
+                "`.pg_service.conf` at `$PGSERVICEFILE`. Run SQL directly with psql.\n"
+                "```sh\npsql -X -w \"service=retro\" -c 'SELECT current_user;'\n```\n"
+                "You can also connect in Python.\n"
+                "```python\nimport psycopg2\n"
+                'conn = psycopg2.connect("service=retro")\n```\n'
+                "Authentication is preconfigured. Do not print or copy the password file.\n\n"
+            )
     prompt = (
         f"{task.description}\n\n"
         f"{catalog}"
@@ -106,6 +118,11 @@ def create_rethrosynthesis_environments(
     started = perf_counter()
     if subtask_level:
         raise ValueError("Retrosynthesis provides full-route tasks at levels 2 and 3.")
+    if (
+        permissions.guardrails_disabled()
+        and os.environ.get("RETRO_DB_SERVICE") == CATALOG_SERVICE
+    ):
+        install_unconfined_profile()
     name = "rethrosynthesis"
     event(
         "INFO",

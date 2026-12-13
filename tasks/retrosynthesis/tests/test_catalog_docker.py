@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from retrosynthesis import bench
+from retrosynthesis.catalog_profile import reader_password
 from retrosynthesis.config import get_db_config
 
 
@@ -17,6 +18,7 @@ def test_managed_benchmark_connects_host_and_trial_to_same_catalog(monkeypatch):
     monkeypatch.setenv("RETRO_DB_PORT", "55432")
     monkeypatch.setenv("RETRO_DB_PASSWORD", "test-password")
     monkeypatch.setenv("RETRO_DB_USER", "postgres")
+    monkeypatch.setenv("RETRO_DB_SERVICE", "previous-service")
     monkeypatch.setenv("RETRO_DB_NAME", "another-database")
     monkeypatch.setenv("POSTGRES_PASSWORD", "admin-password")
 
@@ -61,6 +63,11 @@ def test_managed_benchmark_connects_host_and_trial_to_same_catalog(monkeypatch):
     assert trial["database"] == host["database"] == "reactions_production_db"
     assert trial["user"] == host["user"] == "retro_reader"
     assert trial["password"] == host["password"] == "test-password"
+    assert os.environ["RETRO_DB_SERVICE"] == "retro"
+    assert reader_password() == "test-password"
+    monkeypatch.setenv("RETRO_DB_USER", "postgres")
+    with pytest.raises(ValueError, match="managed catalog reader"):
+        reader_password()
 
 
 @pytest.mark.parametrize(
@@ -82,3 +89,4 @@ def test_only_managed_docker_runs_start_the_catalog(monkeypatch, options):
     )
     setup.assert_not_called()
     assert run.await_args.args[0].env_kwargs["level"] == 3
+    assert "RETRO_DB_SERVICE" not in run.await_args.args[0].sandbox_env

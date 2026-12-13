@@ -144,21 +144,34 @@ def test_agent_prompt_contains_only_the_instructions_and_submission_format(
             assert task["uuid"] not in prompt
 
 
-def test_docker_terminal_prompt_includes_public_catalog_address(tmp_path, monkeypatch):
+@pytest.mark.parametrize("level", [2, 3])
+@pytest.mark.parametrize("managed", [True, False])
+def test_docker_terminal_prompt_includes_public_catalog_address(
+    tmp_path, monkeypatch, level, managed
+):
     from corral.runtime.environment_loader import load_environment_group
     from corral.workspace import AbsoluteWorkspaceFilesystem, build_terminal_tool
 
     monkeypatch.setenv("RETRO_DB_HOST", "corral-retro-db")
+    monkeypatch.delenv("RETRO_SCORER_DB_HOST", raising=False)
+    if managed:
+        monkeypatch.setenv("RETRO_DB_SERVICE", "retro")
+    else:
+        monkeypatch.delenv("RETRO_DB_SERVICE", raising=False)
     monkeypatch.setenv("RETRO_DB_PORT", "5432")
     monkeypatch.setenv("RETRO_DB_NAME", "reactions_production_db")
     monkeypatch.setenv("RETRO_DB_PASSWORD", "private-test-value")
     env = load_environment_group(
-        "retrosynthesis", env_kwargs={"work_dir": str(tmp_path), "level": 2}
-    )["make_1_lvl2"]
+        "retrosynthesis", env_kwargs={"work_dir": str(tmp_path), "level": level}
+    )[f"make_1_lvl{level}"]
     env.tools["terminal"] = build_terminal_tool(AbsoluteWorkspaceFilesystem(tmp_path))
     prompt = env.initial_event(execution_id="terminal-prompt").task["prompt"]
     assert "corral-retro-db:5432 (database reactions_production_db)" in prompt
     assert "private-test-value" not in prompt
+    assert ('psql -X -w "service=retro"' in prompt) == managed
+    assert ('psycopg2.connect("service=retro")' in prompt) == managed
+    assert (".pg_service.conf" in prompt) == managed
+    assert ("$PGSERVICEFILE" in prompt) == managed
 
 
 def test_removed_level_two_subtasks_are_unavailable(tmp_path):

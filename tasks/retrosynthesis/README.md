@@ -57,6 +57,36 @@ container and its volume available for rollback.
 | Agent terminal or tool inside a retro trial | `corral-retro-db:5432` | `reactions_production_db` |
 | Scorer or client on the runner host | `127.0.0.1:5432` | `reactions_production_db` |
 
+The Retro worker image includes `psql`. The managed launcher provides a
+read-only PostgreSQL service named `retro`. Both level prompts show how to
+query the catalog from the agent's native shell or the Corral terminal.
+
+```sh
+psql -X -w "service=retro" -c 'SELECT current_user;'
+```
+
+This prints `retro_reader`. The `-X` option skips startup scripts and `-w`
+prevents an interactive password prompt. Python uses the same service.
+
+```python
+import psycopg2
+
+conn = psycopg2.connect("service=retro")
+```
+
+Both clients read the `[retro]` section of `.pg_service.conf` at
+`$PGSERVICEFILE`. Its `passfile` setting points to a separate `.pgpass`
+scoped to the catalog address, database and `retro_reader` role. Neither
+command requires a password argument. Both files have mode `0600`.
+Guarded workers get fresh files in private temporary storage outside the
+saved workspace. Trials with guardrails off use the trial process's temporary
+storage. The worker can read the credential. Keep the password file out of
+logs and submissions.
+
+Rebuild worker images after updating the launcher and runtime. The managed
+launcher forwards `RETRO_DB_SERVICE=retro` to enable this profile. External
+catalogs and local runs keep their own connection settings.
+
 The runner publishes the host port on loopback. Set `RETRO_DB_PORT` before
 the first launch to use a different host port. Trials still use port 5432.
 Managed trials and the scorer connect over TCP as `retro_reader`, which has
