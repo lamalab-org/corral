@@ -4,13 +4,17 @@ This directory contains the retrosynthesis task environment for Corral. It provi
 
 ## Route validation
 
-Level 2 scores the prescribed route in the reaction hints. Each reaction must
-use its specified integer template ID and connect the expected product to the
-complete set of expected precursors. The comparison covers the entire tree,
+Level 2 accepts any catalog template that reproduces the prescribed step.
+Each reaction must supply a positive integer `template_id`. The scorer applies
+that template to the parent molecule and checks the complete precursor set
+using the same catalog validation as `verify_route`. The ID can differ from
+the reference ID.
+
+The submitted molecular tree must still match the full reference tree,
 including intermediate structures, stereochemistry and repeated molecules.
 Atom-map numbering, equivalent SMILES and the order of sibling precursors do
-not affect the score. The scorer uses the frozen reference tree in the task
-definition. The model receives the chemistry prompt and submission format.
+not affect the score. The model receives the chemistry prompt and submission
+format. This scoring rule is versioned as `retrosynthesis-prescribed-route-v4`.
 
 Level 3 accepts catalog routes to the requested product within the step limit
 and price budget. It requires at least one reaction. Level 3 and `verify_route`
@@ -18,11 +22,8 @@ check each submitted reaction against the catalog and compare precursor
 connectivity, including multiplicity. `verify_step` uses the same comparison and
 also accepts custom SMARTS for exploring transformations.
 
-The 2026-10-23 correction adds the missing reaction checks to `check_reactants`
-and fixes the reversed traversal condition in the previous route validator.
-The flagged trials were rescored once; the corrected scores and rejection
-reasons are retained in the
-[retrosynthesis reports](../../reports/retrosynthesis/README.md).
+See the [Retro Mini v2 reports](../../reports/retrosynthesis/mini-v2/README.md)
+for the rescored Level 2 results.
 
 ## Database Setup
 

@@ -125,28 +125,30 @@ def score_final(prediction: str | dict, target: dict) -> float:
 
 
 def _route_key(molecule: dict) -> tuple:
-    """Compare the full tree independently of atom maps, SMILES spelling and sibling order."""
+    """Compare molecular trees independently of template IDs, atom maps and sibling order."""
     smiles = canonicalize_smiles(molecule["smiles"])
     if smiles is None:
         raise ValueError("Invalid molecule in route")
     if not molecule.get("children"):
-        return smiles, 0, ()
+        return smiles, ()
     reaction = molecule["children"][0]
     precursors = tuple(sorted(_route_key(child) for child in reaction["children"]))
-    return smiles, reaction["template_id"], precursors
+    return smiles, precursors
 
 
 def score_final_without_price(prediction: str | dict, target: dict) -> float:
-    """Require the reference product, template ID and complete precursor tree at every step."""
+    """Require the reference molecular tree and a valid catalog template at every step."""
     if not isinstance(target, dict) or target.get("type") != "mol" or not target.get("children"):
         raise ValueError("Level 2 requires a reference route. Regenerate the task definitions.")
     expected = _route_key(target)
     try:
         route = _parse_route(prediction)
         valid, _ = validate_molecule(route)
-        return float(valid and _route_key(route) == expected)
+        if not valid or _route_key(route) != expected:
+            return 0.0
     except (ValueError, KeyError, TypeError, RecursionError):
         return 0.0
+    return float(validate_reactions_with_products(route))
 
 
 def check_reactants(prediction: str | dict, target: dict) -> float:

@@ -56,7 +56,7 @@ def load_tasks_from_json(
                     target=raw_target,
                 ),
                 scorer_version=(
-                    "retrosynthesis-prescribed-route-v3"
+                    "retrosynthesis-prescribed-route-v4"
                     if scoring_name in {"check_reactants", "score_final_without_price"}
                     else "retrosynthesis-route-v2"
                 ),

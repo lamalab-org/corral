@@ -71,6 +71,7 @@ def test_checks_nested_reactions_after_valid_root():
 def test_rejects_placeholder_and_non_catalog_identifiers(template_id):
     with patch("retrosynthesis.retrosynthesis_utils.search_by_template") as lookup:
         assert not validate_route_reactions(route(template_id))[0]
+        assert check_reactants(route(template_id), route()) == 0
         lookup.assert_not_called()
 
 
@@ -79,6 +80,7 @@ def test_missing_catalog_entry_fails(catalog):
     valid, error = validate_route_reactions(route())
     assert not valid
     assert "not found in database" in error
+    assert check_reactants(route(456), route()) == 0
 
 
 def test_template_that_does_not_apply_fails(catalog):
@@ -111,10 +113,11 @@ def test_malformed_nodes_cannot_bypass_reaction_checks(bad_node):
 def test_database_outage_is_not_a_failed_synthesis(catalog):
     catalog.side_effect = psycopg2.OperationalError("catalog unavailable")
     answer = json.dumps(route())
-    assert check_reactants(answer, route()) == 1
-    catalog.assert_not_called()
+    with pytest.raises(psycopg2.OperationalError):
+        check_reactants(answer, route())
     with pytest.raises(psycopg2.OperationalError):
         score_final(answer, {"product_smiles": "CCO", "prize": 100, "max_steps": 1})
+
 
 @pytest.mark.parametrize("submitted_root", ["O", "CCO"])
 def test_scored_routes_require_a_reaction_even_if_the_leaf_is_buyable(submitted_root):
@@ -146,9 +149,27 @@ def test_product_comparison_accepts_equivalent_smiles_and_preserves_stereochemis
     )
 
 
-def test_guided_route_rejects_a_different_id_even_for_the_same_chemistry(catalog):
-    assert check_reactants(route(template_id=456), route(template_id=123)) == 0
-    catalog.assert_not_called()
+def test_guided_route_accepts_a_different_valid_catalog_id(catalog):
+    assert check_reactants(route(template_id=456), route(template_id=123)) == 1
+    catalog.assert_called_once_with("456")
+
+
+def test_guided_route_checks_template_outcomes_even_when_the_tree_matches(catalog):
+    assert check_reactants(route(456, ["C"]), route(123, ["C"])) == 0
+    catalog.assert_called_once_with("456")
+
+
+def test_guided_route_checks_alternative_templates_at_nested_steps():
+    expected = route()
+    expected["children"][0]["children"] = [route(456, ["C"], "CC=O")]
+    submitted = route()
+    submitted["children"][0]["children"] = [route(789, ["C"], "CC=O")]
+    with patch("retrosynthesis.retrosynthesis_utils.apply_template_retro") as apply:
+        apply.side_effect = [(("CC=O",),), (("C",),)]
+        assert check_reactants(submitted, expected) == 1
+        apply.assert_called_with("CC=O", "789")
+        apply.side_effect = [(("CC=O",),), ()]
+        assert check_reactants(submitted, expected) == 0
 
 
 def test_prescribed_route_checks_each_branch_and_preserves_duplicate_precursors():
@@ -162,7 +183,9 @@ def test_prescribed_route_checks_each_branch_and_preserves_duplicate_precursors(
     submitted = copy.deepcopy(expected)
     branches = submitted["children"][0]["children"]
     branches.reverse()
-    assert check_reactants(submitted, expected) == 1
+    with patch("retrosynthesis.retrosynthesis_utils.apply_template_retro") as apply:
+        apply.side_effect = [(("CC", "CO"),), (("O",),), (("C", "C"),)]
+        assert check_reactants(submitted, expected) == 1
 
     branches[1]["children"][0]["children"].pop()
     assert check_reactants(submitted, expected) == 0
@@ -187,4 +210,6 @@ def test_prescribed_route_requires_correct_intermediates_and_their_stereo():
     intermediate["smiles"] = "C[C@H](O)F"
     intermediate.pop("children")
     assert check_reactants(submitted, expected) == 0
-    assert check_reactants(expected, expected) == 1
+    with patch("retrosynthesis.retrosynthesis_utils.apply_template_retro") as apply:
+        apply.side_effect = [(("C[C@H](O)F",),), (("C",),)]
+        assert check_reactants(expected, expected) == 1
