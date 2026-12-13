@@ -379,31 +379,68 @@ def _load_json_path(path: str | Path) -> Any:
     return json.loads(p.read_text(encoding="utf-8"))
 
 
+_BOILERPLATE_USER_PREFIXES = (
+    "no present unconstructive epistemic patterns detected",
+    "no valid action was found",
+)
+
+
+def _message_text(msg: Mapping[str, Any]) -> str:
+    content = msg.get("content")
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        return " ".join(
+            str(p.get("text", ""))
+            for p in content
+            if isinstance(p, Mapping) and p.get("text")
+        ).strip()
+    return ""
+
+
 def _extract_user_prompt(trace_or_doc: Any) -> str:
-    """Extract the initial public user prompt text (strictly step-0 input, zero GT)."""
+    """Extract the public task prompt text across all transcript layouts (zero GT).
+
+    Scans ``user`` and ``system`` messages without truncating to the first few
+    turns, because coding and multi-agent harnesses (``codex``, ``openhands``,
+    ``denario``) may emit the task specification later in ``messages`` or under
+    ``role == "system"``, while ``epistemic``/``react`` may interleave short
+    harness-nudge user messages early in the log.
+    """
     if not isinstance(trace_or_doc, Mapping):
         return ""
+    for key in ("user_prompt", "task_prompt", "prompt"):
+        val = trace_or_doc.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
     msgs = trace_or_doc.get("messages")
     if not isinstance(msgs, Sequence) or isinstance(msgs, str | bytes):
         return ""
-    parts: list[str] = []
-    for msg in msgs[:6]:
-        if not isinstance(msg, Mapping) or msg.get("role") != "user":
+    task_spec_parts: list[str] = []
+    fallback_user_parts: list[str] = []
+    for msg in msgs:
+        if not isinstance(msg, Mapping):
             continue
-        content = msg.get("content")
-        if isinstance(content, str) and content.strip():
-            parts.append(content)
-        elif isinstance(content, list):
-            joined = " ".join(
-                str(p.get("text", ""))
-                for p in content
-                if isinstance(p, Mapping) and p.get("text")
-            )
-            if joined.strip():
-                parts.append(joined)
-        if len(parts) >= 2:
+        role = msg.get("role")
+        if role not in ("user", "system"):
+            continue
+        text = _message_text(msg)
+        if not text:
+            continue
+        low = text.lower()
+        if any(low.startswith(pref) for pref in _BOILERPLATE_USER_PREFIXES):
+            continue
+        if "node_a" in low or "measurements:" in low:
+            task_spec_parts.append(text)
             break
-    return "\n".join(parts)
+        if "measurements" in low or ("task:" in low and "description:" in low):
+            if len(task_spec_parts) < 3:
+                task_spec_parts.append(text)
+        elif role == "user" and len(fallback_user_parts) < 2:
+            fallback_user_parts.append(text)
+    if task_spec_parts:
+        return "\n".join(task_spec_parts)
+    return "\n".join(fallback_user_parts)
 
 
 def quantify_trace(

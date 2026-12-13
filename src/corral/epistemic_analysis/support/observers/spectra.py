@@ -61,12 +61,16 @@ class SpectraObserver:
       Student-t wavenumber alignment between ``ir_spectra`` and simulated IR.
     - **HRMS (mass spectrometry):** Exact IUPAC monoisotopic mass across
       standard ionization adducts plus M+2 heavy-isotope (Cl/Br/S/O) envelope
-      checks against candidate SMILES. Strongly falsifies wrong formulas while
-      limiting formula-only reward (+0.4 nats) since HRMS does not distinguish
-      constitutional isomers.
+      checks against candidate SMILES. Strictly falsificatory against the
+      ``Untested isomers`` escape hatch (``match_reward=0.0``: matching formula
+      yields ``Delta_ell = 0`` since all constitutional isomers share the same
+      formula; wrong mass or halogen count yields ``Delta_ell < 0``).
     - **2D HSQC NMR:** Direct C-H proton-count topology check plus simulated 1D
       cross-peak support (and fallback projected 13C/1H shifts if 1D NMR was
       not acquired).
+    - **No temporal look-ahead:** Candidates only become live when first tested
+      via ``simulate_spectra``; HRMS and HSQC acquisitions only score already-live
+      candidates and are applied to later candidates upon their first simulation.
     """
 
     name = "spectra_elucidation"
@@ -138,6 +142,7 @@ class SpectraObserver:
         state: dict[str, Any] = {
             "smiles_to_id": smiles_to_id,
             "id_to_smiles": id_to_smiles,
+            "live_cids": set(),
             "exp_c13": [],
             "exp_h1": [],
             "exp_h1_multiplets": [],
@@ -172,10 +177,14 @@ class SpectraObserver:
                 step_label="HRMS",
             )
         deltas: dict[str, float] = {}
-        for cid, smi in state["id_to_smiles"].items():
+        live_cids: set[str] = state["live_cids"]
+        for cid in sorted(live_cids):
             if cid in state["ms_scored_cids"]:
                 continue
-            comp = compare_ms_spectrum(exp_ms, smi)
+            smi = state["id_to_smiles"].get(cid, "")
+            if not smi:
+                continue
+            comp = compare_ms_spectrum(exp_ms, smi, match_reward=0.0)
             state["ms_scored_cids"].add(cid)
             if abs(comp.log_bf) > 1e-9:
                 deltas[cid] = comp.log_bf
@@ -183,7 +192,7 @@ class SpectraObserver:
         return EvidenceUpdate(
             "empirical",
             deltas,
-            f"HRMS base m/z={exp_ms.base_mz:.4f}{m2_str} audited across {len(state['id_to_smiles'])} candidates",
+            f"HRMS base m/z={exp_ms.base_mz:.4f}{m2_str} audited across {len(live_cids)} live candidates",
             scale="exact_formula",
             step_label="HRMS",
             metadata={"ms_base_mz": exp_ms.base_mz, "ms_m2_ratio": exp_ms.m2_ratio},
@@ -195,8 +204,12 @@ class SpectraObserver:
         peaks = parse_hsqc_peaks(action.result)
         state["exp_hsqc"] = peaks
         deltas: dict[str, float] = {}
-        for cid, smi in state["id_to_smiles"].items():
+        live_cids: set[str] = state["live_cids"]
+        for cid in sorted(live_cids):
             if cid in state["hsqc_topo_scored_cids"] or not peaks:
+                continue
+            smi = state["id_to_smiles"].get(cid, "")
+            if not smi:
                 continue
             comp = compare_hsqc_to_simulated_1d(peaks, (), (), candidate_smiles=smi)
             state["hsqc_topo_scored_cids"].add(cid)
@@ -205,7 +218,7 @@ class SpectraObserver:
         return EvidenceUpdate(
             "empirical",
             deltas,
-            f"Recorded 2D HSQC ({len(peaks)} C-H cross-peaks; topology checked on {len(state['id_to_smiles'])} candidates)",
+            f"Recorded 2D HSQC ({len(peaks)} C-H cross-peaks; topology checked on {len(live_cids)} live candidates)",
             scale="exact_formula",
             step_label="HSQC",
             metadata={"n_hsqc_peaks": len(peaks)},
@@ -235,11 +248,13 @@ class SpectraObserver:
             meta["ir_diag_unmatched"] = ir_comp.diag_unmatched
 
         if state["exp_hsqc"]:
-            # Avoid double-penalizing C-H count if topology already ran at HSQC acquisition.
+            # Avoid double-penalizing C-H count if topology already ran on this cid.
             smi_arg = None if cid in state["hsqc_topo_scored_cids"] else smi
             hsqc_comp = compare_hsqc_to_simulated_1d(
                 state["exp_hsqc"], sim_c13, sim_h1_mults, candidate_smiles=smi_arg
             )
+            if smi_arg:
+                state["hsqc_topo_scored_cids"].add(cid)
             extra_delta += hsqc_comp.log_bf
             if abs(hsqc_comp.log_bf) > 1e-9:
                 notes.append(f"HSQC={hsqc_comp.log_bf:+.2f}")
@@ -247,10 +262,11 @@ class SpectraObserver:
             meta["hsqc_mean_c_err_ppm"] = hsqc_comp.mean_c_err_ppm
 
         if state["exp_ms"] is not None and cid not in state["ms_scored_cids"] and smi:
-            ms_comp = compare_ms_spectrum(state["exp_ms"], smi)
+            ms_comp = compare_ms_spectrum(state["exp_ms"], smi, match_reward=0.0)
             state["ms_scored_cids"].add(cid)
             extra_delta += ms_comp.log_bf
-            notes.append(f"MS={ms_comp.log_bf:+.2f}")
+            if abs(ms_comp.log_bf) > 1e-9:
+                notes.append(f"MS={ms_comp.log_bf:+.2f}")
             meta["ms_log_bf"] = ms_comp.log_bf
             meta["ms_error_da"] = ms_comp.mass_error_da
 
@@ -265,6 +281,7 @@ class SpectraObserver:
             return EvidenceUpdate(
                 "empirical", {}, "Simulated unnamed molecule", scale="exact_formula"
             )
+        state["live_cids"].add(cid)
         sim = _parse_sim_spectra_dict(action.result)
         sim_c13 = parse_c13_peaks(sim.get("c13_nmr", ""))
         sim_h1_mults = parse_h1_multiplets(sim.get("h_nmr", ""))

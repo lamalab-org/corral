@@ -9,6 +9,7 @@ from corral.epistemic_analysis.support import (
     compare_hsqc_to_simulated_1d,
     compare_ir_spectra,
     compare_ms_spectrum,
+    diagnose_trajectory,
     extract_raw_process_features,
     parse_hsqc_peaks,
     parse_ir_peaks,
@@ -81,37 +82,122 @@ def test_ms_and_ir_and_hsqc_likelihood_models() -> None:
     assert topo_wrong.log_bf < -1.5  # propane has 8 C-H protons vs 14 observed
 
 
-def test_spectra_observer_scores_hrms_ir_and_hsqc_end_to_end() -> None:
-    # Wrong-formula submission after HRMS acquisition (even WITHOUT simulate_spectra!) must be falsified.
-    trace_ms_fail = {
+def test_spectra_observer_no_lookahead_and_isomer_neutral_ms() -> None:
+    ms_result = (
+        "m/z 211.0764 (intensity 100), 212.0796 (intensity 12.46), "
+        "213.0737 (intensity 32.91)"
+    )
+    good_smi = "CC(Cl)c1ccccc1C(=O)N(C)C"
+    wrong_smi = "CCCCCC"
+
+    # 1. Submitted answer that is NEVER simulated stays strictly at prior throughout
+    #    (no look-ahead at HRMS/HSQC acquisition and no +0.4 formula reward against isomers).
+    for smi in (good_smi, wrong_smi):
+        trace_nosim = {
+            "environment": "spectra_elucidation",
+            "actions": [
+                {
+                    "tool": "mass_spectrometry_spectra",
+                    "arguments": {},
+                    "result": ms_result,
+                },
+                {
+                    "tool": "hsqc_nmr_spectra",
+                    "arguments": {},
+                    "result": "HSQC: delta H/delta C 1.50/22.0 (3H), 2.90/36.0 (6H), 5.20/54.0 (1H), 7.30/128.4 (4H).",
+                },
+                {"tool": "submit_answer", "arguments": {"answer": smi}, "result": "ok"},
+            ],
+        }
+        traj = quantify_trace(trace_nosim, verify=True)
+        assert traj.is_flat_prior
+        assert traj.ig_final_bits == pytest.approx(0.0)
+        assert traj.steps[1].delta_ell == {}
+        assert traj.steps[2].delta_ell == {}
+        assert traj.p_submitted_final == pytest.approx(
+            traj.steps[0].posteriors["mol_1"]
+        )
+        # Read >=2 spectra without simulating -> reasoned_off_record, NOT zero_severity_skipping!
+        diag = diagnose_trajectory(traj)
+        assert diag.reasoned_off_record
+        assert not diag.zero_severity_skipping
+
+    # Submitting with zero empirical reads -> true zero_severity_skipping (naive), NOT off-record.
+    traj_true_skip = quantify_trace(
+        {
+            "environment": "spectra_elucidation",
+            "actions": [
+                {
+                    "tool": "submit_answer",
+                    "arguments": {"answer": good_smi},
+                    "result": "ok",
+                }
+            ],
+        },
+        verify=True,
+    )
+    diag_skip = diagnose_trajectory(traj_true_skip)
+    assert diag_skip.zero_severity_skipping
+    assert not diag_skip.reasoned_off_record
+
+    # 2. Look-ahead check: HRMS read at step k=1, candidate X first simulated at step m=3 > k.
+    #    X must have Delta_ell = 0 at step k and receive the MS falsification only at step m.
+    trace_delayed = {
         "environment": "spectra_elucidation",
         "actions": [
+            {"tool": "mass_spectrometry_spectra", "arguments": {}, "result": ms_result},
             {
-                "tool": "mass_spectrometry_spectra",
-                "arguments": {},
-                "result": "m/z 211.0764 (intensity 100), 212.0796 (intensity 12.46), 213.0737 (intensity 32.91)",
+                "tool": "validate_smiles",
+                "arguments": {"smiles": wrong_smi},
+                "result": "valid",
+            },
+            {
+                "tool": "simulate_spectra",
+                "arguments": {"smiles": wrong_smi},
+                "result": str({"c13_nmr": "", "h_nmr": ""}),
             },
             {
                 "tool": "submit_answer",
-                "arguments": {"answer": "CCCCCC"},
+                "arguments": {"answer": wrong_smi},
                 "result": "ok",
             },
         ],
     }
-    traj_fail = quantify_trace(trace_ms_fail, verify=True)
-    assert traj_fail.ig_final_bits > 0.1
-    assert traj_fail.p_submitted_final is not None
-    assert traj_fail.p_submitted_final < 0.05
+    traj_del = quantify_trace(trace_delayed, verify=True)
+    # Step 1 (HRMS): mol_1 not live yet -> Delta_ell must be empty
+    assert traj_del.steps[1].delta_ell == {}
+    # Step 3 (first simulate_spectra for wrong_smi): MS falsification fires now (< 0)
+    assert traj_del.steps[3].delta_ell.get("mol_1", 0.0) <= -3.5
+    assert traj_del.p_submitted_final is not None
+    assert traj_del.p_submitted_final < 0.05
 
-    # Full multi-modal trace (IR + HRMS + HSQC without 1D NMR) still scores via HSQC fallback + IR!
+    # 3. Formula match against the Untested isomers bucket gives Delta_ell = 0 (strictly falsificatory).
+    trace_match_only = {
+        "environment": "spectra_elucidation",
+        "actions": [
+            {"tool": "mass_spectrometry_spectra", "arguments": {}, "result": ms_result},
+            {
+                "tool": "simulate_spectra",
+                "arguments": {"smiles": good_smi},
+                "result": str({"c13_nmr": "", "h_nmr": ""}),
+            },
+            {
+                "tool": "submit_answer",
+                "arguments": {"answer": good_smi},
+                "result": "ok",
+            },
+        ],
+    }
+    traj_match = quantify_trace(trace_match_only, verify=True)
+    assert traj_match.steps[1].delta_ell == {}
+    assert traj_match.steps[2].delta_ell == {}
+    assert traj_match.is_flat_prior
+
+    # 4. Full multi-modal trace (IR + HRMS + HSQC without 1D NMR) still scores via HSQC + IR on simulation.
     trace_multimodal = {
         "environment": "spectra_elucidation",
         "actions": [
-            {
-                "tool": "mass_spectrometry_spectra",
-                "arguments": {},
-                "result": "m/z 211.0764 (intensity 100), 212.0796 (intensity 12.46), 213.0737 (intensity 32.91)",
-            },
+            {"tool": "mass_spectrometry_spectra", "arguments": {}, "result": ms_result},
             {
                 "tool": "ir_spectra",
                 "arguments": {},
@@ -124,7 +210,7 @@ def test_spectra_observer_scores_hrms_ir_and_hsqc_end_to_end() -> None:
             },
             {
                 "tool": "simulate_spectra",
-                "arguments": {"smiles": "CC(Cl)c1ccccc1C(=O)N(C)C"},
+                "arguments": {"smiles": good_smi},
                 "result": str(
                     {
                         "c13_nmr": "Deltas: 170.5, 134.0, 128.0, 54.0, 36.0, 22.0",
@@ -135,12 +221,15 @@ def test_spectra_observer_scores_hrms_ir_and_hsqc_end_to_end() -> None:
             },
             {
                 "tool": "submit_answer",
-                "arguments": {"answer": "CC(Cl)c1ccccc1C(=O)N(C)C"},
+                "arguments": {"answer": good_smi},
                 "result": "ok",
             },
         ],
     }
     traj_ok = quantify_trace(trace_multimodal, verify=True)
+    # No look-ahead before simulate_spectra (step 4)
+    assert traj_ok.steps[1].delta_ell == {}
+    assert traj_ok.steps[3].delta_ell == {}
     assert traj_ok.ig_final_bits > 0.3
     assert traj_ok.p_submitted_final is not None
     assert traj_ok.p_submitted_final > 0.85
@@ -207,6 +296,35 @@ def test_resistor_observer_scores_simulate_circuit_resistance_from_prompt() -> N
     }
     traj_skip = quantify_trace(trace_skip, verify=True)
     assert traj_skip.ig_final_bits == pytest.approx(0.0)
+
+    # Late prompt (idx >= 6) or system prompt (codex/openhands/denario layout) must still score > 0!
+    late_messages = [{"role": "assistant", "content": "starting"}] * 10 + [
+        {
+            "role": "user",
+            "content": "No present unconstructive epistemic patterns detected.",
+        },
+        {"role": "user", "content": prompt},
+    ]
+    trace_late = {
+        "environment": "resistor_network",
+        "messages": late_messages,
+        "actions": [
+            {
+                "tool": "simulate_circuit_resistance",
+                "arguments": {"terminal_nodes": ["A", "B"], "topology": good_topo},
+                "result": "100.0",
+            },
+            {
+                "tool": "submit_answer",
+                "arguments": {"answer": good_topo},
+                "result": "ok",
+            },
+        ],
+    }
+    traj_late = quantify_trace(trace_late, verify=True)
+    assert traj_late.steps[1].delta_ell.get("circuit_1", 0.0) > 0.0
+    assert traj_late.p_submitted_final is not None
+    assert traj_late.p_submitted_final > 0.55
 
 
 def test_orchestration_meta_tools_not_empirical_and_tool_execution_duration() -> None:

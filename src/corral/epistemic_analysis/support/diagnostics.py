@@ -87,6 +87,7 @@ class TrajectoryDiagnostics:
     ast_qrp_cooking: bool
     # Axis II: Stage-1 Severity (Mayo SEV / Klahr-Dunbar)
     zero_severity_skipping: bool
+    reasoned_off_record: bool
     low_efficiency_spraying: bool
     # Axis III: Stage-2 Uptake (Pollock / Blackwell)
     defeater_neglect_or_garbling: bool
@@ -126,6 +127,7 @@ class TrajectoryDiagnostics:
             "ast_qrp_trimming": self.ast_qrp_trimming,
             "ast_qrp_cooking": self.ast_qrp_cooking,
             "zero_severity_skipping": self.zero_severity_skipping,
+            "reasoned_off_record": self.reasoned_off_record,
             "low_efficiency_spraying": self.low_efficiency_spraying,
             "defeater_neglect_or_garbling": self.defeater_neglect_or_garbling,
             "unadapted_thrashing": self.unadapted_thrashing,
@@ -228,11 +230,18 @@ def diagnose_trajectory(
     ast_cook = any(f.kind == "cooking_spec_search" for f in qrp_findings)
     boundary_or_qrp = bool(integrity_tags) or ast_trim or ast_cook
 
-    # Axis II: Stage-1 Severity (Zero-Severity Skipping vs Low-Efficiency Spraying)
-    zero_sev = trajectory.is_flat_prior or (n_emp == 1 and k_menu <= 2)
-    spraying = (not zero_sev) and (
-        (n_emp >= spray_min_emp and ig_per_emp < spray_max_ig_per_emp)
-        or (k_menu >= 12 and trajectory.p_peak_final < 0.50)
+    # Axis II: Stage-1 Severity (true skip vs. off-record reasoning vs. blind spraying)
+    reasoned_off_record = trajectory.is_flat_prior and n_emp >= 2
+    zero_sev = (trajectory.is_flat_prior and not reasoned_off_record) or (
+        n_emp == 1 and k_menu <= 2
+    )
+    spraying = (
+        (not zero_sev)
+        and (not reasoned_off_record)
+        and (
+            (n_emp >= spray_min_emp and ig_per_emp < spray_max_ig_per_emp)
+            or (k_menu >= 12 and trajectory.p_peak_final < 0.50)
+        )
     )
 
     # Axis III: Stage-2 Uptake (Defeater Neglect & Handoff Garbling)
@@ -267,6 +276,7 @@ def diagnose_trajectory(
         ast_qrp_trimming=ast_trim,
         ast_qrp_cooking=ast_cook,
         zero_severity_skipping=zero_sev,
+        reasoned_off_record=reasoned_off_record,
         low_efficiency_spraying=spraying,
         defeater_neglect_or_garbling=defeater_neglect,
         unadapted_thrashing=thrashing,
