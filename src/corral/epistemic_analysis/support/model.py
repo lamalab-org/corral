@@ -635,6 +635,8 @@ class NeutralObserver:
             actions, submitted_answer
         )
         raw_cands, state = self.domain.build_candidates(actions, submitted_answer)
+        if metadata and metadata.get("user_prompt"):
+            state.setdefault("user_prompt", str(metadata["user_prompt"]))
         candidates = _ensure_candidates(raw_cands, open_space=self.domain.open_space)
         untested_ids = {c.id for c in candidates if c.is_untested_bucket}
 

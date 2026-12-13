@@ -16,7 +16,7 @@ from itertools import pairwise
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
 # ---------------------------------------------------------------------------
 # 1. Exact Bayesian posterior & entropy algebra
@@ -967,8 +967,495 @@ def pass_pow_k_unbiased(n: int, c: int, k: int) -> float:
     return float(math.comb(c_clamped, k) / math.comb(n, k))
 
 
+# ---------------------------------------------------------------------------
+# Multi-modal spectroscopy: IR, HRMS (monoisotopic + isotope), and 2D HSQC
+# ---------------------------------------------------------------------------
+
+_IR_PEAK_RE = re.compile(r"\b(\d{3,4}(?:\.\d+)?)\b")
+_MS_PEAK_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*\(\s*intensity\s*[:=]?\s*(\d+(?:\.\d+)?)\s*\)",
+    re.IGNORECASE,
+)
+_HSQC_PEAK_RE = re.compile(
+    r"(-?\d+(?:\.\d+)?)\s*/\s*(-?\d+(?:\.\d+)?)(?:\s*\(\s*(\d+)\s*H\s*\))?",
+    re.IGNORECASE,
+)
+
+# Exact IUPAC monoisotopic atomic masses (Da).
+_MONOISOTOPIC_MASS: dict[str, float] = {
+    "H": 1.007825032,
+    "B": 11.009305167,
+    "C": 12.000000000,
+    "N": 14.003074004,
+    "O": 15.994914620,
+    "F": 18.998403163,
+    "NA": 22.989769282,
+    "SI": 27.976926535,
+    "P": 30.973761998,
+    "S": 31.972071174,
+    "CL": 34.968852682,
+    "K": 38.963706486,
+    "BR": 78.918337600,
+    "I": 126.904471900,
+}
+
+# Standard neutral organic valences for pure-stdlib implicit-H fallback.
+_DEFAULT_VALENCE: dict[str, tuple[int, ...]] = {
+    "B": (3,),
+    "C": (4,),
+    "N": (3, 5),
+    "O": (2,),
+    "F": (1,),
+    "SI": (4,),
+    "P": (3, 5),
+    "S": (2, 4, 6),
+    "CL": (1,),
+    "BR": (1,),
+    "I": (1,),
+}
+
+_MS_ADDUCT_SHIFTS: tuple[tuple[str, float], ...] = (
+    ("[M]+", 0.0),
+    ("[M+H]+", 1.007276467),
+    ("[M-H]-", -1.007276467),
+    ("[M+Na]+", 22.989218),
+)
+
+
+@dataclass(frozen=True)
+class IrComparison:
+    """Student-t wavenumber alignment summary comparing experimental vs. simulated IR."""
+
+    diag_mae_cm1: float | None
+    fp_mae_cm1: float | None
+    diag_unmatched: int
+    fp_unmatched: int
+    penalty_nats: float
+    log_bf: float
+
+
+@dataclass(frozen=True)
+class MsSpectrum:
+    """Parsed experimental HRMS monoisotopic peak and M+1 / M+2 isotope ratios."""
+
+    base_mz: float
+    m1_ratio: float | None
+    m2_ratio: float | None
+    n_peaks: int
+
+
+@dataclass(frozen=True)
+class MsComparison:
+    """HRMS monoisotopic mass and M+2 isotope-envelope likelihood summary."""
+
+    formula_mass_da: float | None
+    adduct: str
+    mass_error_da: float | None
+    pred_m2_ratio: float | None
+    m2_error: float | None
+    log_bf: float
+
+
+@dataclass(frozen=True)
+class HsqcCrossPeak:
+    """One experimental 2D HSQC direct C-H correlation peak."""
+
+    h_shift: float
+    c_shift: float
+    n_protons: int
+
+
+@dataclass(frozen=True)
+class HsqcComparison:
+    """Consistency summary of experimental 2D HSQC peaks against simulated 1D/topology."""
+
+    mean_c_err_ppm: float | None
+    mean_h_err_ppm: float | None
+    obs_ch_protons: int
+    cand_ch_protons: int | None
+    log_bf: float
+
+
+def parse_ir_peaks(text: str) -> tuple[float, ...]:
+    """Extract sorted experimental or simulated IR wavenumbers (400-4000 cm^-1)."""
+    if not text:
+        return ()
+    cleaned = re.sub(r"cm\s*[-^]?\s*1", " ", text, flags=re.IGNORECASE)
+    vals = [float(m.group(1)) for m in _IR_PEAK_RE.finditer(cleaned)]
+    return tuple(sorted(v for v in vals if 400.0 <= v <= 4000.0))
+
+
+def _score_ir_region(
+    exp_peaks: Sequence[float],
+    sim_peaks: Sequence[float],
+    sigma: float,
+    df: float,
+    unmatched_nats: float,
+    weight: float,
+) -> tuple[float | None, int, float]:
+    if not exp_peaks and not sim_peaks:
+        return None, 0, 0.0
+    if not exp_peaks or not sim_peaks:
+        unm = max(len(exp_peaks), len(sim_peaks))
+        return None, unm, unm * unmatched_nats * weight
+    short_p, long_p = (
+        (exp_peaks, sim_peaks)
+        if len(exp_peaks) <= len(sim_peaks)
+        else (sim_peaks, exp_peaks)
+    )
+    costs = [[_student_t_drop(abs(a - b), sigma, df) for b in long_p] for a in short_p]
+    pairs = _optimal_1d_injective_pairs(len(short_p), len(long_p), costs)
+    res = [abs(short_p[i] - long_p[j]) for i, j in pairs]
+    unm = len(long_p) - len(pairs)
+    mae = (sum(res) + unm * sigma) / len(long_p)
+    pen = (
+        sum(_student_t_drop(r, sigma, df) for r in res) + unm * unmatched_nats
+    ) * weight
+    return mae, unm, pen
+
+
+def compare_ir_spectra(
+    exp_ir: Sequence[float],
+    sim_ir: Sequence[float],
+    *,
+    sigma_diag: float = 25.0,
+    sigma_fp: float = 35.0,
+    df: float = 4.0,
+    diag_cutoff: float = 1500.0,
+    max_reward: float = 1.8,
+    max_penalty: float = 3.5,
+) -> IrComparison:
+    """Compare experimental vs. simulated IR peaks (diagnostic + fingerprint regions).
+
+    Diagnostic functional-group bands (>= 1500 cm^-1: C=O, O-H/N-H, C#N, C=C)
+    carry full weight (1.0) while dense fingerprint bands (< 1500 cm^-1) carry
+    0.20x weight so IR complements 1D NMR without overcounting correlated modes.
+    """
+    if not exp_ir or not sim_ir:
+        return IrComparison(None, None, 0, 0, 0.0, 0.0)
+    exp_d = [v for v in exp_ir if v >= diag_cutoff]
+    sim_d = [v for v in sim_ir if v >= diag_cutoff]
+    exp_f = [v for v in exp_ir if v < diag_cutoff]
+    sim_f = [v for v in sim_ir if v < diag_cutoff]
+
+    d_mae, d_unm, d_pen = _score_ir_region(exp_d, sim_d, sigma_diag, df, 0.85, 1.0)
+    f_mae, f_unm, f_pen = _score_ir_region(exp_f, sim_f, sigma_fp, df, 0.35, 0.20)
+    total_pen = d_pen + f_pen
+
+    diag_ok = d_unm == 0 and (d_mae is None or d_mae <= 12.0)
+    fp_ok = f_mae is None or f_mae <= 18.0
+    if diag_ok and fp_ok and total_pen <= 0.35:
+        n_diag = max(len(exp_d), 1)
+        log_bf = min(max_reward, 0.6 + 0.15 * n_diag)
+    else:
+        log_bf = -min(max_penalty, total_pen)
+    return IrComparison(
+        diag_mae_cm1=round(d_mae, 2) if d_mae is not None else None,
+        fp_mae_cm1=round(f_mae, 2) if f_mae is not None else None,
+        diag_unmatched=d_unm,
+        fp_unmatched=f_unm,
+        penalty_nats=round(total_pen, 4),
+        log_bf=round(log_bf, 6),
+    )
+
+
+def parse_ms_spectrum(text: str) -> MsSpectrum | None:
+    """Parse experimental HRMS (m/z, intensity) peaks and M+1/M+2 isotope ratios."""
+    if not text:
+        return None
+    peaks = [
+        (float(m.group(1)), float(m.group(2)))
+        for m in _MS_PEAK_RE.finditer(text)
+        if float(m.group(1)) > 10.0 and float(m.group(2)) > 0.0
+    ]
+    if not peaks:
+        return None
+    max_int = max(inten for _, inten in peaks)
+    # Identify monoisotopic M peak: lowest m/z with >= 35% of base intensity within
+    # 2.5 Da of the tallest peak (handles Br/Cl compounds where M+2 can rival M).
+    base_peak_mz = max(peaks, key=lambda p: p[1])[0]
+    mono_cands = [
+        (mz, inten)
+        for mz, inten in peaks
+        if abs(mz - base_peak_mz) <= 2.5 and inten >= 0.35 * max_int
+    ]
+    mono_mz, mono_int = min(mono_cands, key=lambda p: p[0])
+    m1_int = sum(inten for mz, inten in peaks if 0.6 <= (mz - mono_mz) <= 1.4)
+    m2_int = sum(inten for mz, inten in peaks if 1.6 <= (mz - mono_mz) <= 2.4)
+    return MsSpectrum(
+        base_mz=mono_mz,
+        m1_ratio=round(m1_int / mono_int, 4) if mono_int > 0 else None,
+        m2_ratio=round(m2_int / mono_int, 4) if mono_int > 0 else None,
+        n_peaks=len(peaks),
+    )
+
+
+def _rdkit_formula_and_ch(smiles: str) -> tuple[dict[str, int], int] | None:
+    try:
+        from rdkit import Chem  # type: ignore[import-not-found]
+
+        mol = Chem.MolFromSmiles(smiles.strip())
+        if mol is None:
+            return None
+        mol_h = Chem.AddHs(mol)
+        counts: dict[str, int] = {}
+        ch_protons = 0
+        for atom in mol_h.GetAtoms():
+            sym = atom.GetSymbol().upper()
+            counts[sym] = counts.get(sym, 0) + 1
+        for atom in mol.GetAtoms():
+            if atom.GetAtomicNum() == 6:
+                ch_protons += int(atom.GetTotalNumHs())
+        return counts, ch_protons
+    except Exception:
+        return None
+
+
+def _bracket_explicit_h(smiles: str) -> list[int | None]:
+    """Extract explicit H counts for each atom token (None if unbracketed)."""
+    out: list[int | None] = []
+    i, n = 0, len(smiles)
+    while i < n:
+        ch = smiles[i]
+        if ch in "().-=#:/\\@":
+            i += 1
+        elif ch == "%" and i + 2 < n:
+            i += 3
+        elif ch.isdigit():
+            i += 1
+        elif ch == "[":
+            end = smiles.find("]", i + 1)
+            if end == -1:
+                return []
+            inner = smiles[i + 1 : end]
+            hm = re.search(r"H(\d*)", inner[1:])
+            out.append((int(hm.group(1)) if hm.group(1) else 1) if hm else 0)
+            i = end + 1
+        elif i + 1 < n and smiles[i : i + 2] in _SMILES_TWO_CHAR:
+            out.append(None)
+            i += 2
+        elif ch in _SMILES_AROM or ch.isupper():
+            out.append(None)
+            i += 1
+        else:
+            return []
+    return out
+
+
+def smiles_formula_and_ch_counts(smiles: str) -> tuple[dict[str, int], int] | None:
+    """Return ``(element_counts, carbon_bound_H_count)`` for a SMILES string.
+
+    Uses RDKit when installed and falls back to exact pure-stdlib organic
+    SMILES valence arithmetic so ``math_core.py`` remains zero-dependency.
+    """
+    cleaned = smiles.strip()
+    if not cleaned:
+        return None
+    rd = _rdkit_formula_and_ch(cleaned)
+    if rd is not None:
+        return rd
+    parsed = _parse_smiles_graph(cleaned)
+    if parsed is None:
+        return None
+    atoms, adj = parsed
+    explicit_h = _bracket_explicit_h(cleaned)
+    if len(explicit_h) != len(atoms):
+        explicit_h = [None] * len(atoms)
+    counts: dict[str, int] = {}
+    total_h = 0
+    ch_protons = 0
+    for idx, (elem, charge, arom) in enumerate(atoms):
+        counts[elem] = counts.get(elem, 0) + 1
+        if explicit_h[idx] is not None:
+            nh = int(explicit_h[idx] or 0)
+        else:
+            bo_sum = sum(adj[idx].values())
+            eff_bo = math.ceil(bo_sum) if arom else round(bo_sum)
+            valences = _DEFAULT_VALENCE.get(elem, ())
+            nh = 0
+            for v in valences:
+                adj_v = v + (charge if elem in {"N", "O", "S", "P"} else 0)
+                if adj_v >= eff_bo:
+                    nh = max(0, adj_v - eff_bo)
+                    break
+        total_h += nh
+        if elem == "C":
+            ch_protons += nh
+    if total_h > 0:
+        counts["H"] = counts.get("H", 0) + total_h
+    return counts, ch_protons
+
+
+def smiles_formula_counts(smiles: str) -> dict[str, int] | None:
+    """Return exact elemental counts ``{SYMBOL: count}`` for a SMILES string."""
+    res = smiles_formula_and_ch_counts(smiles)
+    return res[0] if res is not None else None
+
+
+def smiles_monoisotopic_mass(smiles: str) -> float | None:
+    """Compute exact IUPAC monoisotopic neutral mass (Da) from SMILES."""
+    counts = smiles_formula_counts(smiles)
+    if not counts:
+        return None
+    total = 0.0
+    for elem, cnt in counts.items():
+        mass = _MONOISOTOPIC_MASS.get(elem.upper())
+        if mass is None:
+            return None
+        total += mass * cnt
+    return total
+
+
+def expected_ms_m2_ratio(counts: Mapping[str, int]) -> float:
+    """Theoretical M+2 / M relative isotope intensity for organic molecules."""
+    n_c = counts.get("C", 0)
+    n_o = counts.get("O", 0)
+    n_s = counts.get("S", 0)
+    n_cl = counts.get("CL", 0)
+    n_br = counts.get("BR", 0)
+    c_pair = (n_c * max(n_c - 1, 0) / 2.0) * (0.010816**2)
+    return c_pair + 0.00205 * n_o + 0.0443 * n_s + 0.3198 * n_cl + 0.9728 * n_br
+
+
+def compare_ms_spectrum(
+    exp_ms: MsSpectrum | None,
+    smiles: str,
+    *,
+    sigma_da: float = 0.015,
+    sigma_m2: float = 0.08,
+    df: float = 4.0,
+    match_reward: float = 0.4,
+    max_penalty: float = 4.5,
+) -> MsComparison:
+    """Compare candidate SMILES exact mass & M+2 isotope ratio against HRMS.
+
+    Because HRMS determines molecular formula rather than constitutional
+    connectivity, a formula + isotope match receives only modest positive credit
+    (``+0.4`` nats) while a wrong formula or halogen count is strongly falsified
+    (down to ``-4.5`` nats).
+    """
+    if exp_ms is None:
+        return MsComparison(None, "", None, None, None, 0.0)
+    counts = smiles_formula_counts(smiles)
+    if not counts:
+        return MsComparison(None, "", None, None, None, 0.0)
+    neutral_mass = smiles_monoisotopic_mass(smiles)
+    if neutral_mass is None:
+        return MsComparison(None, "", None, None, None, 0.0)
+
+    best_adduct, best_err = min(
+        (
+            (lbl, abs((neutral_mass + shift) - exp_ms.base_mz))
+            for lbl, shift in _MS_ADDUCT_SHIFTS
+        ),
+        key=lambda t: t[1],
+    )
+    pred_m2 = expected_ms_m2_ratio(counts)
+    m2_err = abs(exp_ms.m2_ratio - pred_m2) if exp_ms.m2_ratio is not None else None
+
+    mass_pen = _student_t_drop(best_err, sigma_da, df)
+    m2_pen = (
+        0.75 * _student_t_drop(m2_err, sigma_m2, df)
+        if m2_err is not None and m2_err > 0.06
+        else 0.0
+    )
+    if best_err <= 0.02 and (m2_err is None or m2_err <= 0.12):
+        log_bf = match_reward
+    else:
+        log_bf = -min(max_penalty, mass_pen + m2_pen)
+    return MsComparison(
+        formula_mass_da=round(neutral_mass, 6),
+        adduct=best_adduct,
+        mass_error_da=round(best_err, 5),
+        pred_m2_ratio=round(pred_m2, 4),
+        m2_error=round(m2_err, 4) if m2_err is not None else None,
+        log_bf=round(log_bf, 6),
+    )
+
+
+def parse_hsqc_peaks(text: str) -> tuple[HsqcCrossPeak, ...]:
+    """Parse experimental 2D HSQC cross-peaks ``delta_H/delta_C (nH)``."""
+    if not text:
+        return ()
+    peaks: list[HsqcCrossPeak] = []
+    for m in _HSQC_PEAK_RE.finditer(text):
+        h_val = float(m.group(1))
+        c_val = float(m.group(2))
+        n_h = int(m.group(3)) if m.group(3) else 1
+        if -1.0 <= h_val <= 18.0 and -10.0 <= c_val <= 240.0 and 1 <= n_h <= 30:
+            peaks.append(HsqcCrossPeak(h_shift=h_val, c_shift=c_val, n_protons=n_h))
+    return tuple(peaks)
+
+
+def compare_hsqc_to_simulated_1d(
+    exp_hsqc: Sequence[HsqcCrossPeak],
+    sim_c13: Sequence[float],
+    sim_h1: Sequence[H1Multiplet],
+    *,
+    candidate_smiles: str | None = None,
+    sigma_c: float = 2.8,
+    sigma_h: float = 0.25,
+    df: float = 4.0,
+    max_reward: float = 1.0,
+    max_penalty: float = 2.5,
+) -> HsqcComparison:
+    """Check experimental 2D HSQC cross-peaks against simulated 1D shifts & C-H count."""
+    if not exp_hsqc:
+        return HsqcComparison(None, None, 0, None, 0.0)
+    obs_ch = sum(p.n_protons for p in exp_hsqc)
+    cand_ch: int | None = None
+    topo_pen = 0.0
+    if candidate_smiles:
+        fc = smiles_formula_and_ch_counts(candidate_smiles)
+        if fc is not None:
+            cand_ch = fc[1]
+            diff_ch = abs(cand_ch - obs_ch)
+            if diff_ch >= 2:
+                topo_pen = min(max_penalty, 0.65 * diff_ch)
+
+    c_errs: list[float] = []
+    h_errs: list[float] = []
+    shift_pen = 0.0
+    sim_h_shifts = [m.shift for m in sim_h1]
+    if sim_c13 and sim_h_shifts:
+        for pk in exp_hsqc:
+            ce = min(abs(pk.c_shift - sc) for sc in sim_c13)
+            he = min(abs(pk.h_shift - sh) for sh in sim_h_shifts)
+            c_errs.append(ce)
+            h_errs.append(he)
+            shift_pen += 0.35 * (
+                _student_t_drop(ce, sigma_c, df) + _student_t_drop(he, sigma_h, df)
+            )
+    mean_c = sum(c_errs) / len(c_errs) if c_errs else None
+    mean_h = sum(h_errs) / len(h_errs) if h_errs else None
+    total_pen = topo_pen + shift_pen
+    if (
+        c_errs
+        and total_pen <= 0.35
+        and (mean_c or 0.0) <= 1.5
+        and (mean_h or 0.0) <= 0.15
+    ):
+        log_bf = min(max_reward, 0.35 + 0.10 * len(exp_hsqc))
+    elif total_pen > 0.0:
+        log_bf = -min(max_penalty, total_pen)
+    else:
+        log_bf = 0.0
+    return HsqcComparison(
+        mean_c_err_ppm=round(mean_c, 3) if mean_c is not None else None,
+        mean_h_err_ppm=round(mean_h, 3) if mean_h is not None else None,
+        obs_ch_protons=obs_ch,
+        cand_ch_protons=cand_ch,
+        log_bf=round(log_bf, 6),
+    )
+
+
 __all__ = [
     "H1Multiplet",
+    "HsqcComparison",
+    "HsqcCrossPeak",
+    "IrComparison",
+    "MsComparison",
+    "MsSpectrum",
     "NmrComparison",
     "bernoulli_log_odds",
     "beta_binomial_log_bf",
@@ -976,9 +1463,13 @@ __all__ = [
     "binary_roc_curve",
     "brier_gain",
     "canonical_smiles",
+    "compare_hsqc_to_simulated_1d",
+    "compare_ir_spectra",
+    "compare_ms_spectrum",
     "compare_nmr_spectra",
     "dp4_nmr_log_bf",
     "entropy_bits",
+    "expected_ms_m2_ratio",
     "gaussian_rel_log_bf",
     "inference_opt_log_bf",
     "le_cam_binary_deficiency",
@@ -986,10 +1477,16 @@ __all__ = [
     "parse_c13_peaks",
     "parse_h1_multiplets",
     "parse_h1_peaks",
+    "parse_hsqc_peaks",
+    "parse_ir_peaks",
+    "parse_ms_spectrum",
     "pass_at_k_unbiased",
     "pass_pow_k_unbiased",
     "roc_auroc",
     "smiles_equivalence_key",
+    "smiles_formula_and_ch_counts",
+    "smiles_formula_counts",
+    "smiles_monoisotopic_mass",
     "smiles_wl_key",
     "softmax_log_weights",
     "spectra_log_bf",

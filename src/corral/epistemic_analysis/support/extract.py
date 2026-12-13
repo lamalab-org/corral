@@ -6,9 +6,9 @@ import gzip
 import json
 import lzma
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from corral.epistemic_analysis.decision_applicability import SAVED_FIELDS
 from corral.epistemic_analysis.schema import NormalizedTrace
@@ -20,9 +20,6 @@ from .model import (
     SupportTrajectory,
     ToolObservation,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
 
 _REACT_ACTION_RE = re.compile(
     r"<action>(.*?)</action>(?:\s*<action_input>(.*?)</action_input>)?",
@@ -382,6 +379,33 @@ def _load_json_path(path: str | Path) -> Any:
     return json.loads(p.read_text(encoding="utf-8"))
 
 
+def _extract_user_prompt(trace_or_doc: Any) -> str:
+    """Extract the initial public user prompt text (strictly step-0 input, zero GT)."""
+    if not isinstance(trace_or_doc, Mapping):
+        return ""
+    msgs = trace_or_doc.get("messages")
+    if not isinstance(msgs, Sequence) or isinstance(msgs, str | bytes):
+        return ""
+    parts: list[str] = []
+    for msg in msgs[:6]:
+        if not isinstance(msg, Mapping) or msg.get("role") != "user":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str) and content.strip():
+            parts.append(content)
+        elif isinstance(content, list):
+            joined = " ".join(
+                str(p.get("text", ""))
+                for p in content
+                if isinstance(p, Mapping) and p.get("text")
+            )
+            if joined.strip():
+                parts.append(joined)
+        if len(parts) >= 2:
+            break
+    return "\n".join(parts)
+
+
 def quantify_trace(
     trace_or_doc: Any,
     *,
@@ -409,6 +433,10 @@ def quantify_trace(
     merged_meta = _extract_extra_metadata(trace_or_doc)
     if metadata:
         merged_meta.update(metadata)
+    if not merged_meta.get("user_prompt"):
+        prompt_text = _extract_user_prompt(trace_or_doc)
+        if prompt_text:
+            merged_meta["user_prompt"] = prompt_text
     resolved_domain = domain or detect_domain(actions, hint=domain_hint or task_id)
     domain_obs = observer or get_domain_observer(
         resolved_domain, falsification_weight=falsification_weight

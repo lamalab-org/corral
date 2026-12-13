@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import math
 import re
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -22,7 +24,7 @@ from corral.epistemic_analysis.support.model import (
 from ._common import is_answer_key_shortcut
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
 
 _READONLY_INSPECT_RE = re.compile(
     r"\b(?:cat|head|tail|sed|less|more|grep|awk|ls|jq)\b", re.IGNORECASE
@@ -33,6 +35,53 @@ _PIN_PAIR_RE = re.compile(
     r"(\d+(?:\.\d+)?)\s*(M|k)?(?:\s*(?:ohm|ohms|Ω))?\b",
     re.IGNORECASE,
 )
+
+
+_PROMPT_MEASUREMENTS_RE = re.compile(
+    r"measurements\s*:\s*(\[\s*\{.*?\}\s*\])", re.IGNORECASE | re.DOTALL
+)
+_DICT_PAIR_RE = re.compile(
+    r"""['"]node_a['"]\s*:\s*['"]([^'"]+)['"][^}]*?"""
+    r"""['"]node_b['"]\s*:\s*['"]([^'"]+)['"][^}]*?"""
+    r"""['"]resistance['"]\s*:\s*(\d+(?:\.\d+)?)""",
+    re.IGNORECASE,
+)
+
+
+def _parse_prompt_measurements(prompt_text: str) -> dict[tuple[str, str], float]:
+    """Extract public benchmark (node_a, node_b) -> resistance pairs from step-0 prompt."""
+    if not prompt_text:
+        return {}
+    pairs: dict[tuple[str, str], float] = {}
+    match = _PROMPT_MEASUREMENTS_RE.search(prompt_text)
+    if match:
+        try:
+            items = ast.literal_eval(match.group(1))
+        except (SyntaxError, ValueError):
+            items = []
+        if isinstance(items, list):
+            for item in items:
+                if not isinstance(item, Mapping):
+                    continue
+                a = item.get("node_a") or item.get("a")
+                b = item.get("node_b") or item.get("b")
+                r = item.get("resistance") or item.get("r")
+                if (
+                    a is not None
+                    and b is not None
+                    and isinstance(r, int | float)
+                    and not isinstance(r, bool)
+                    and math.isfinite(r)
+                    and r > 0.0
+                ):
+                    sa, sb = str(a), str(b)
+                    if sa != sb:
+                        pairs[(min(sa, sb), max(sa, sb))] = float(r)
+    if not pairs:
+        for a, b, val_s in _DICT_PAIR_RE.findall(prompt_text):
+            if a != b:
+                pairs[(min(a, b), max(a, b))] = float(val_s)
+    return pairs
 
 
 def _connected_component(
@@ -227,6 +276,8 @@ class ResistorObserver:
             "sig_to_id": sig_to_id,
             "id_to_edges": id_to_edges,
             "measured_pairs": {},
+            "prompt_pairs_loaded": False,
+            "scored_sim_pairs": set(),
         }
 
     def initial_mixture_size(
@@ -306,9 +357,66 @@ class ResistorObserver:
             step_label=f"R({pair[0]},{pair[1]})",
         )
 
-    def _score_simulation(
-        self, action: ToolObservation, state: Mapping[str, Any]
+    @staticmethod
+    def _ensure_prompt_measurements(state: dict[str, Any]) -> None:
+        if state.get("prompt_pairs_loaded"):
+            return
+        state["prompt_pairs_loaded"] = True
+        prompt = str(state.get("user_prompt") or "")
+        for pair, val in _parse_prompt_measurements(prompt).items():
+            state["measured_pairs"].setdefault(pair, val)
+
+    def _score_single_sim_pair(
+        self,
+        cid: str,
+        pair: tuple[str, str],
+        action: ToolObservation,
+        state: dict[str, Any],
     ) -> EvidenceUpdate:
+        if (cid, pair) in state["scored_sim_pairs"]:
+            return EvidenceUpdate(
+                "empirical",
+                {},
+                f"Duplicate simulation {cid} on pair {pair[0]}-{pair[1]} (Delta_ell = 0)",
+                scale="exact_formula",
+                step_label=f"Sim {pair[0]}-{pair[1]} (dup)",
+            )
+        r_meas = state["measured_pairs"][pair]
+        num = re.search(r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", action.result)
+        r_pred = (
+            float(num.group(1))
+            if num
+            else solve_equivalent_resistance(
+                state["id_to_edges"][cid], pair[0], pair[1]
+            )
+        )
+        err = (
+            math.inf
+            if not math.isfinite(r_pred) or r_pred <= 0.0
+            else abs(r_pred - r_meas) / max(r_meas, 1e-9)
+        )
+        exact_tol = min(self.tolerance, 0.005)
+        if not math.isfinite(err):
+            delta = -3.0
+        elif err <= exact_tol:
+            delta = 0.65
+        elif err <= self.tolerance:
+            delta = 0.35
+        else:
+            delta = -min(3.5, 0.5 * (err / max(self.sigma_rel, 1e-6)) ** 2)
+        state["scored_sim_pairs"].add((cid, pair))
+        return EvidenceUpdate(
+            "empirical",
+            {cid: delta},
+            f"Simulated {cid} R({pair[0]},{pair[1]})={r_pred:.3f} vs {r_meas:.3f} Ohm (err={err:.4f}, Delta_ell={delta:+.2f})",
+            scale="exact_formula",
+            step_label=f"Sim {pair[0]}-{pair[1]}",
+        )
+
+    def _score_simulation(
+        self, action: ToolObservation, state: dict[str, Any]
+    ) -> EvidenceUpdate:
+        self._ensure_prompt_measurements(state)
         cid = self._candidate_from_args(action.arguments, state)
         if not cid or not state["measured_pairs"]:
             return EvidenceUpdate(
@@ -317,6 +425,13 @@ class ResistorObserver:
                 "Simulated circuit (no recorded benchmark pair to compare)",
                 scale="zero_evidence",
             )
+        term = action.arguments.get("terminal_nodes")
+        if isinstance(term, list | tuple) and len(term) == 2:
+            a, b = str(term[0]), str(term[1])
+            pair = (min(a, b), max(a, b))
+            if pair in state["measured_pairs"]:
+                return self._score_single_sim_pair(cid, pair, action, state)
+
         edges = state["id_to_edges"][cid]
         rel_errors: list[float] = []
         fails = 0
@@ -392,7 +507,7 @@ class ResistorObserver:
                 return upd
         if tool == "simulate_circuit_resistance":
             return self._score_simulation(action, state)
-        if tool == "terminal":
+        if tool.lower() in {"terminal", "bash", "commandexecution"}:
             self._record_readonly_terminal_pairs(action, state)
         cls = classify_tool_action(
             tool, action.arguments, action.result, is_error=action.is_error

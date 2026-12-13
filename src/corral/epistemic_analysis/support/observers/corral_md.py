@@ -43,6 +43,9 @@ _MD_ANALYSIS_TOOLS = frozenset(
     {
         "execute_python_script",
         "terminal",
+        "bash",
+        "commandexecution",
+        "denario.execute_code",
         "read_file",
         "file_info",
         "get_nth_run_log",

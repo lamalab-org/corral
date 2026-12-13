@@ -101,7 +101,14 @@ class AfmObserver:
                 mets = self._extract_metrics(obs.result)
                 if mets:
                     add_metric(next(iter(mets.values())), "Measured AFM metric")
-            elif tool in {"scan_grain_area", "code_executor"}:
+            elif tool in {
+                "scan_grain_area",
+                "code_executor",
+                "bash",
+                "terminal",
+                "commandexecution",
+                "denario.execute_code",
+            }:
                 res_low = obs.result.lower()
                 if "not found" not in res_low and "no nid" not in res_low:
                     for nid in find_nid_paths(obs.result):
@@ -350,7 +357,14 @@ class AfmObserver:
             return EvidenceUpdate(
                 "lookup", {}, f"AFM lookup/setup '{action.tool}' (Delta_ell = 0)"
             )
-        if tool in {"scan_grain_area", "code_executor"}:
+        if tool in {
+            "scan_grain_area",
+            "code_executor",
+            "bash",
+            "terminal",
+            "commandexecution",
+            "denario.execute_code",
+        }:
             return self._score_scan_exec(action, res_low, state)
         if tool == "image_analyzer":
             return self._score_image_analyzer(action, res_low, state)

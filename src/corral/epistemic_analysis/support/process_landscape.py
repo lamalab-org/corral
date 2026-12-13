@@ -194,7 +194,9 @@ def _duration_metrics(trial: Mapping[str, Any]) -> tuple[float, float]:
         t1 = _parse_iso_ts(trial.get("completed_at") or trial.get("end_time"))
         dur = max(0.0, t1 - t0) if (t0 is not None and t1 is not None) else 0.0
     total_dur = max(0.0, float(dur))
-    tool_dur = float(trial.get("tool_duration_sec") or 0.0)
+    tool_dur = float(
+        trial.get("tool_execution_duration") or trial.get("tool_duration_sec") or 0.0
+    )
     frac = min(1.0, max(0.0, tool_dur / total_dur)) if total_dur > 0 else 0.0
     return total_dur, frac
 
