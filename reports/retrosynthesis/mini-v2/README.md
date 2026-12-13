@@ -1,9 +1,10 @@
 # Retrosynthesis reports: corral-mini v2
 
-36 runs (18 agent/model pairs × levels 2 and 3), 3 tasks per level × k = 5,
-540 trials. Layout, names and index columns follow
-[`../../README.md`](../../README.md). The October full-benchmark runs are in
-[`../`](..).
+The main comparison covers 36 runs (18 agent/model pairs × levels 2 and 3),
+with three tasks per level and five trials per task. The indexes include
+those 540 trials plus 90 supplementary trials for AI Scientist, Denario and
+the Epistemic Agent, for 42 runs and 630 trials in total. See the
+[report conventions](../../README.md) and [October full benchmark](../full/).
 
 [Run index](runs.csv) · [Trial index with Langfuse links](trials.csv)
 
@@ -25,7 +26,7 @@ reselected from the corrected October reports with the same method.
 |---|---|---|---:|---:|---:|---:|---:|---:|
 | 1 | claude-code | claude-opus-5-5 | 1 | 0.22 | 0.00 | 5 | 0.56 | 0.11 |
 | 1 | react | claude-opus-5-5 | 0 | 0.00 | 0.00 | 6 | 0.92 | 0.01 |
-| 1 | codex | gpt-6.1-sol | 4 | 0.33 | 0.11 | 14 | 1.00 | 0.78 |
+| 1 | codex | gpt-6.1-sol | 3 | 0.33 | 0.03 | 15 | 1.00 | 1.00 |
 | 1 | react | gpt-6.1-sol | 0 | 0.00 | 0.00 | 15 | 1.00 | 1.00 |
 | 2 | claude-code | claude-opus-4-7 | 0 | 0.00 | 0.00 | 5 | 0.33 | 0.33 |
 | 2 | react | claude-opus-4-7 | 0 | 0.00 | 0.00 | 4 | 0.33 | 0.11 |
@@ -42,30 +43,47 @@ reselected from the corrected October reports with the same method.
 | 3 | openhands | kimi-k2-0905 | 1 | 0.22 | 0.00 | 1 | 0.22 | 0.00 |
 | 3 | react | kimi-k2-0905 | 0 | 0.00 | 0.00 | 2 | 0.31 | 0.00 |
 
-102 of 540 trials pass (Claude and OpenAI 82 of 360, Kimi 20 of 180). Level 2
-is almost unsolved: `make_9_lvl2` (a 16-reaction route) has no pass,
-`make_10_lvl2` 4 (react gpt-5.6-sol) and `make_6_lvl2` 10. On level 3, gpt-6.1-sol solves 29 of 30 trials; the Claude
-models mostly solve `make_7_lvl3`; gpt-5 solves none. The October runs found
-the same level-2 tasks hard (`make_9_lvl2` 1 and `make_10_lvl2` 4 passes in 35
-trials each).
+102 of 540 trials pass (Claude and OpenAI 82 of 360, Kimi 20 of 180).
+On Level 2, `make_9_lvl2` has no passes, `make_10_lvl2` has four (ReAct
+with GPT-5.6 Sol) and `make_6_lvl2` has nine. On Level 3, GPT-6.1 Sol
+passes all 30 trials across Codex and ReAct. The Claude models mostly
+solve `make_7_lvl3`, and GPT-5 solves none.
 
-200 trials end with an error, all kept as failures: 189 used up the 50-step
-budget without a submission (Codex call budget, ReAct interaction budget,
-Claude Agent SDK `error_max_turns`, OpenHands iteration limit), 5 OpenHands
-runs finished without calling `submit_answer`, 5 prompts exceeded the model's
-context limit, and the provider rejected 1 kimi-k2-0905 request as invalid. The other failures submitted a route the scorer rejects.
+195 trials end with an error and count as failures. Of these, 184 reached
+the 50-step budget without a submission, five OpenHands runs finished
+without calling `submit_answer`, five prompts exceeded the model's context
+limit and the provider rejected one invalid Kimi K2 0905 request.
+
+### Codex with GPT-6.1 Sol on Retro v3
+
+The 2026-12-13 runs at `918bdf8386` replace both November Codex reports for
+GPT-6.1 Sol. They use the read-only v3 reaction catalog on the `corral-retro`
+Docker network, the bundled price snapshot, guardrails on and evaluation
+awareness off. The task IDs and budgets stayed the same. The catalog,
+prompts, tools and scoring code changed together, so comparisons with the
+other rows span different environment versions.
+
+| Level | Passed | Pass@5 | Pass^5 | Report | Provenance |
+|---|---:|---:|---:|---|---|
+| 2 | 3/15 | 0.3299 | 0.0259 | [Level 2 report](level_2/codex__gpt-6.1-sol/report.json.gz) | [Source runs](level_2/codex__gpt-6.1-sol/provenance.json) |
+| 3 | 15/15 | 1.0000 | 1.0000 | [Level 3 report](level_3/codex__gpt-6.1-sol/report.json.gz) | [Source runs](level_3/codex__gpt-6.1-sol/provenance.json) |
+
+All three Level 2 passes were on `make_6_lvl2`. Four `make_9_lvl2` trials
+exhausted the 50-call budget. No scorer errors occurred. The reports redact
+credentials from tool output and messages. All 30 traces were verified
+against the Langfuse observations API.
 
 ## Reused trials
 
-- **`make_10_lvl2`** (90 trials) comes from the first v2 run (2026-11-10). The
-  task is not affected by the database or buyables fixes.
+- **85 trials** of `make_10_lvl2` come from the first v2 run (2026-11-10).
 - **80 trials** of claude-code/claude-opus-5-5, react/claude-opus-5-5,
   codex/gpt-5.6-sol and react/gpt-5.6-sol on `make_6_lvl2`, `make_6_lvl3`,
   `make_7_lvl3` and `make_8_lvl3` come from the 2026-11-12 rerun of the October
   full benchmark (same runner, images, database, settings and prompts; only the
   Langfuse session differs). They are part of the corrected October reports in
   [`../`](..).
-- All other trials (370) were run for these picks on 2026-11-13.
+- **345 trials** ran on 2026-11-13. The remaining **30 trials** are the
+  Codex replacement runs on Retro v3 described above.
 
 ## Settings
 
@@ -76,7 +94,7 @@ Codex enforced the 50-call budget (#465). Kimi via OpenRouter (`max_tokens`
 32768, no fallbacks): kimi-k3.1-pro on Modal, kimi-k2.5 and kimi-k2-0905 on
 Novita; kimi-k2-0905 runs with the provider's default reasoning setting.
 
-All trials used reaction database v2 (`ghcr.io/lamalab-org/corral-retro-db:v2`,
+The 510 November trials used reaction database v2 (`ghcr.io/lamalab-org/corral-retro-db:v2`,
 port 5432) and the regenerated `buyables.sqlite` with the #485 prices and
 budgets (#486). The trials of 2026-11-12/13 ran on Corral at `c667e9b10`
 (images built 2026-11-12); the reused `make_10_lvl2` trials on `ad800a2a5`
@@ -91,10 +109,9 @@ tool calls rebuilt from each trial's final state, source runs in
 `provenance.json`).
 
 **Langfuse.** Each run's trials share one session named after the merged run
-ID (`retrosynthesis-mini-v2-l<L>-<agent>-<model>`, in `run-metadata.json`);
-the 80 reused full-rerun trials keep their session
-(`retrosynthesis-full-rerun-20261112-l<L>-<agent>-<model>`, listed under
-`langfuse_session_ids`). All 540 traces were found (`build_index.py --verify`).
+ID in `run-metadata.json`. The 80 reused full-rerun trials keep their
+original sessions through `langfuse_session_ids`. The two Retro v3 runs
+record their separate Langfuse project in `langfuse_project_id`.
 
 ## Caveats
 
@@ -102,7 +119,8 @@ the 80 reused full-rerun trials keep their session
   (OpenRouter HTTP 402); the reports hold the reruns only. Kimi ran with a
   credit guard (no new trial below $5), cheaper models first and kimi-k3.1-pro
   last.
-- **Tools.** No trial log shows a database connection error.
+- **Tools.** The v3 catalog rejected attempts to connect as `postgres`.
+  The launcher provides the read-only `retro_reader` account for queries.
 - **Machine load.** Runs shared the machine with the spectra pools; wall-clock
   durations are not comparable with other runs.
 - **Comparison with the October full runs.** The full runs cover all 10

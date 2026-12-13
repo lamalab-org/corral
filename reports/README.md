@@ -21,11 +21,13 @@ in each index are relative to that collection.
 
 Mini versions identify subset releases, separate from the full benchmark:
 `<environment>/mini-v1/` holds Psychometrics mini-v1 (28 runs / 420 trials).
-`<environment>/mini-v2/` holds 36 runs / 540 trials for each of AFM, Corral MD,
+The main comparison in `<environment>/mini-v2/` has 36 runs / 540 trials for each of AFM, Corral MD,
 inference optimization, Psychometrics, resistor network, retrosynthesis,
 spectra elucidation and wetlab. AFM additionally includes four supplementary
 AI Scientist runs (60 trials), bringing its mini-v2 collection to 40 runs /
-600 trials. The [Stargazer mini-v2 collection](stargazer/mini-v2/) uses the
+600 trials. [Retrosynthesis mini-v2](retrosynthesis/mini-v2/) includes
+six supplementary runs, for 42 runs and 630 trials in total.
+The [Stargazer mini-v2 collection](stargazer/mini-v2/) uses the
 refreshed Level 1 bank and includes supplementary Epistemic Agent runs.
 Run dates and source commits belong in metadata and provenance, not collection names.
 
@@ -173,8 +175,10 @@ score and success flag determine the benchmark outcome.
 
 ## Langfuse
 
-Each trial is one trace in project `cmsio90yc092lad0ggc5lyo0x` on
-`https://cloud.langfuse.com`:
+Each trial has one trace. The default project on `https://cloud.langfuse.com`
+is `cmsio90yc092lad0ggc5lyo0x`. For a run recorded in another project, set
+`langfuse_project_id` in its `run-metadata.json`. Both the session and trace
+links in the indexes use that project.
 
 - trace ID defaults to `sha256("corral:" + execution_id)[:32]`, as set by
   `corral.observability.langfuse.deterministic_trace_id`. When a replacement keeps
