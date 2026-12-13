@@ -233,6 +233,19 @@ def provider_config(role="annotation", overrides=None, *, profile=None):
     return ProviderConfig(**{**options, **changes})
 
 
+def graph_provider_config(extraction, overrides, *, profile=None):
+    role = "annotation"
+    if (
+        extraction in {"generative", "generative-short"}
+        and provider_config(role, profile=profile).provider != "openai"
+    ):
+        role = "explanation"
+    config = provider_config(role, overrides, profile=profile)
+    if extraction in {"generative", "generative-short"} and config.provider != "openai":
+        raise ValueError("Generative graph extraction requires a chat provider")
+    return config
+
+
 def create_provider(config, **kwargs):
     if config.provider == "knowline":
         return KnowLineClient(config, **kwargs)
@@ -1115,11 +1128,16 @@ class LocalAnnotator:
         return tuple(assessments), exchange
 
     @staticmethod
-    def _usage(questions, *verifications):
+    def _usage(questions, *verifications, screen_batches=()):
         usage = dict.fromkeys(
             ("input_tokens", "output_tokens", "reasoning_tokens", "llm_calls"), 0
         )
         exchanges = list(questions.exchanges)
+        exchanges.extend(
+            {"usage": batch["usage"], "cached": False}
+            for batch in screen_batches
+            if "usage" in batch
+        )
         exchanges.extend(
             {"usage": attempt["response"].get("usage", {}), "cached": False}
             for verification in verifications
@@ -1232,7 +1250,34 @@ class LocalMotifAnnotator(LocalAnnotator):
 
 
 class GraphAnnotator(LocalAnnotator):
-    """Extract a graph for callers that explicitly request graph annotation."""
+    """Extract nodes and directed edges.
+
+    Set graph_config["edge_pruning"] to True to screen candidate neighborhoods
+    with the configured explanation model before full relation and support scoring.
+    Set graph_config["extraction"] to "generative" to ask a configured chat
+    annotation provider for complete node and edge lists in two passes.
+    "generative-short" cites numbered source passages in both passes.
+    """
+
+    def __init__(self, *, graph_config=None, **kwargs):
+        options = dict(graph_config or {})
+        self.extraction = options.pop("extraction", "choices")
+        if self.extraction not in {"choices", "generative", "generative-short"}:
+            raise ValueError(
+                "Graph extraction must be choices, generative or generative-short"
+            )
+        self.edge_pruning = options.pop("edge_pruning", False)
+        if type(self.edge_pruning) is not bool:
+            raise ValueError("edge_pruning must be a boolean")
+        if self.extraction != "choices" and self.edge_pruning:
+            raise ValueError("Pairwise edge pruning applies only to choice extraction")
+        super().__init__(graph_config=options, **kwargs)
+
+    @cached_property
+    def provider_config(self):
+        return graph_provider_config(
+            self.extraction, self._provider_options, profile=self.profile
+        )
 
     async def _explain_candidates(self, motifs, graph, trajectory, task):
         from corral.epistemic_analysis.explanations import explain_patterns
@@ -1273,7 +1318,10 @@ class GraphAnnotator(LocalAnnotator):
         trace = live_annotation_trace(messages, task)
         review_trajectory = review_messages(trajectory, self.review_cap)
         task = initial_instructions(trace.messages)
-        provider = create_provider(self.provider_config)
+        provider = create_provider(
+            self.provider_config, **self._relay_options(self.provider_config)
+        )
+        screen_provider = None
         try:
             await provider.preflight()
             preflight_s = perf_counter() - started
@@ -1283,10 +1331,23 @@ class GraphAnnotator(LocalAnnotator):
                 {"task": task},
                 reuse=False,
             )
+            screen = None
+            if self.edge_pruning:
+                from .edge_screen import EdgeScreen
+
+                config = self.explanation_config
+                screen_provider = OpenAIClient(config, **self._relay_options(config))
+                screen = EdgeScreen(screen_provider)
+            if self.extraction != "choices":
+                from .generative import GenerativeGraphExtractor
+
+                extractor = GenerativeGraphExtractor(
+                    questions, short_citations=self.extraction == "generative-short"
+                )
+            else:
+                extractor = GraphExtractor(questions, edge_screen=screen)
             graph = await annotate_trace(
-                trace,
-                GraphExtractor(questions).backend(stop_at_submission=False),
-                self.config,
+                trace, extractor.backend(stop_at_submission=False), self.config
             )
             if graph.annotation_status != "complete":
                 raise AnnotationError(
@@ -1302,6 +1363,8 @@ class GraphAnnotator(LocalAnnotator):
             live_elapsed = perf_counter() - live_start
         finally:
             await provider.close()
+            if screen_provider is not None:
+                await screen_provider.close()
         timings = {**graph.qc["timings_s"], "preflight": preflight_s}
         if checks:
             timings["live_checks"] = live_elapsed
@@ -1363,7 +1426,18 @@ class GraphAnnotator(LocalAnnotator):
             )
             + live_assessments
         )
-        usage = self._usage(questions, live_exchange, explanation_exchange)
+        screen_batches = (
+            batch
+            for diagnostic in graph.qc.get("request_diagnostics", [])
+            if diagnostic.get("stage") == "edge_screen"
+            for batch in diagnostic["batches"]
+        )
+        usage = self._usage(
+            questions,
+            live_exchange,
+            explanation_exchange,
+            screen_batches=screen_batches,
+        )
         timings["total"] = perf_counter() - started
         return EpistemicReport(
             model=self.model,

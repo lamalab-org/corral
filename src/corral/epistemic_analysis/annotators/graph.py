@@ -439,7 +439,10 @@ class GraphExtractor:
         client,
         min_confidence: float = 0.6,
         max_span_chars: int = 1200,
+        *,
+        edge_screen=None,
     ):
+        self.edge_screen = edge_screen
         self.client = client
         self.min_confidence = min_confidence
         self.max_span_chars = max_span_chars
@@ -483,6 +486,8 @@ class GraphExtractor:
         )
         # Client metadata identifies the wire protocol independently of the
         # shared extraction algorithm. Workflow options belong to this call.
+        if self.edge_screen is not None:
+            backend.provenance["edge_screen"] = self.edge_screen.provenance
         backend.provenance.update(getattr(self.client, "provenance", {}))
         return backend
 
@@ -808,7 +813,21 @@ class GraphExtractor:
                     key = f"edge_{src['node_id']}_{dst['node_id']}"
                     pairs[key] = pair
                     questions[key] = graph_edge_question(pair[0], pair[1], relations)
-            answers = await self.client.evaluate(model, state, questions)
+            if self.edge_screen is None:
+                answers = await self.client.evaluate(model, state, questions)
+            else:
+                answers, diagnostics = await self.edge_screen.evaluate(
+                    self.client, model, state, questions, pairs
+                )
+                if any(
+                    "usage" in batch
+                    for window in diagnostics
+                    for batch in window["batches"]
+                ):
+                    record_model(self.edge_screen.provenance["model"])
+                context = current_context()
+                if context is not None:
+                    context.diagnostics.extend(diagnostics)
             selected = {
                 key: answer
                 for key, answer in answers.items()
