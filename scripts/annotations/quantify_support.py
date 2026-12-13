@@ -134,9 +134,9 @@ def main() -> None:
         per_dir = out_dir / "traces"
         per_dir.mkdir(exist_ok=True)
         for idx, traj in enumerate(trajectories):
-            stem = traj.trace_id or traj.task_id or f"trace_{idx:03d}"
+            stem = traj.trace_id or traj.task_id or "trace"
             safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in stem)
-            (per_dir / f"{safe}.svg").write_text(
+            (per_dir / f"{idx:03d}_{safe}.svg").write_text(
                 render_trace_curve_svg(traj), encoding="utf-8"
             )
 

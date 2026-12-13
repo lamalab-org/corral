@@ -184,7 +184,8 @@ class InferenceOptObserver:
         for mres in results.values():
             if not isinstance(mres, dict):
                 continue
-            n_sub = int(mres.get("n_submitted") or n_items)
+            raw_n_sub = mres.get("n_submitted")
+            n_sub = n_items if raw_n_sub is None else int(raw_n_sub)
             if int(mres.get("n_crashed") or 0) > 0 and n_sub == 0:
                 crashed = True
             if (

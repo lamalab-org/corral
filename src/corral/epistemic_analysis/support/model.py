@@ -400,8 +400,10 @@ def _extract_submitted_from_actions(
     submitted_answer: str | None,
 ) -> tuple[str | None, int | None]:
     """Extract final submitted answer & step from public submit_answer/submit_policy calls."""
+    has_override = submitted_answer is not None and bool(str(submitted_answer).strip())
     submission_step: int | None = None
     policy_submitted: str | None = None
+    last_tool_answer: str | None = None
     for obs in actions:
         if obs.tool == "submit_policy":
             pp = obs.arguments.get("policy_path")
@@ -409,15 +411,17 @@ def _extract_submitted_from_actions(
                 policy_submitted = pp.strip()
             submission_step = obs.step
         elif obs.tool == "submit_answer":
-            if submitted_answer is None:
-                submitted_answer = _first_submission_arg(obs.arguments)
+            cand = _first_submission_arg(obs.arguments)
+            if cand is not None:
+                last_tool_answer = cand
             submission_step = obs.step
+    resolved_answer = submitted_answer if has_override else last_tool_answer
     if policy_submitted and (
-        not submitted_answer
-        or submitted_answer.strip().lower() in {"submission.json", "submitted"}
+        not resolved_answer
+        or resolved_answer.strip().lower() in {"submission.json", "submitted"}
     ):
-        submitted_answer = policy_submitted
-    return submitted_answer, submission_step
+        resolved_answer = policy_submitted
+    return resolved_answer, submission_step
 
 
 def _first_submission_arg(arguments: Mapping[str, Any]) -> str | None:
@@ -504,6 +508,17 @@ def _sanitize_update_deltas(
     return out
 
 
+def _validate_observer_params(
+    temperature: float, untested_prior: float | None
+) -> None:
+    if not math.isfinite(temperature) or temperature <= 0.0:
+        raise ValueError(f"temperature must be finite and > 0, got {temperature}")
+    if untested_prior is not None and not (0.0 < float(untested_prior) < 1.0):
+        raise ValueError(
+            f"untested_prior must lie strictly in (0, 1), got {untested_prior}"
+        )
+
+
 class NeutralObserver:
     """Execute any ``DomainObserver`` with strict Bayesian & zero-evidence invariants.
 
@@ -521,12 +536,7 @@ class NeutralObserver:
         untested_prior: float | None = None,
         deduplicate_evidence: bool = False,
     ) -> None:
-        if not math.isfinite(temperature) or temperature <= 0.0:
-            raise ValueError(f"temperature must be finite and > 0, got {temperature}")
-        if untested_prior is not None and not (0.0 < untested_prior < 1.0):
-            raise ValueError(
-                f"untested_prior must lie strictly in (0, 1), got {untested_prior}"
-            )
+        _validate_observer_params(temperature, untested_prior)
         self.domain = domain
         self.temperature = float(temperature)
         self.untested_prior = untested_prior
@@ -644,6 +654,7 @@ class NeutralObserver:
     ) -> SupportTrajectory:
         eff_temp = self.temperature if temperature is None else float(temperature)
         eff_pi0 = self.untested_prior if untested_prior is None else untested_prior
+        _validate_observer_params(eff_temp, eff_pi0)
         eff_dedup = (
             self.deduplicate_evidence
             if deduplicate_evidence is None
@@ -667,6 +678,8 @@ class NeutralObserver:
             effective_m=req_m,
             untested_prior=eff_pi0,
         )
+        if effective_m is not None and hasattr(self.domain, "sync_mixture_size"):
+            self.domain.sync_mixture_size(state, effective_m)
         raw_steps, scales_seen, h0 = self._run_forward_pass(
             actions,
             candidates,
@@ -694,7 +707,7 @@ class NeutralObserver:
 
         readout_m = effective_m
         if self.domain.mode == "bernoulli":
-            readout_m = len(correct_ids) or len(submitted_ids) or effective_m
+            readout_m = len(submitted_ids) or effective_m
 
         final_steps = tuple(
             SupportStep(

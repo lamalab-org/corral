@@ -494,7 +494,12 @@ def within_cell_fe_contrast_ci(
         else (point, point)
     )
     se = float(np.std(boots)) if len(boots) > 1 else 0.0
-    pval = float(2.0 * (1.0 - stats.norm.cdf(abs(point) / se))) if se > 0 else 1.0
+    if se > 0.0:
+        pval = float(2.0 * (1.0 - stats.norm.cdf(abs(point) / se)))
+    elif abs(point) > 1e-12 and n_clusters >= 3:
+        pval = 0.0
+    else:
+        pval = 1.0
     raw_pct = float(y[f].mean() * 100.0) if f.any() else 0.0
     return FixedEffectsContrast(
         n_flagged=int(f.sum()),

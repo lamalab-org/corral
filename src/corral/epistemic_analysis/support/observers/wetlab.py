@@ -616,6 +616,26 @@ class WetLabObserver:
             state["mix_marginals"] = np.full(k_ions, mean_m / k_ions, dtype=np.float64)
         return candidates, state
 
+    def sync_mixture_size(self, state: dict[str, Any], mixture_size: int) -> None:
+        """Synchronize exact-mixture joint prior with a caller-supplied mixture_size override."""
+        ions = state.get("ions") or []
+        k_ions = len(ions)
+        if k_ions <= 1:
+            return
+        m = max(1, min(int(mixture_size), k_ions - 1))
+        if m == state.get("mix_size"):
+            return
+        state["mix_size"] = m
+        if self.inference_mode == "exact_mixture":
+            use_exact = k_ions > m and math.comb(k_ions, m) <= 20_000
+            state["use_exact_mixture"] = use_exact
+            if use_exact:
+                state["mix_log_w"] = np.zeros(math.comb(k_ions, m), dtype=np.float64)
+                state["mix_marginals"] = np.full(k_ions, m / k_ions, dtype=np.float64)
+            else:
+                state.pop("mix_log_w", None)
+                state.pop("mix_marginals", None)
+
     def initial_mixture_size(
         self,
         actions: Sequence[ToolObservation],

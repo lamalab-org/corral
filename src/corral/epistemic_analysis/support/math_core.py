@@ -913,14 +913,12 @@ def le_cam_binary_deficiency(
     scores_b: Sequence[float],
     labels: Sequence[int | bool],
 ) -> float:
-    """Exact Blackwell (1953) / Le Cam (1964) binary ROC deficiency delta(E_A, E_B).
+    """Directed upper-concave threshold-ROC gap ``sup_alpha max(0, ROC_B(alpha) - ROC_A(alpha))``.
 
-    Measures how much experiment ``A`` fails to Blackwell-dominate experiment ``B``
-    on binary hypothesis testing:
-        ``delta(A, B) = sup_{alpha in [0, 1]} max(0, ROC_B(alpha) - ROC_A(alpha))``
-    where ``ROC_A`` and ``ROC_B`` are the exact upper concave ROC zonotopes.
-    ``delta(A, B) == 0.0`` iff ``A`` pointwise Blackwell-dominates ``B`` (i.e. ``B``
-    is a garbling of ``A`` for every possible binary loss function and prior).
+    Measures how much the monotone upper-concave threshold-ROC envelope of ``scores_b``
+    exceeds that of ``scores_a`` (0.0 iff ``ROC_A(alpha) >= ROC_B(alpha)`` at every
+    false-positive rate ``alpha in [0, 1]``). Note: this is a threshold-ordered ROC gap,
+    not an invertible-relabeling-invariant Le Cam minimax total-variation deficiency.
     """
     hull_a = binary_roc_curve(scores_a, labels, concave_envelope=True)
     hull_b = binary_roc_curve(scores_b, labels, concave_envelope=True)

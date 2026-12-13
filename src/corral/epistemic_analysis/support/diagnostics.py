@@ -50,6 +50,8 @@ ORCHESTRATION_META_TOOLS = frozenset(
         "record_note",
         "transfer_to_agent",
         "handoff",
+        "think",
+        "todo_write",
     }
 )
 
@@ -213,7 +215,7 @@ def _count_domain_duplicates(
     n_domain = 0
     n_err = 0
     for act in actions:
-        if _is_meta_tool(act.tool):
+        if _is_meta_tool(act.tool) or _is_own_overflow_read(act):
             continue
         n_domain += 1
         if act.is_error:

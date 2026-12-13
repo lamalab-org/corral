@@ -6,6 +6,8 @@ import pytest
 
 from corral.epistemic_analysis.bookkeeping import classify_tool_action
 from corral.epistemic_analysis.support import (
+    NeutralObserver,
+    ToolObservation,
     compare_hsqc_to_simulated_1d,
     compare_ir_spectra,
     compare_ms_spectrum,
@@ -414,3 +416,106 @@ def test_wetlab_bernoulli_kl_prevents_false_flat_prior() -> None:
     assert traj.ig_final_bits > 0.20
     assert traj.is_flat_prior is False
     assert verify_invariants(traj) == []
+
+
+def test_evaluate_validates_per_call_overrides_and_tracks_last_submission() -> None:
+    """PR #552 review: validate evaluate() overrides & resolve answer from last submit_answer."""
+    from corral.epistemic_analysis.support.observers.generic import (
+        GenericDomainObserver,
+    )
+
+    obs = NeutralObserver(GenericDomainObserver())
+    acts = [
+        ToolObservation(step=1, tool="submit_answer", arguments={"answer": "A"}, result="rejected"),
+        ToolObservation(step=2, tool="submit_answer", arguments={"answer": "B"}, result="accepted"),
+    ]
+    with pytest.raises(ValueError, match="temperature"):
+        obs.evaluate(acts, temperature=-1.0)
+    with pytest.raises(ValueError, match="untested_prior"):
+        obs.evaluate(acts, untested_prior=1.5)
+    traj = obs.evaluate(acts)
+    assert traj.submitted_answer == "B"
+    assert traj.submission_step == 2
+
+
+def test_bernoulli_p_peak_is_invariant_to_hidden_correct_answer() -> None:
+    """PR #552 review: hidden correct_answer must never leak into P_peak on WetLab traces."""
+    acts = [
+        ToolObservation(
+            step=1,
+            tool="perform_flame_test",
+            arguments={"solution_label": "sample"},
+            result="Bright crimson-red flame observed.",
+        ),
+        ToolObservation(
+            step=2,
+            tool="submit_answer",
+            arguments={"answer": "Li+, Pb+2, Cu+2"},
+            result="accepted",
+        ),
+    ]
+    t_no_gt = quantify_trace(acts, domain="wetlab", mixture_size=3)
+    t_diff_gt = quantify_trace(
+        acts, domain="wetlab", mixture_size=3, correct_answer="Li+"
+    )
+    assert t_no_gt.p_peak_final == pytest.approx(t_diff_gt.p_peak_final)
+
+
+def test_wetlab_exact_mixture_syncs_mixture_size_override() -> None:
+    """PR #552 review: mixture_size override updates WetLab exact-mixture joint prior."""
+    from corral.epistemic_analysis.support.observers.wetlab import WetLabObserver
+
+    obs = NeutralObserver(WetLabObserver(inference_mode="exact_mixture"))
+    acts = [
+        ToolObservation(
+            step=1,
+            tool="perform_flame_test",
+            arguments={"solution_label": "sample"},
+            result="Bright crimson-red flame observed.",
+        ),
+    ]
+    traj = obs.evaluate(acts, mixture_size=2)
+    # Exact 2-ion mixture posterior must conserve total expected cardinality sum_i P_i = 2.0
+    assert sum(traj.steps[-1].posteriors.values()) == pytest.approx(2.0, abs=1e-3)
+
+
+def test_diagnostics_excludes_think_todo_and_overflow_reads_from_duplicates() -> None:
+    """PR #552 review: think, todo_write, and overflow buffer reads do not trigger thrashing."""
+    from corral.epistemic_analysis.support.diagnostics import _count_domain_duplicates
+
+    acts = [
+        ToolObservation(step=i, tool="think", arguments={"thought": "same"}, result="ok")
+        for i in range(1, 5)
+    ] + [
+        ToolObservation(step=i, tool="todo_write", arguments={"items": ["x"]}, result="ok")
+        for i in range(5, 9)
+    ] + [
+        ToolObservation(
+            step=i,
+            tool="read_file",
+            arguments={"path": "/tmp/tool-results/call_123.txt"},
+            result="chunk",
+        )
+        for i in range(9, 13)
+    ]
+    n_dom, n_err, n_dups = _count_domain_duplicates(acts)
+    assert (n_dom, n_err, n_dups) == (0, 0, 0)
+
+
+def test_inference_opt_preserves_explicit_zero_n_submitted() -> None:
+    """PR #552 review: n_submitted=0 with n_crashed>0 triggers the crash penalty."""
+    from corral.epistemic_analysis.support.observers.inference_opt import (
+        InferenceOptObserver,
+    )
+
+    obs = NeutralObserver(InferenceOptObserver())
+    acts = [
+        ToolObservation(
+            step=1,
+            tool="evaluate_candidate",
+            arguments={"policy_path": "pol_a.py"},
+            result='{"n_items": 30, "results": {"m1": {"n_submitted": 0, "n_crashed": 30, "accuracy": 0.0, "baseline": 0.0}}}',
+        )
+    ]
+    traj = obs.evaluate(acts, submitted_answer="pol_a.py")
+    assert any(v <= -3.4 for v in traj.steps[1].delta_ell.values())
