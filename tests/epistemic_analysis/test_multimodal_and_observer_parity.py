@@ -347,3 +347,70 @@ def test_orchestration_meta_tools_not_empirical_and_tool_execution_duration() ->
         }
     )
     assert feat.tool_time_frac == pytest.approx(0.25)
+
+
+def test_wetlab_bernoulli_kl_prevents_false_flat_prior() -> None:
+    """Positive WetLab assays lifting p_0=3/23 toward 0.5 must yield positive KL IG."""
+    from corral.epistemic_analysis.support import quantify_trace, verify_invariants
+
+    trace = {
+        "messages": [
+            {
+                "role": "user",
+                "content": "Identify the three cations in the unknown sample.",
+            },
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "tc1",
+                        "function": {
+                            "name": "perform_flame_test",
+                            "arguments": '{"solution_label": "sample"}',
+                        },
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "tc1",
+                "content": "Bright crimson-red flame observed.",
+            },
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "tc2",
+                        "function": {
+                            "name": "mix_two_solutions",
+                            "arguments": '{"solution_1": "sample", "solution_2": "HCl(6M)"}',
+                        },
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "tc2",
+                "content": "A dense white precipitate forms.",
+            },
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "tc3",
+                        "function": {
+                            "name": "submit_answer",
+                            "arguments": '{"answer": "Li+, Pb+2, Cu+2"}',
+                        },
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "tc3", "content": "answer accepted"},
+        ]
+    }
+    traj = quantify_trace(trace, domain="wetlab", mixture_size=3)
+    assert traj.mode == "bernoulli"
+    assert traj.p_peak_final > traj.prior_prob + 0.20
+    assert traj.ig_final_bits > 0.20
+    assert traj.is_flat_prior is False
+    assert verify_invariants(traj) == []

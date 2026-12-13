@@ -46,6 +46,24 @@ VerdictKind = Literal[
 ]
 
 FLAT_PRIOR_EPSILON = 0.02
+
+
+def _bernoulli_kl_bits(post: Mapping[str, float], prior: Mapping[str, float]) -> float:
+    """Lindley (1956) KL information gain D_KL(P_t || P_0) in bits for Bernoulli marginals.
+
+    Unlike H(P_0) - H(P_t) (which can go negative when a skewed prior like p_0=3/23
+    moves toward 0.5), D_KL(P_t || P_0) is strictly >= 0 and equals 0 iff P_t == P_0.
+    """
+    total = 0.0
+    for cid, p in post.items():
+        q = min(max(prior.get(cid, 0.5), 1e-12), 1.0 - 1e-12)
+        p_c = min(max(p, 1e-12), 1.0 - 1e-12)
+        total += p_c * math.log2(p_c / q) + (1.0 - p_c) * math.log2(
+            (1.0 - p_c) / (1.0 - q)
+        )
+    return max(0.0, total)
+
+
 ZERO_MOVE_TOL = 1e-12
 
 
@@ -586,7 +604,7 @@ class NeutralObserver:
 
             post = self._posteriors_from_logw(cand_ids, logw)
             ent = entropy_bits(list(post.values()), multi=is_multi)
-            ig = max(0.0, h0 - ent)
+            ig = _bernoulli_kl_bits(post, p0) if is_multi else max(0.0, h0 - ent)
             step_scale: EvidenceScale = update.scale if deltas else "zero_evidence"
             if deltas:
                 scales_seen.add(step_scale)
@@ -802,6 +820,7 @@ def _verify_single_step(
     *,
     is_multi: bool,
     h0_exact: float,
+    prior_post: Mapping[str, float],
 ) -> list[str]:
     violations: list[str] = []
     probs = list(st.posteriors.values())
@@ -816,7 +835,11 @@ def _verify_single_step(
         violations.append(
             f"Step {st.step}: entropy_bits={st.entropy_bits:.6f} != exact {exact_h:.6f}."
         )
-    expected_ig = max(0.0, h0_exact - exact_h)
+    expected_ig = (
+        _bernoulli_kl_bits(st.posteriors, prior_post)
+        if is_multi
+        else max(0.0, h0_exact - exact_h)
+    )
     if abs(st.ig_bits - expected_ig) > 1e-3:
         violations.append(
             f"Step {st.step}: ig_bits={st.ig_bits:.6f} != exact {expected_ig:.6f}."
@@ -858,7 +881,13 @@ def verify_invariants(trajectory: SupportTrajectory) -> list[str]:
         prev_step = st.step
         any_hard_fail = any_hard_fail or st.hard_feasibility_failure
         violations.extend(
-            _verify_single_step(st, prev_post, is_multi=is_multi, h0_exact=h0_exact)
+            _verify_single_step(
+                st,
+                prev_post,
+                is_multi=is_multi,
+                h0_exact=h0_exact,
+                prior_post=step0.posteriors,
+            )
         )
         prev_post = st.posteriors
 
