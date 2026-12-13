@@ -238,15 +238,95 @@ def test_normalized_progress_bifurcation_and_validation() -> None:
 
 def test_out_of_family_task_difficulty_prevents_leakage() -> None:
     rows = [
-        {"env": "e", "task_id": "t1", "family": "GPT", "passed": True},
-        {"env": "e", "task_id": "t1", "family": "Claude", "passed": False},
-        {"env": "e", "task_id": "t1", "family": "Kimi", "passed": False},
+        {
+            "env": "e",
+            "level": "level_1",
+            "task_id": "t1",
+            "family": "GPT",
+            "passed": True,
+        },
+        {
+            "env": "e",
+            "level": "level_1",
+            "task_id": "t1",
+            "family": "Claude",
+            "passed": False,
+        },
+        {
+            "env": "e",
+            "level": "level_1",
+            "task_id": "t1",
+            "family": "Kimi",
+            "passed": False,
+        },
     ]
     diff = out_of_family_task_difficulty(rows)
     # For GPT, other families (Claude, Kimi) pass 0/2 -> difficulty = 1.0
-    assert diff[(("e", "t1"), "GPT")] == pytest.approx(1.0)
+    assert diff[(("e", "level_1", "t1"), "GPT")] == pytest.approx(1.0)
     # For Claude, other families (GPT, Kimi) pass 1/2 -> difficulty = 0.5
-    assert diff[(("e", "t1"), "Claude")] == pytest.approx(0.5)
+    assert diff[(("e", "level_1", "t1"), "Claude")] == pytest.approx(0.5)
+
+
+def test_task_keys_separate_identical_task_ids_across_levels() -> None:
+    """Identical task_id in level_1 and level_2 must remain two distinct 5-trial cells."""
+    rows: list[dict[str, object]] = [
+        *(
+            {
+                "model_label": "M1",
+                "harness": "react",
+                "env": "corral_md",
+                "level": "level_1",
+                "task_id": "shared_task",
+                "passed": True,
+                "ig_bits": 1.2,
+                "p_submitted_final": 0.90,
+            }
+            for _ in range(5)
+        ),
+        *(
+            {
+                "model_label": "M1",
+                "harness": "react",
+                "env": "corral_md",
+                "level": "level_2",
+                "task_id": "shared_task",
+                "passed": False,
+                "ig_bits": 1.2,
+                "p_submitted_final": 0.90,
+            }
+            for _ in range(5)
+        ),
+    ]
+    tiers = warrant_reproducibility_curve(rows, n_boot=100)
+    assert len(tiers) == 1
+    assert tiers[0].n_cells == 2
+    assert tiers[0].pass_pow_k_pct == pytest.approx(50.0)
+
+
+def test_within_cell_contrast_covers_zero_on_planted_null() -> None:
+    """When pass probability is independent of the gate indicator, 95% CI must cover 0."""
+    import numpy as np
+
+    rng = np.random.default_rng(12345)
+    rows: list[dict[str, object]] = []
+    for t_idx in range(30):
+        p_task = 0.2 + 0.6 * (t_idx / 29.0)
+        for trial in range(10):
+            ig = 1.0 if trial < 5 else 0.0
+            rows.append(
+                {
+                    "model_label": "M1",
+                    "harness": "react",
+                    "env": "lab",
+                    "level": "level_1",
+                    "task_id": f"task_{t_idx}",
+                    "passed": bool(rng.random() < p_task),
+                    "ig_bits": ig,
+                }
+            )
+    res = skip_gate_counterfactual(rows, n_boot=500, seed=7)
+    assert res.n_tasks == 30
+    assert res.ci_95[0] <= 0.0 <= res.ci_95[1]
 
 
 def test_task_clustered_bootstrap_ci_edge_cases() -> None:

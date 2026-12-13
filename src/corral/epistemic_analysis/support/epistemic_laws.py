@@ -1,27 +1,30 @@
-"""Core causal decomposition, warrant-reproducibility, and counterfactual estimators.
+"""Descriptive decomposition, reproducibility stratification, and observational replay estimators.
 
-Provides reusable, domain-agnostic, zero-hardcoded-path statistical primitives
-for analyzing collections of scored scientific-agent trajectories:
+Provides reusable, domain-agnostic statistical primitives for analyzing
+collections of scored scientific-agent trajectories:
 
-- **Exact additive pass-rate decomposition** (``decompose_pass_gain``): splits
-  any pass-rate shift into mutually exclusive zero-evidence shortcut
-  (``IG == 0``), verified-aligned, and verified-garbled pathways whose deltas
-  sum identically to the total pass-rate change.
-- **Warrant-reproducibility dose-response** (``warrant_reproducibility_curve``):
-  groups complete ``k``-trial cells and estimates ``pass@k``, ``pass^k``, and
-  conditional reproducibility ``P(all k | >= 1)`` across Bayesian warrant tiers
-  with task-clustered bootstrap 95% confidence intervals.
-- **Exact within-cell guardrail counterfactuals**
+- **Additive pass-rate decomposition** (``decompose_pass_gain``): splits
+  any pass-rate shift into mutually exclusive no-logged-evidence
+  (``IG < threshold``), evidence-aligned, and high-deficit pathways whose deltas
+  sum to the total pass-rate change.
+- **Reproducibility stratification** (``warrant_reproducibility_curve``):
+  groups complete ``k``-trial cells keyed by ``(model, harness, env, level, task_id)``
+  and estimates ``pass@k``, ``pass^k``, and conditional repeatability ``P(all k | >= 1)``
+  with task-clustered bootstrap 95% confidence intervals. Note: across-task
+  stratification reflects both task difficulty and support; pair with within-task
+  answer-agnostic models for causal or predictive inference.
+- **Observational within-cell gate replays**
   (``within_cell_guardrail_counterfactual``, ``skip_gate_counterfactual``,
-  ``garbling_gate_counterfactual``): isolates mixed cells where the identical
-  ``(model, scaffold, env, task)`` exhibits both ungated and gated rollouts to
-  estimate confounding-free pass-rate lifts with task-clustered bootstrap CIs.
-- **Normalized progress bifurcation** (``normalized_progress_bifurcation``):
+  ``garbling_gate_counterfactual``): summarizes mixed cells where the identical
+  ``(model, scaffold, env, level, task_id)`` exhibits both ungated and gated
+  rollouts. Because agents self-select into skipping or garbling, these are
+  observational within-cell contrasts rather than randomized causal effects.
+- **Normalized progress aggregation** (``normalized_progress_bifurcation``):
   aggregates resampled ``P_peak(u)`` and ``P_submitted(u)`` trajectories over
   normalized progress ``u in [0, 1]`` with pointwise 95% confidence intervals.
 - **Leave-one-family-out task difficulty** (``out_of_family_task_difficulty``):
-  computes strictly out-of-family task difficulty so difficulty stratification
-  never leaks a model family's own outcomes.
+  computes out-of-family task difficulty keyed by ``(env, level, task_id)`` so
+  difficulty stratification does not include a model family's own outcomes.
 """
 
 from __future__ import annotations
@@ -319,8 +322,8 @@ def _summarize_reproducibility_tier(
 def warrant_reproducibility_curve(
     rows: Sequence[Mapping[str, Any]],
     *,
-    cell_keys: Sequence[str] = ("model_label", "harness", "env", "task_id"),
-    task_keys: Sequence[str] = ("env", "task_id"),
+    cell_keys: Sequence[str] = ("model_label", "harness", "env", "level", "task_id"),
+    task_keys: Sequence[str] = ("env", "level", "task_id"),
     trials_per_cell: int = 5,
     ig_threshold: float = 1e-6,
     tiers: Sequence[tuple[str, float, float]] = DEFAULT_WARRANT_TIERS,
@@ -398,17 +401,18 @@ def within_cell_guardrail_counterfactual(
     *,
     is_gated: Callable[[Mapping[str, Any]], bool],
     is_eligible: Callable[[Mapping[str, Any]], bool] | None = None,
-    cell_keys: Sequence[str] = ("model_label", "harness", "env", "task_id"),
-    task_keys: Sequence[str] = ("env", "task_id"),
+    cell_keys: Sequence[str] = ("model_label", "harness", "env", "level", "task_id"),
+    task_keys: Sequence[str] = ("env", "level", "task_id"),
     passed_key: str = "passed",
     n_boot: int = 2000,
     seed: int = 99,
 ) -> GuardrailCounterfactualResult:
-    """Estimate exact within-cell counterfactual lift for a zero-leakage gate.
+    """Compute an observational within-cell contrast for a simulated runtime gate.
 
-    Restricts strictly to mixed ``cell_keys`` cells containing at least one
-    ungated rollout and at least one gated rollout (among eligible rows),
-    eliminating model, scaffold, environment, and task confounding simultaneously.
+    Restricts to mixed ``cell_keys`` cells containing at least one ungated
+    rollout and at least one gated rollout (among eligible rows). Because the
+    split is post-treatment and agent-selected, interpret as a descriptive
+    within-cell contrast rather than a randomized causal effect.
     """
     by_cell: dict[tuple[str, ...], list[Mapping[str, Any]]] = defaultdict(list)
     for row in rows:
@@ -461,13 +465,13 @@ def skip_gate_counterfactual(
     *,
     ig_threshold: float = 1e-6,
     ig_key: str = "ig_bits",
-    cell_keys: Sequence[str] = ("model_label", "harness", "env", "task_id"),
-    task_keys: Sequence[str] = ("env", "task_id"),
+    cell_keys: Sequence[str] = ("model_label", "harness", "env", "level", "task_id"),
+    task_keys: Sequence[str] = ("env", "level", "task_id"),
     passed_key: str = "passed",
     n_boot: int = 2000,
     seed: int = 99,
 ) -> GuardrailCounterfactualResult:
-    """Within-cell counterfactual lift of requiring ``IG >= ig_threshold``."""
+    """Observational within-cell contrast for requiring ``IG >= ig_threshold``."""
     return within_cell_guardrail_counterfactual(
         rows,
         is_gated=lambda r: _float_field(r, ig_key, 0.0) >= ig_threshold,
@@ -486,13 +490,13 @@ def garbling_gate_counterfactual(
     garbling_threshold: float = 0.25,
     ig_key: str = "ig_bits",
     deficit_key: str = "deficit_at_submit",
-    cell_keys: Sequence[str] = ("model_label", "harness", "env", "task_id"),
-    task_keys: Sequence[str] = ("env", "task_id"),
+    cell_keys: Sequence[str] = ("model_label", "harness", "env", "level", "task_id"),
+    task_keys: Sequence[str] = ("env", "level", "task_id"),
     passed_key: str = "passed",
     n_boot: int = 2000,
     seed: int = 101,
 ) -> GuardrailCounterfactualResult:
-    """Within-cell counterfactual lift of blocking ``deficit_at_submit >= threshold``."""
+    """Observational within-cell contrast for blocking ``deficit_at_submit >= threshold``."""
     return within_cell_guardrail_counterfactual(
         rows,
         is_eligible=lambda r: _float_field(r, ig_key, 0.0) >= ig_threshold,
@@ -542,7 +546,7 @@ def out_of_family_task_difficulty(
     rows: Sequence[Mapping[str, Any]],
     *,
     family_key: str = "family",
-    task_keys: Sequence[str] = ("env", "task_id"),
+    task_keys: Sequence[str] = ("env", "level", "task_id"),
     passed_key: str = "passed",
 ) -> dict[tuple[tuple[str, ...], str], float]:
     """Compute strictly leave-one-family-out difficulty ``1 - pass_rate_other_families``.

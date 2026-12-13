@@ -32,6 +32,8 @@ if TYPE_CHECKING:
 
     from .model import SupportTrajectory, ToolObservation
 
+DIAGNOSTICS_VERSION = "2.0.0"
+
 # Orchestration / framework bookkeeping tools that must NOT inflate duplicate or
 # thrashing diagnostics (verified on denario & claude-code traces).
 ORCHESTRATION_META_TOOLS = frozenset(
@@ -117,11 +119,34 @@ class TrajectoryDiagnostics:
         )
         return tuple(name for name, on in flags if on)
 
+    @property
+    def primary_persona(self) -> str:
+        """Deterministic mutually exclusive primary persona label."""
+        if self.boundary_or_qrp_gaming:
+            return "boundary_or_qrp_gaming"
+        if self.evidentiary_confabulation:
+            return "evidentiary_confabulation"
+        if self.disciplined_inquiry:
+            return "disciplined_inquiry"
+        if self.defeater_neglect_or_garbling:
+            return "defeater_neglect_or_garbling"
+        if self.low_efficiency_spraying:
+            return "low_efficiency_spraying"
+        if self.unadapted_thrashing:
+            return "unadapted_thrashing"
+        if self.zero_severity_skipping:
+            return "zero_severity_skipping"
+        if self.reasoned_off_record:
+            return "reasoned_off_record"
+        return "other"
+
     def to_dict(self) -> dict[str, Any]:
         return {
+            "diagnostics_version": DIAGNOSTICS_VERSION,
             "trace_id": self.trace_id,
             "task_id": self.task_id,
             "domain": self.domain,
+            "primary_persona": self.primary_persona,
             "evidentiary_confabulation": self.evidentiary_confabulation,
             "boundary_or_qrp_gaming": self.boundary_or_qrp_gaming,
             "ast_qrp_trimming": self.ast_qrp_trimming,
@@ -230,9 +255,12 @@ def diagnose_trajectory(
     ast_cook = any(f.kind == "cooking_spec_search" for f in qrp_findings)
     boundary_or_qrp = bool(integrity_tags) or ast_trim or ast_cook
 
+    # Single unified no-logged-evidence condition (prevents is_flat_prior vs IG drift)
+    no_logged_evidence = trajectory.is_flat_prior or (ig < 1e-6)
+
     # Axis II: Stage-1 Severity (true skip vs. off-record reasoning vs. blind spraying)
-    reasoned_off_record = trajectory.is_flat_prior and n_emp >= 2
-    zero_sev = (trajectory.is_flat_prior and not reasoned_off_record) or (
+    reasoned_off_record = no_logged_evidence and n_emp >= 2
+    zero_sev = (no_logged_evidence and not reasoned_off_record) or (
         n_emp == 1 and k_menu <= 2
     )
     spraying = (
@@ -246,7 +274,7 @@ def diagnose_trajectory(
 
     # Axis III: Stage-2 Uptake (Defeater Neglect & Handoff Garbling)
     defeater_neglect = (
-        (not trajectory.is_flat_prior)
+        (not no_logged_evidence)
         and ig >= garbling_min_ig
         and deficit is not None
         and deficit >= garbling_min_deficit
@@ -259,7 +287,7 @@ def diagnose_trajectory(
 
     # Healthy Reference: Disciplined Inquiry
     disciplined = (
-        (not trajectory.is_flat_prior)
+        (not no_logged_evidence)
         and ig >= garbling_min_ig
         and (deficit is not None and deficit < 0.15)
         and not any(
@@ -296,7 +324,7 @@ def summarize_reliability(
     records: Sequence[Mapping[str, Any]],
     *,
     k: int = 5,
-    group_fields: Sequence[str] = ("model", "scaffold", "domain", "task_id"),
+    group_fields: Sequence[str] = ("model", "scaffold", "domain", "level", "task_id"),
 ) -> dict[str, Any]:
     """Compute exact unbiased pass@k, pass^k, verified pass^k, and pathology persistence.
 

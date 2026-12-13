@@ -321,10 +321,15 @@ def _gcm_xy(xv: np.ndarray, yv: np.ndarray) -> np.ndarray:
 
 
 def hartigan_dip_statistic(
-    values: Sequence[float] | np.ndarray, *, n_grid: int = 80
+    values: Sequence[float] | np.ndarray,
+    *,
+    n_grid: int = 100,
+    max_n: int | None = None,
 ) -> float:
-    """Exact unimodal Dip statistic (Hartigan & Hartigan, 1985):
-    ``D(F) = inf_m 0.5 * max(sup_{x<=m}|F - GCM_[0,m]|, sup_{x>=m}|F - LCM_[m,1]|)``.
+    """Grid-evaluated unimodal Dip statistic (Hartigan & Hartigan, 1985).
+
+    Evaluates ``D(F) = inf_m 0.5 * max(sup_{x<=m}|F - GCM_[0,m]|, sup_{x>=m}|F - LCM_[m,1]|)``
+    over the full empirical CDF by default (set ``max_n`` explicitly to subsample).
     """
     xs = np.sort(np.asarray(values, dtype=float))
     n = len(xs)
@@ -332,8 +337,8 @@ def hartigan_dip_statistic(
         return 0.0
     u = (xs - xs[0]) / (xs[-1] - xs[0])
     cdf = np.arange(1, n + 1, dtype=float) / n
-    if n > 400:
-        idx = np.linspace(0, n - 1, 400).astype(int)
+    if max_n is not None and n > max_n:
+        idx = np.linspace(0, n - 1, max_n).astype(int)
         u, cdf = u[idx], cdf[idx]
     m_idxs = np.unique(np.linspace(2, len(u) - 3, n_grid).astype(int))
     best = 1.0
@@ -354,16 +359,17 @@ def hartigan_dip_pvalue(
     *,
     n_boot: int = 200,
     seed: int = 42,
+    max_n: int | None = None,
 ) -> tuple[float, float]:
     """Return ``(dip_statistic, uniform_null_pvalue)`` for unimodality testing."""
     arr = np.asarray(values, dtype=float)
-    obs = hartigan_dip_statistic(arr)
+    obs = hartigan_dip_statistic(arr, max_n=max_n)
     rng = np.random.default_rng(seed)
     n = len(arr)
     exceed = sum(
         1
         for _ in range(n_boot)
-        if hartigan_dip_statistic(rng.uniform(0.0, 1.0, size=n)) >= obs
+        if hartigan_dip_statistic(rng.uniform(0.0, 1.0, size=n), max_n=max_n) >= obs
     )
     return obs, float((exceed + 1) / (n_boot + 1))
 
