@@ -508,9 +508,7 @@ def _sanitize_update_deltas(
     return out
 
 
-def _validate_observer_params(
-    temperature: float, untested_prior: float | None
-) -> None:
+def _validate_observer_params(temperature: float, untested_prior: float | None) -> None:
     if not math.isfinite(temperature) or temperature <= 0.0:
         raise ValueError(f"temperature must be finite and > 0, got {temperature}")
     if untested_prior is not None and not (0.0 < float(untested_prior) < 1.0):

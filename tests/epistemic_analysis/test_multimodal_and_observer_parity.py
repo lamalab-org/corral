@@ -426,8 +426,12 @@ def test_evaluate_validates_per_call_overrides_and_tracks_last_submission() -> N
 
     obs = NeutralObserver(GenericDomainObserver())
     acts = [
-        ToolObservation(step=1, tool="submit_answer", arguments={"answer": "A"}, result="rejected"),
-        ToolObservation(step=2, tool="submit_answer", arguments={"answer": "B"}, result="accepted"),
+        ToolObservation(
+            step=1, tool="submit_answer", arguments={"answer": "A"}, result="rejected"
+        ),
+        ToolObservation(
+            step=2, tool="submit_answer", arguments={"answer": "B"}, result="accepted"
+        ),
     ]
     with pytest.raises(ValueError, match="temperature"):
         obs.evaluate(acts, temperature=-1.0)
@@ -483,21 +487,29 @@ def test_diagnostics_excludes_think_todo_and_overflow_reads_from_duplicates() ->
     """PR #552 review: think, todo_write, and overflow buffer reads do not trigger thrashing."""
     from corral.epistemic_analysis.support.diagnostics import _count_domain_duplicates
 
-    acts = [
-        ToolObservation(step=i, tool="think", arguments={"thought": "same"}, result="ok")
-        for i in range(1, 5)
-    ] + [
-        ToolObservation(step=i, tool="todo_write", arguments={"items": ["x"]}, result="ok")
-        for i in range(5, 9)
-    ] + [
-        ToolObservation(
-            step=i,
-            tool="read_file",
-            arguments={"path": "/tmp/tool-results/call_123.txt"},
-            result="chunk",
-        )
-        for i in range(9, 13)
-    ]
+    acts = (
+        [
+            ToolObservation(
+                step=i, tool="think", arguments={"thought": "same"}, result="ok"
+            )
+            for i in range(1, 5)
+        ]
+        + [
+            ToolObservation(
+                step=i, tool="todo_write", arguments={"items": ["x"]}, result="ok"
+            )
+            for i in range(5, 9)
+        ]
+        + [
+            ToolObservation(
+                step=i,
+                tool="read_file",
+                arguments={"path": "/tmp/tool-results/call_123.txt"},
+                result="chunk",
+            )
+            for i in range(9, 13)
+        ]
+    )
     n_dom, n_err, n_dups = _count_domain_duplicates(acts)
     assert (n_dom, n_err, n_dups) == (0, 0, 0)
 
