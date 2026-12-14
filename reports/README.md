@@ -19,14 +19,15 @@ The full benchmark has **126 runs and 7,000 trials** across nine environments.
 Each environment has a `full/` collection with its own indexes; report paths
 in each index are relative to that collection.
 
-Mini versions identify subset releases, separate from the full benchmark:
-`<environment>/mini-v1/` holds Psychometrics mini-v1 (28 runs / 420 trials).
-`<environment>/mini-v2/` holds 36 runs / 540 trials for each of AFM, Corral MD,
-inference optimization, Psychometrics, resistor network, retrosynthesis,
-spectra elucidation and wetlab. AFM additionally includes two supplementary
-AI Scientist runs (30 trials), bringing its mini-v2 collection to 38 runs /
-570 trials. The [Stargazer mini-v2 collection](stargazer/mini-v2/) uses the
-refreshed Level 1 bank and includes supplementary Epistemic Agent runs.
+Mini versions identify subset releases. Psychometrics Mini v1 has 28 runs and 420 trials.
+In Mini v2, AFM has 38 runs (570 trials), Retrosynthesis has 44 (660 trials),
+and each of the other seven environments has 46 (690 trials). Stargazer uses the
+refreshed Level 1 bank. [Stargazer Mini v2](stargazer/mini-v2/)
+
+The standard Mini v2 collections include 46 detailed-feedback Epistemic Agent runs
+(690 trials). Opus 4.5 and 4.7 cover eight environments, and Opus 5.5 covers seven.
+The 32 neutral-feedback runs have their own indexes. [Neutral-feedback collections](ablations/mini-v2/epistemic-neutral/)
+
 Run dates and source commits belong in metadata and provenance, not collection names.
 
 Each mini version has its own Hugging Face datasets, not the October ones:

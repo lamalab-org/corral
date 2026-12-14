@@ -1,6 +1,6 @@
 # Retrosynthesis reports: corral-mini v2
 
-36 runs (18 agent/model pairs × levels 2 and 3), 3 tasks per level × k = 5,
+The original benchmark covers 36 runs (18 agent/model pairs × levels 2 and 3), 3 tasks per level × k = 5,
 540 trials. Layout, names and index columns follow
 [`../../README.md`](../../README.md). The October full-benchmark runs are in
 [`../`](..).
@@ -159,31 +159,18 @@ the `record_status_starter` loop, `KeyError: 'name'`, `UnboundLocalError`) and
 were rerun on 2026-11-27/28 at `main` 2bd3114b5 (#482 merged, with #518 and
 #519); their Langfuse sessions end in `-rerun`. The other trials are unchanged.
 
-## Epistemic Agent (GPT-6.1 Sol)
+## Epistemic Agent
 
-GPT-6.1 Sol passed 14 of 30 trials on the Mini v2 task selection from
-`origin/main` at `bb109ae171`. The agent used the OpenAI Responses API with
-the tool-calling backbone, medium reasoning, a 128,000-token output cap,
-and a 50-iteration limit per trial. The original Docker schedule covered both
-levels with up to ten active trials.
+The detailed-feedback runs use incremental Gemma annotations and KnowLine submission decisions. Each model ran five trials on each of three tasks per level with a 50-iteration limit.
 
-| Level | Passed | Pass@5 | Pass^5 | Report |
-|---|---:|---:|---:|---|
-| 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
-| 3 | 14/15 | 0.9999 | 0.7759 | [Level 3 report](level_3/epistemic__gpt-6.1-sol/report.json.gz) |
+| Model | Level | Passed | Pass@5 | Pass^5 | Report |
+|---|---:|---:|---:|---:|---|
+| Claude Opus 4.5 | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__claude-opus-4-5-20251101/report.json.gz) |
+| Claude Opus 4.5 | 3 | 2/15 | 0.3074 | 0.0034 | [Level 3 report](level_3/epistemic__claude-opus-4-5-20251101/report.json.gz) |
+| Claude Opus 4.7 | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__claude-opus-4-7/report.json.gz) |
+| Claude Opus 4.7 | 3 | 4/15 | 0.3332 | 0.1092 | [Level 3 report](level_3/epistemic__claude-opus-4-7/report.json.gz) |
 
-Motif annotation used a 0.5 cutoff and trimmed tool outputs to 6,000
-characters. KnowLine-31B-Gen1 made decisions on GPU 0, and Gemma-4-31B-it
-supplied explanations on GPU 5. The watcher flagged zero refusals or unusual
-stop reasons across 440 actor responses, including the continuation.
-
-The Level 2 report includes a continuation for `make_10_lvl2` trial 1 after
-the original annotation context error. The continuation used a 262,144-token
-decision context on GPU 2, submitted an answer, and scored 0.0.
-
-The per-level reports include execution IDs, conversations, motif reviews,
-tool calls, and scores. The local trace browser can open both compressed reports.
-[Level 2 provenance](level_2/epistemic__gpt-6.1-sol/provenance.json) · [Level 3 provenance](level_3/epistemic__gpt-6.1-sol/provenance.json)
+The reports include the original outcomes for trials whose recovery was cancelled.
 
 ## Epistemic Agent with neutral feedback
 

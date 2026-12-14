@@ -1,6 +1,6 @@
 # Corral MD reports: corral-mini v2
 
-36 runs (18 agent/model pairs × levels 1 and 2), k = 5, 540 trials: Claude,
+The original benchmark covers 36 runs (18 agent/model pairs × levels 1 and 2), k = 5, 540 trials: Claude,
 OpenAI and Kimi models, each with its native agent (Claude Code, Codex or
 OpenHands) and ReAct. These replace the corral-mini v1 reports (#469). Layout,
 names and index columns follow [`../../README.md`](../../README.md). The
@@ -261,30 +261,16 @@ scored 0 (`merge_trial_reports.py --unscored-as-failure`) and listed in
 
 ## Epistemic Agent
 
-Claude Opus 5.5 passed 23 of 30 trials with the tool-calling backbone.
-Simulations and independent scoring ran in local Docker containers.
+The detailed-feedback runs use incremental Gemma annotations and KnowLine submission decisions. Each model ran five trials on each of three tasks per level with a 50-iteration limit.
 
-| Level | Passed | Pass@5 | Pass^5 | Report |
-|---|---:|---:|---:|---|
-| 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__claude-opus-5-5/report.json.gz) |
-| 2 | 8/15 | 0.6665 | 0.2185 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
-
-The scorer recovered five Level 1 results from saved checkpoints after a
-Docker mount error. The watcher flagged one provider refusal, and that trial
-later submitted and passed. [Level 1 provenance](level_1/epistemic__claude-opus-5-5/provenance.json)
-
-### GPT-6.1 Sol
-
-GPT-6.1 Sol passed 20 of 30 trials with the tool-calling backbone and medium
-reasoning. All trials submitted and were scored. The watcher recorded zero
-refusals.
-
-| Level | Passed | Pass@5 | Pass^5 | Report |
-|---|---:|---:|---:|---|
-| 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__gpt-6.1-sol/report.json.gz) |
-| 2 | 5/15 | 0.3333 | 0.3333 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
-
-Both detailed-feedback Level 2 reports use fresh replacements for the five `level_2_task_1` trials after the Materials Project lookup was repaired. The ten retries recorded zero refusal flags.
+| Model | Level | Passed | Pass@5 | Pass^5 | Report |
+|---|---:|---:|---:|---:|---|
+| Claude Opus 4.5 | 1 | 4/15 | 0.5540 | 0.0260 | [Level 1 report](level_1/epistemic__claude-opus-4-5-20251101/report.json.gz) |
+| Claude Opus 4.5 | 2 | 1/15 | 0.2241 | 0.0001 | [Level 2 report](level_2/epistemic__claude-opus-4-5-20251101/report.json.gz) |
+| Claude Opus 4.7 | 1 | 11/15 | 0.8908 | 0.6668 | [Level 1 report](level_1/epistemic__claude-opus-4-7/report.json.gz) |
+| Claude Opus 4.7 | 2 | 4/15 | 0.3332 | 0.1092 | [Level 2 report](level_2/epistemic__claude-opus-4-7/report.json.gz) |
+| Claude Opus 5.5 | 1 | 10/15 | 0.6667 | 0.6667 | [Level 1 report](level_1/epistemic__claude-opus-5-5/report.json.gz) |
+| Claude Opus 5.5 | 2 | 5/15 | 0.5573 | 0.1093 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
 
 ## Epistemic Agent with neutral feedback
 

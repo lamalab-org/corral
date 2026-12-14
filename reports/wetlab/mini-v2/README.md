@@ -1,6 +1,6 @@
 # Wetlab reports: corral-mini v2
 
-36 runs (18 agent/model pairs × levels 2 and 3), 3 tasks per level × k = 5,
+The original benchmark covers 36 runs (18 agent/model pairs × levels 2 and 3), 3 tasks per level × k = 5,
 540 trials. Layout, names and index columns follow
 [`../../README.md`](../../README.md). The October full-benchmark runs are in
 [`../`](..).
@@ -105,26 +105,21 @@ were rerun on 2026-11-27/28 at `main` 2bd3114b5 (#482 merged, with #518 and
 
 ## Epistemic Agent
 
-The Epistemic Agent ran three tasks per level with five trials per task
-for each model, using the tool-calling backbone, medium reasoning, a
-50-iteration limit and ten parallel trials. Claude Opus 5.5 passed 28 of
-30 trials. GPT-6.1 Sol passed 29 of 30 trials.
+The detailed-feedback runs use incremental Gemma annotations and KnowLine submission decisions. Each model ran five trials on each of three tasks per level with a 50-iteration limit.
 
 | Model | Level | Passed | Pass@5 | Pass^5 | Report |
-|---|---|---:|---:|---:|---|
-| Claude Opus 5.5 | 2 | 15/15 | 1.0000 | 1.0000 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
-| Claude Opus 5.5 | 3 | 13/15 | 0.9998 | 0.5518 | [Level 3 report](level_3/epistemic__claude-opus-5-5/report.json.gz) |
-| GPT-6.1 Sol | 2 | 14/15 | 0.9999 | 0.7759 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
-| GPT-6.1 Sol | 3 | 15/15 | 1.0000 | 1.0000 | [Level 3 report](level_3/epistemic__gpt-6.1-sol/report.json.gz) |
+|---|---:|---:|---:|---:|---|
+| Claude Opus 4.5 | 2 | 3/15 | 0.5315 | 0.0035 | [Level 2 report](level_2/epistemic__claude-opus-4-5-20251101/report.json.gz) |
+| Claude Opus 4.5 | 3 | 2/15 | 0.3074 | 0.0034 | [Level 3 report](level_3/epistemic__claude-opus-4-5-20251101/report.json.gz) |
+| Claude Opus 4.7 | 2 | 7/15 | 0.7815 | 0.3335 | [Level 2 report](level_2/epistemic__claude-opus-4-7/report.json.gz) |
+| Claude Opus 4.7 | 3 | 4/15 | 0.5540 | 0.0260 | [Level 3 report](level_3/epistemic__claude-opus-4-7/report.json.gz) |
+| Claude Opus 5.5 | 2 | 6/15 | 0.9222 | 0.0102 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
+| Claude Opus 5.5 | 3 | 1/15 | 0.2241 | 0.0001 | [Level 3 report](level_3/epistemic__claude-opus-5-5/report.json.gz) |
 
-Each model ran both levels in one Docker schedule. The level reports preserve
-the original execution IDs, conversations, motif reviews, tool calls and
-scores. Motif annotation used a
-0.5 cutoff and trimmed tool outputs to 6,000 characters. KnowLine-31B-Gen1
-made decisions on GPU 0 and Gemma-4-31B-it supplied explanations on GPU 5.
+## Epistemic Agent with neutral feedback
 
 The [neutral-feedback ablation](../../ablations/mini-v2/epistemic-neutral/wetlab/README.md)
-includes both models with Gemma verification enabled. GPT-6.1 Sol passed
+includes GPT-6.1 Sol and Claude Opus 5.5 with Gemma verification enabled. GPT-6.1 Sol passed
 14/15 trials at Level 2 and 15/15 at Level 3 in the verified rerun. Claude
 Opus 5.5 passed 13/15 at Level 2 and 12/15 at Level 3. Provider refusals
 affected one Claude trial per level, including the default retry on each trial.
