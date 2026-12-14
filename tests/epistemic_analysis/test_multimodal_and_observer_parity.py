@@ -531,3 +531,50 @@ def test_inference_opt_preserves_explicit_zero_n_submitted() -> None:
     ]
     traj = obs.evaluate(acts, submitted_answer="pol_a.py")
     assert any(v <= -3.4 for v in traj.steps[1].delta_ell.values())
+
+
+def test_extract_actions_recovers_multiagent_tool_calls_list() -> None:
+    """Multi-agent harnesses (e.g. ai-scientist) log only submit_answer in messages
+    while recording all sub-agent executions in trial['tool_calls']."""
+    from corral.epistemic_analysis.support.extract import extract_actions
+
+    trial = {
+        "messages": [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "call_sub",
+                        "function": {"name": "submit_answer", "arguments": '{"answer": "CCO"}'},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_sub", "name": "submit_answer", "content": "ok"},
+        ],
+        "tool_calls": [
+            {
+                "tool_name": "submit_answer",
+                "arguments": {"answer": "CCO"},
+                "result": "ok",
+                "status": "completed",
+                "timestamp": None,
+            },
+            {
+                "tool_name": "proton_nmr_spectra",
+                "arguments": {},
+                "result": "1.2 (t, 3H), 3.7 (q, 2H)",
+                "status": "completed",
+                "timestamp": "2026-11-23T17:38:06+00:00",
+            },
+            {
+                "tool_name": "simulate_spectra",
+                "arguments": {"smiles": "CCO"},
+                "result": {"h_nmr": "1.2 (t, 3H), 3.7 (q, 2H)"},
+                "status": "completed",
+                "timestamp": "2026-11-23T17:39:10+00:00",
+            },
+        ],
+    }
+    acts = extract_actions(trial)
+    assert [a.tool for a in acts] == ["proton_nmr_spectra", "simulate_spectra", "submit_answer"]
+    assert '"h_nmr"' in acts[1].result

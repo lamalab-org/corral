@@ -206,12 +206,73 @@ def _extract_from_messages(
     return observations
 
 
+def _extract_from_tool_calls_list(
+    rows: Sequence[Mapping[str, Any]],
+) -> list[ToolObservation]:
+    """Extract chronological ToolObservations from a top-level trial['tool_calls'] list.
+
+    Multi-agent harnesses such as ai-scientist log only the final submit_answer inside
+    messages while recording all sub-agent tool executions in trial['tool_calls']
+    (often placing submit_answer first with timestamp=None). Sort timestamped calls
+    chronologically and place untimestamped/submit_answer calls at the end.
+    """
+    indexed = [
+        (idx, row) for idx, row in enumerate(rows) if isinstance(row, Mapping)
+    ]
+
+    def _sort_key(item: tuple[int, Mapping[str, Any]]) -> tuple[int, str, int]:
+        idx, row = item
+        tool = str(row.get("tool_name") or row.get("tool") or row.get("name") or "")
+        ts = row.get("timestamp")
+        is_tail = 1 if (ts is None or tool == "submit_answer") else 0
+        return (is_tail, str(ts or ""), idx)
+
+    indexed.sort(key=_sort_key)
+    out: list[ToolObservation] = []
+    for step_idx, (_, row) in enumerate(indexed, start=1):
+        tool = str(row.get("tool_name") or row.get("tool") or row.get("name") or "tool")
+        args = _parse_json_args(row.get("arguments"))
+        raw_res = row.get("result")
+        err_msg = str(row.get("error_message") or "").strip()
+        if raw_res is None:
+            res = err_msg
+        elif isinstance(raw_res, (dict, list)):
+            res = json.dumps(raw_res, ensure_ascii=False)
+        else:
+            res = str(raw_res)
+        raw_status = str(row.get("status") or "")
+        is_err = (
+            raw_status.lower() in {"error", "tool error", "failed"}
+            or bool(err_msg)
+            or bool(res and _ERROR_PREFIX_RE.search(res))
+        )
+        out.append(
+            ToolObservation(
+                step=step_idx,
+                tool=tool,
+                arguments=args,
+                result=res,
+                is_error=is_err,
+                raw_status=raw_status,
+                step_label=str(row.get("step_label") or row.get("display_title") or ""),
+            )
+        )
+    return out
+
+
 def extract_actions(trace_or_doc: Any) -> list[ToolObservation]:
     """Extract verbatim ``ToolObservation`` steps from any Corral trace representation."""
     direct, messages, sources = _coerce_message_stream(trace_or_doc)
     if direct is not None:
         return direct
-    return _extract_from_messages(messages, sources)
+    obs = _extract_from_messages(messages, sources)
+    if isinstance(trace_or_doc, Mapping) and isinstance(
+        trace_or_doc.get("tool_calls"), list
+    ):
+        raw_tcs = trace_or_doc["tool_calls"]
+        if len(raw_tcs) > len(obs):
+            return _extract_from_tool_calls_list(raw_tcs)
+    return obs
 
 
 def _extract_from_flat_actions(
