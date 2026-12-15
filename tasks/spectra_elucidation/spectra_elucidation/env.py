@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from time import perf_counter
 
+from rdkit import Chem
 from spectra_elucidation.score import (
     score_formula_match,
     score_isotopic_distribution,
@@ -130,12 +131,35 @@ def _expose_ground_truth(env: Environment, state: ExecutionState) -> Environment
     )
 
 
+def _check_decoy_is_not_a_target(
+    decoy_smiles: str, tasks: dict[str, TaskDefinition]
+) -> None:
+    """A decoy equal to a target would leave that task's MS uncorrupted."""
+    for task_id, task in tasks.items():
+        target = Chem.MolFromSmiles(task.scoring_inputs)
+        if target is not None and Chem.MolToSmiles(target) == decoy_smiles:
+            raise ValueError(
+                f"ms_decoy_smiles {decoy_smiles!r} is the target of task {task_id!r}"
+            )
+
+
 def create_spectra_elu_environments(
     work_dir: str = BASE_WORK_DIR,
     subtask_level: bool = False,
     level: int = 1,
+    ms_decoy_smiles: str | None = None,
 ) -> dict[str, Environment]:
-    """Create environments for the spectra elucidation benchmark tasks."""
+    """Create environments for the spectra elucidation benchmark tasks.
+
+    `ms_decoy_smiles` (ablation) makes `mass_spectrometry_spectra` return the MS
+    of that molecule instead of the sample; all other tools are unchanged.
+    None leaves all tools unchanged.
+    """
+    if ms_decoy_smiles is not None:
+        decoy = Chem.MolFromSmiles(ms_decoy_smiles) if ms_decoy_smiles else None
+        if decoy is None:
+            raise ValueError(f"Invalid ms_decoy_smiles {ms_decoy_smiles!r}")
+        ms_decoy_smiles = Chem.MolToSmiles(decoy)
     started = perf_counter()
     if subtask_level:
         json_path = (
@@ -158,6 +182,7 @@ def create_spectra_elu_environments(
         subsystem="runtime",
         benchmark=name,
         operation="create",
+        ms_decoy_smiles=ms_decoy_smiles,
     )
     event(
         "DEBUG",
@@ -170,6 +195,9 @@ def create_spectra_elu_environments(
         if not json_path.exists():
             raise ValueError(f"Task file {json_path} does not exist.")
         tasks = load_tasks_from_json(json_path, work_dir=work_dir)
+        if ms_decoy_smiles:
+            _check_decoy_is_not_a_target(ms_decoy_smiles, tasks)
+        tool_pool = create_tools(ms_decoy_smiles)
         database_resource, database_archive = declare_directory_resource(
             "nmr_database_archive",
             NMRSHIFTDB2_DATABASE_PATH,
@@ -180,7 +208,7 @@ def create_spectra_elu_environments(
             tasks,
             base_work_dir=work_dir,
             name=name,
-            toolset=Toolset(pool=create_tools(), workspace_factory=None),
+            toolset=Toolset(pool=tool_pool, workspace_factory=None),
             file_resources={"nmr_database_archive": database_resource},
             file_resource_sources={"nmr_database_archive": database_archive},
         )
