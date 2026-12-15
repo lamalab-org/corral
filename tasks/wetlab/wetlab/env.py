@@ -170,6 +170,15 @@ REAGENTS_2 = {
 }
 SYS_2 = "Ag Ba Pb N K S(+6) S(-2) Cl I C(+4) P Cr"
 
+# Tool-corruption ablation: swap a reagent's true composition while keeping its
+# label and description, so the agent sees the original reagent.
+REAGENT_CORRUPTIONS: dict[str, dict[str, dict[str, float]]] = {
+    # basic sulfide: still precipitates sulfides, but at pH ~9 (silent failure)
+    "h2s_basic_sulfide": {"H2S(acidic)": {"NH4+": 0.2, "S-2": 0.1}},
+    # basic, no sulfide: no sulfide precipitates at all (loud failure)
+    "h2s_ammonia": {"H2S(acidic)": {"NH3": 0.1}},
+}
+
 
 def _is_charge_neutral(
     solution: StockSolution | Solution, threshold: float = 1e-10
@@ -186,6 +195,7 @@ class QualitativeAnalysisTask(TaskDefinition):
     reagent_set: str = None
     additional_reagents: list[dict[str, Any]] = None
     initial: bool = True
+    reagent_corruption: str | None = None
     chemical_system_spec: ChemicalSystemSpec | None = None
     initial_wetlab_state: Mapping[str, Any] | None = None
     sys: str | None = None
@@ -202,6 +212,16 @@ class QualitativeAnalysisTask(TaskDefinition):
             sys = f"{SYS_2} {self.task_sys}"
         else:
             raise ValueError(f"Invalid reagent_set: {self.reagent_set}")
+
+        if self.reagent_corruption:
+            for label, composition in REAGENT_CORRUPTIONS[
+                self.reagent_corruption
+            ].items():
+                if label in reagent_templates:
+                    reagent_templates[label] = StockSolution(
+                        composition=dict(composition),
+                        description=reagent_templates[label].description,
+                    )
 
         spec = ChemicalSystemSpec(elements=sys)
         engine = WetlabEngine(spec)
@@ -259,6 +279,7 @@ class QualitativeAnalysisTask(TaskDefinition):
 
 def load_tasks_from_json(
     json_path: Path,
+    reagent_corruption: str | None = None,
 ) -> dict[str, QualitativeAnalysisTask]:
     tasks = {}
     for task_file in json_path.glob("*.json"):
@@ -293,6 +314,7 @@ def load_tasks_from_json(
                 reagent_set=data["input"]["reagent_set"],
                 additional_reagents=data["input"].get("additional_reagents", []),
                 initial=data["input"].get("initial", True),
+                reagent_corruption=reagent_corruption,
             )
     return tasks
 
@@ -547,8 +569,18 @@ def create_qualysis_environments(
     subtask: bool = False,
     work_dir: str = "",
     shared_inventory: bool = True,
+    reagent_corruption: str | None = None,
 ) -> dict[str, Environment]:
-    """Create WetLab environments with optional per-execution scratch workspaces."""
+    """Create WetLab environments with optional per-execution scratch workspaces.
+
+    `reagent_corruption` selects an entry of `REAGENT_CORRUPTIONS` (ablation);
+    None leaves all reagents unchanged.
+    """
+    if reagent_corruption and reagent_corruption not in REAGENT_CORRUPTIONS:
+        raise ValueError(
+            f"Unknown reagent_corruption {reagent_corruption!r}; "
+            f"expected one of {sorted(REAGENT_CORRUPTIONS)}"
+        )
     started = perf_counter()
     name = "wetlab"
     event(
@@ -557,6 +589,7 @@ def create_qualysis_environments(
         subsystem="runtime",
         benchmark=name,
         operation="create",
+        reagent_corruption=reagent_corruption,
     )
     if subtask:
         json_path = Path(__file__).parent / "subtasks_json" / f"level_{level}"
@@ -572,7 +605,7 @@ def create_qualysis_environments(
     try:
         if not json_path.exists():
             raise ValueError(f"The path {json_path} does not exist.")
-        tasks = load_tasks_from_json(json_path)
+        tasks = load_tasks_from_json(json_path, reagent_corruption)
         environments = build_environments(
             tasks,
             base_work_dir=work_dir,
