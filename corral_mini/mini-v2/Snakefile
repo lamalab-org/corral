@@ -1,0 +1,282 @@
+"""Regenerate the Mini v2 plot data and figures."""
+
+import csv
+import sys
+from pathlib import Path
+
+BASE = Path(workflow.snakefile).resolve().parent
+sys.path.insert(0, str(BASE / "scripts"))
+from common import ABLATION_ROOT, DATA_CSV, PRICE_CSV, ROOT, RELEASE_DATES_CSV, output_path
+from experiment_data import ABLATION_ARMS
+
+TRAJECTORY_OUTPUT = str(output_path("pass_at_5_environment_trajectories"))
+RESEARCH_OUTPUT = str(output_path("research_agents"))
+RUN_COVERAGE_OUTPUT = str(output_path("run_coverage_cost"))
+PERFORMANCE_OUTPUTS = [
+    str(output_path(f"{metric}_performance_table"))
+    for metric in ("pass_at_5", "pass_pow_5")
+]
+EXPERIMENT_COSTS_OUTPUT = str(output_path("experiment_coverage_runtime_cost"))
+AGENT_ACTIVITY_OUTPUTS = [
+    str(output_path("agent_environment_activity").with_suffix(ext))
+    for ext in (".png", ".csv")
+]
+SCAFFOLD_SCORE_OUTPUTS = [
+    str(output_path(name))
+    for name in (
+        "scaffold_score_dots",
+        "scaffold_score_dots_mean_line",
+        "scaffold_score_dots_relative_to_mean",
+    )
+]
+ACTIVITY_OUTPUTS = [
+    str(output_path(name))
+    for name in (
+        "activity_by_step",
+        "activity_by_step_scaffold",
+        "activity_by_step_family",
+        "activity_by_step_generation",
+    )
+]
+SCAFFOLD_SLOPES_OUTPUTS = [
+    str(output_path(name))
+    for name in ("pass_at_5_scaffold_slopes", "pass_at_5_scaffold_slopes_all_environments")
+]
+ABLATION_OUTPUTS = [
+    str(output_path(name))
+    for name in ("ablation_interaction", "ablation_baseline_deltas", "ablation_trial_endings")
+]
+RELEASE_OUTPUTS = [str(output_path(name)) for name in ("release_frontier", "release_frontier_single_column")]
+CONNECTED_OUTPUTS = [str(output_path(name)) for name in ("release_frontier_connected", "release_frontier_single_column_connected")]
+TAXONOMY_OUTPUTS = [str(output_path(f"{metric}_taxonomy_dots_all_generations"))
+                   for metric in ("pass_at_5", "pass_pow_5")]
+
+REPORTS = sorted(str(p) for p in (ROOT / "reports").glob("*/mini-v2/runs.csv"))
+EXPERIMENT_INDEXES = sorted(
+    str(p) for p in (ROOT / "reports").glob("*/mini-v2/trials.csv")
+) + sorted(str(p) for p in (ABLATION_ROOT / "epistemic-neutral").glob("*/trials.csv"))
+EXPERIMENT_ARCHIVES = sorted(
+    str(p)
+    for arm in (*ABLATION_ARMS, "epistemic-neutral")
+    for p in (ABLATION_ROOT / arm).glob("*/level_*/*/report.json.*")
+)
+SHARED = [
+    str(BASE / "scripts/common.py"),
+    str(RELEASE_DATES_CSV),
+    str(ROOT / "src/corral/subsets/corral_mini_v2.json"),
+    str(ROOT / "pyproject.toml"),
+    str(ROOT / "uv.lock"),
+]
+
+
+def trial_reports(_wildcards):
+    paths = []
+    for index in map(Path, REPORTS):
+        with index.open(newline="") as stream:
+            paths.extend(str(index.parent / row["report_file"]) for row in csv.DictReader(stream))
+    return paths
+
+
+rule all:
+    input:
+        [str(DATA_CSV), TRAJECTORY_OUTPUT, RESEARCH_OUTPUT, RUN_COVERAGE_OUTPUT, EXPERIMENT_COSTS_OUTPUT] + PERFORMANCE_OUTPUTS + AGENT_ACTIVITY_OUTPUTS + SCAFFOLD_SCORE_OUTPUTS + ACTIVITY_OUTPUTS + ABLATION_OUTPUTS + SCAFFOLD_SLOPES_OUTPUTS + RELEASE_OUTPUTS + CONNECTED_OUTPUTS + TAXONOMY_OUTPUTS
+
+
+rule plot_data:
+    input:
+        script=str(BASE / "scripts/export_plot_data.py"),
+        shared=SHARED,
+        reports=REPORTS
+    output:
+        str(DATA_CSV)
+    params:
+        python=sys.executable
+    shell:
+        "{params.python:q} {input.script:q}"
+
+
+rule environment_trajectories:
+    input:
+        script=str(BASE / "scripts/plot_environment_trajectories.py"),
+        data=str(DATA_CSV),
+        shared=SHARED
+    output:
+        TRAJECTORY_OUTPUT
+    params:
+        python=sys.executable
+    shell:
+        "{params.python:q} {input.script:q}"
+
+
+rule activity_by_step:
+    input:
+        script=str(BASE / "scripts/plot_activity_steps.py"),
+        data=str(DATA_CSV),
+        shared=SHARED,
+        reports=trial_reports
+    output:
+        ACTIVITY_OUTPUTS
+    params:
+        python=sys.executable
+    shell:
+        "{params.python:q} {input.script:q}"
+
+
+rule release_frontier:
+    input:
+        script=str(BASE / "scripts/plot_release_frontier.py"),
+        data=str(DATA_CSV),
+        shared=SHARED
+    output:
+        RELEASE_OUTPUTS
+    params:
+        python=sys.executable
+    shell:
+        "{params.python:q} {input.script:q}"
+
+rule ablations:
+    input:
+        script=str(BASE / "scripts/plot_ablations.py"),
+        data=str(DATA_CSV),
+        shared=SHARED,
+        baseline_reports=trial_reports,
+        ablation_reports=sorted(str(p) for p in ABLATION_ROOT.glob("*/*/level_*/*/report.json.*"))
+    output:
+        ABLATION_OUTPUTS
+    params:
+        python=sys.executable
+    shell:
+        "{params.python:q} {input.script:q}"
+
+
+rule research_agents:
+    input:
+        script=str(BASE / "scripts/plot_research_agents.py"),
+        data=str(DATA_CSV),
+        shared=SHARED
+    output:
+        RESEARCH_OUTPUT
+    params:
+        python=sys.executable
+    shell:
+        "{params.python:q} {input.script:q}"
+
+
+rule taxonomy_dots:
+    input:
+        script=str(BASE / "scripts/plot_taxonomy_dots.py"),
+        data=str(DATA_CSV),
+        shared=SHARED
+    output:
+        TAXONOMY_OUTPUTS
+    params:
+        python=sys.executable
+    shell:
+        "{params.python:q} {input.script:q}"
+
+rule scaffold_score_dots:
+    input:
+        script=str(BASE / "scripts/plot_scaffold_score_dots.py"),
+        data=str(DATA_CSV),
+        shared=SHARED
+    output:
+        SCAFFOLD_SCORE_OUTPUTS
+    params:
+        python=sys.executable
+    shell:
+        """
+        {params.python:q} {input.script:q}
+        {params.python:q} {input.script:q} --mean-line
+        {params.python:q} {input.script:q} --relative-to-mean
+        """
+
+
+rule performance_tables:
+    input:
+        script=str(BASE / "scripts/plot_performance_tables.py"),
+        data=str(DATA_CSV),
+        shared=SHARED
+    output:
+        PERFORMANCE_OUTPUTS
+    params:
+        python=sys.executable
+    shell:
+        "{params.python:q} {input.script:q}"
+
+
+rule run_coverage:
+    input:
+        script=str(BASE / "scripts/plot_run_coverage.py"),
+        data=str(DATA_CSV),
+        prices=str(PRICE_CSV),
+        shared=SHARED,
+        reports=REPORTS
+    output:
+        RUN_COVERAGE_OUTPUT
+    params:
+        python=sys.executable
+    shell:
+        "{params.python:q} {input.script:q}"
+
+
+rule experiment_costs:
+    input:
+        script=str(BASE / "scripts/plot_experiment_costs.py"),
+        data=str(DATA_CSV),
+        prices=str(PRICE_CSV),
+        helpers=[str(BASE / "scripts" / name) for name in ("experiment_data.py", "plot_agent_environment_activity.py", "plot_activity_steps.py")],
+        shared=SHARED,
+        run_indexes=REPORTS,
+        indexes=EXPERIMENT_INDEXES,
+        mini_reports=trial_reports,
+        archives=EXPERIMENT_ARCHIVES
+    output:
+        EXPERIMENT_COSTS_OUTPUT
+    params:
+        python=sys.executable
+    shell:
+        "{params.python:q} {input.script:q}"
+
+
+rule agent_environment_activity:
+    input:
+        script=str(BASE / "scripts/plot_agent_environment_activity.py"),
+        data=str(DATA_CSV),
+        helpers=[str(BASE / "scripts" / name) for name in ("experiment_data.py", "plot_activity_steps.py")],
+        shared=SHARED,
+        run_indexes=REPORTS,
+        indexes=EXPERIMENT_INDEXES,
+        mini_reports=trial_reports,
+        archives=EXPERIMENT_ARCHIVES
+    output:
+        AGENT_ACTIVITY_OUTPUTS
+    params:
+        python=sys.executable
+    shell:
+        "{params.python:q} {input.script:q}"
+
+
+rule scaffold_slopes:
+    input:
+        script=str(BASE / "scripts/plot_scaffold_slopes.py"),
+        data=str(DATA_CSV),
+        shared=SHARED
+    output:
+        SCAFFOLD_SLOPES_OUTPUTS
+    params:
+        python=sys.executable
+    shell:
+        "{params.python:q} {input.script:q}"
+
+
+rule release_frontier_connected:
+    input:
+        script=str(BASE / "scripts/plot_release_frontier.py"),
+        data=str(DATA_CSV),
+        shared=SHARED
+    output:
+        CONNECTED_OUTPUTS
+    params:
+        python=sys.executable
+    shell:
+        "{params.python:q} {input.script:q} --connected"
