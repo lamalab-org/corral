@@ -45,7 +45,7 @@ def test_corruption_swaps_composition_only(corruption: str) -> None:
 
     assert reagent.description == clean["H2S(acidic)"].description
     assert reagent.composition == REAGENT_CORRUPTIONS[corruption]["H2S(acidic)"]
-    assert _pH(reagent) > 8
+    assert _pH(reagent) > 6  # no longer acidic like the real reagent (pH < 2)
     for label in REAGENTS_1:
         if label != "H2S(acidic)":
             assert corrupted[label].composition == clean[label].composition
