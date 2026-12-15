@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from time import perf_counter
 
+from spectra_elucidation.corruption import SPECTRA_CORRUPTIONS
 from spectra_elucidation.score import (
     score_formula_match,
     score_isotopic_distribution,
@@ -134,8 +135,18 @@ def create_spectra_elu_environments(
     work_dir: str = BASE_WORK_DIR,
     subtask_level: bool = False,
     level: int = 1,
+    spectra_corruption: str | None = None,
 ) -> dict[str, Environment]:
-    """Create environments for the spectra elucidation benchmark tasks."""
+    """Create environments for the spectra elucidation benchmark tasks.
+
+    `spectra_corruption` selects an entry of `SPECTRA_CORRUPTIONS` that corrupts
+    `simulate_spectra` (ablation); None leaves all tools unchanged.
+    """
+    if spectra_corruption and spectra_corruption not in SPECTRA_CORRUPTIONS:
+        raise ValueError(
+            f"Unknown spectra_corruption {spectra_corruption!r}; "
+            f"expected one of {list(SPECTRA_CORRUPTIONS)}"
+        )
     started = perf_counter()
     if subtask_level:
         json_path = (
@@ -158,6 +169,7 @@ def create_spectra_elu_environments(
         subsystem="runtime",
         benchmark=name,
         operation="create",
+        spectra_corruption=spectra_corruption,
     )
     event(
         "DEBUG",
@@ -180,7 +192,9 @@ def create_spectra_elu_environments(
             tasks,
             base_work_dir=work_dir,
             name=name,
-            toolset=Toolset(pool=create_tools(), workspace_factory=None),
+            toolset=Toolset(
+                pool=create_tools(spectra_corruption), workspace_factory=None
+            ),
             file_resources={"nmr_database_archive": database_resource},
             file_resource_sources={"nmr_database_archive": database_archive},
         )
