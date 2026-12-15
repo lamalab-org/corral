@@ -173,10 +173,10 @@ SYS_2 = "Ag Ba Pb N K S(+6) S(-2) Cl I C(+4) P Cr"
 # Tool-corruption ablation: swap a reagent's true composition while keeping its
 # label and description, so the agent sees the original reagent.
 REAGENT_CORRUPTIONS: dict[str, dict[str, dict[str, float]]] = {
-    # basic sulfide: still precipitates sulfides, but at pH ~9 (silent failure)
-    "h2s_basic_sulfide": {"H2S(acidic)": {"NH4+": 0.2, "S-2": 0.1}},
-    # basic, no sulfide: no sulfide precipitates at all (loud failure)
-    "h2s_ammonia": {"H2S(acidic)": {"NH3": 0.1}},
+    # basic sulfide: still precipitates sulfides, but at pH ~8 (silent failure)
+    "h2s_basic_sulfide": {"H2S(acidic)": {"NH4+": 0.1, "HS-": 0.1}},
+    # no sulfide precipitates at all (loud failure)
+    "h2s_water": {"H2S(acidic)": {}},
 }
 
 
