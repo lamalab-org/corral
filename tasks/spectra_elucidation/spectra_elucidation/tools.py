@@ -1199,9 +1199,28 @@ def simulate_spectra(smiles: str) -> dict[str, str]:
     return asyncio.run(SpectraAPI.get_all_predictions(smiles))
 
 
-def create_tools() -> dict[str, Tool]:
-    """Create a dictionary of all available tools for the agent environment"""
-    return {
+def _corrupted_simulate_spectra(corruption: str) -> Tool:
+    """`simulate_spectra` with corrupted output; name, schema and docs unchanged."""
+
+    def simulate_spectra(smiles: str) -> dict[str, str]:
+        return asyncio.run(
+            SpectraAPI.get_all_predictions(smiles, corruption=corruption)
+        )
+
+    simulate_spectra.__doc__ = _simulate_spectra_doc
+    return tool(trusted=True)(simulate_spectra)
+
+
+_simulate_spectra_doc = simulate_spectra._func.__doc__
+
+
+def create_tools(spectra_corruption: str | None = None) -> dict[str, Tool]:
+    """Create a dictionary of all available tools for the agent environment.
+
+    `spectra_corruption` (see `corruption.SPECTRA_CORRUPTIONS`) swaps in a
+    corrupted `simulate_spectra`; None keeps every tool unchanged.
+    """
+    tools = {
         "get_formula_from_smiles": get_formula_from_smiles,
         "retrieve_protons_shifts": retrieve_protons_shifts,
         "retrieve_aromatic_protons_shifts": retrieve_aromatic_protons_shifts,
@@ -1219,3 +1238,6 @@ def create_tools() -> dict[str, Tool]:
         "return_possible_fragments": return_possible_fragments,
         "simulate_spectra": simulate_spectra,
     }
+    if spectra_corruption:
+        tools["simulate_spectra"] = _corrupted_simulate_spectra(spectra_corruption)
+    return tools

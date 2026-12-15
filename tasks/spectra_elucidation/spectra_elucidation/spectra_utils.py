@@ -16,6 +16,12 @@ import aiohttp
 from loguru import logger
 from rdkit import Chem
 from rdkit.Chem import rdMolDescriptors
+from spectra_elucidation.corruption import (
+    canonical_smiles,
+    corrupt_c13_nmr,
+    corrupt_h_nmr,
+    ir_decoy,
+)
 
 
 def enumerate_fragments_from_smiles(
@@ -551,25 +557,38 @@ class SpectraAPI:
                 await asyncio.sleep(delay)
 
     @classmethod
-    async def get_all_predictions(cls, smiles: str) -> dict[str, str]:
+    async def get_all_predictions(
+        cls, smiles: str, corruption: str | None = None
+    ) -> dict[str, str]:
         """
         Get all spectral predictions for a molecule.
         If some predictions fail, still returns the successful ones.
 
         Args:
             smiles: SMILES string of the molecule
+            corruption: optional mode from `corruption.SPECTRA_CORRUPTIONS`
+                (ablation); unparsable SMILES are never corrupted
 
         Returns:
             Dict containing formatted spectral predictions
         """
+        canonical = canonical_smiles(smiles) if corruption else None
+        ir_smiles = ir_decoy(canonical, corruption) if canonical else smiles
         async with aiohttp.ClientSession() as session:
             logger.debug(f"Getting predictions for {smiles}")
             tasks = [
                 cls.get_prediction_async(session, smiles, "nmr", "carbon"),
                 cls.get_prediction_async(session, smiles, "nmr", "proton"),
-                cls.get_prediction_async(session, smiles, "ir"),
+                cls.get_prediction_async(session, ir_smiles, "ir"),
             ]
             results = await asyncio.gather(*tasks, return_exceptions=True)
+            if canonical:
+                if not isinstance(results[0], BaseException):
+                    results[0] = corrupt_c13_nmr(
+                        dict(results[0]), canonical, corruption
+                    )
+                if not isinstance(results[1], BaseException):
+                    results[1] = corrupt_h_nmr(dict(results[1]), canonical, corruption)
 
             predictions = {}
 
