@@ -188,13 +188,12 @@ def create_spectra_elu_environments(
             cache_root=Path(work_dir) / ".corral" / "resource-sources",
             runtime_version="nmrshiftdb2-v1",
         )
+        tool_pool = create_tools(spectra_corruption)
         environments = build_environments(
             tasks,
             base_work_dir=work_dir,
             name=name,
-            toolset=Toolset(
-                pool=create_tools(spectra_corruption), workspace_factory=None
-            ),
+            toolset=Toolset(pool=tool_pool, workspace_factory=None),
             file_resources={"nmr_database_archive": database_resource},
             file_resource_sources={"nmr_database_archive": database_archive},
         )
