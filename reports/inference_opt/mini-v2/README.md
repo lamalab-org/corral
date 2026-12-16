@@ -275,7 +275,3 @@ Each model ran five trials on each of three tasks per level with detailed feedba
 | GPT-5.6 Sol | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__gpt-5.6-sol/report.json.gz) |
 | GPT-6.1 Sol | 1 | 10/15 | 0.8907 | 0.4427 | [Level 1 report](level_1/epistemic__gpt-6.1-sol/report.json.gz) |
 | GPT-6.1 Sol | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
-
-## Epistemic Agent with neutral feedback
-
-GPT-6.1 Sol and Claude Opus 5.5 also ran with neutral feedback using the earlier motif reviewer. [Neutral-feedback reports](../../ablations/mini-v2/epistemic-neutral/inference_opt/README.md) · [Original comparison settings](https://github.com/lamalab-org/corral/blob/2fad848dd04a42b1fa609b3536ded507262b21a2/reports/inference_opt/mini-v2/README.md#epistemic-agent-claude-opus-5-5-gpt-61-sol)

@@ -193,7 +193,3 @@ Each model ran five trials on each of three tasks per level with detailed feedba
 | GPT-5.6 Sol | 2 | 5/15 | 0.6373 | 0.0293 | [Level 2 report](level_2/epistemic__gpt-5.6-sol/report.json.gz) |
 | GPT-6.1 Sol | 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__gpt-6.1-sol/report.json.gz) |
 | GPT-6.1 Sol | 2 | 6/15 | 0.8614 | 0.0294 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
-
-## Epistemic Agent with neutral feedback
-
-The [neutral-feedback ablation](../../ablations/mini-v2/epistemic-neutral/spectra_elucidation/README.md) includes GPT-6.1 Sol (29/30 passed) and Claude Opus 5.5 (16/30 passed). The collection README records refusal counts by model and level.

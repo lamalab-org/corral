@@ -122,12 +122,4 @@ Each model ran five trials on each of three tasks per level with detailed feedba
 | GPT-6.1 Sol | 2 | 15/15 | 1.0000 | 1.0000 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
 | GPT-6.1 Sol | 3 | 15/15 | 1.0000 | 1.0000 | [Level 3 report](level_3/epistemic__gpt-6.1-sol/report.json.gz) |
 
-## Epistemic Agent with neutral feedback
-
-The [neutral-feedback ablation](../../ablations/mini-v2/epistemic-neutral/wetlab/README.md)
-includes GPT-6.1 Sol and Claude Opus 5.5 with Gemma verification enabled. GPT-6.1 Sol passed
-14/15 trials at Level 2 and 15/15 at Level 3 in the verified rerun. Claude
-Opus 5.5 passed 13/15 at Level 2 and 12/15 at Level 3. Provider refusals
-affected one Claude trial per level, including the default retry on each trial.
-
 [Run index](runs.csv) · [Trial index](trials.csv)

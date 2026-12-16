@@ -171,7 +171,3 @@ The detailed-feedback runs use incremental Gemma annotations and KnowLine submis
 | Claude Opus 4.7 | 3 | 4/15 | 0.3332 | 0.1092 | [Level 3 report](level_3/epistemic__claude-opus-4-7/report.json.gz) |
 
 The reports include the original outcomes for trials whose recovery was cancelled.
-
-## Epistemic Agent with neutral feedback
-
-The [neutral-feedback ablation](../../ablations/mini-v2/epistemic-neutral/retrosynthesis/README.md) includes GPT-6.1 Sol (17/30 passed) and Claude Opus 5.5 (0/30 passed). The collection README records refusal counts by model and level.
