@@ -1199,32 +1199,9 @@ def simulate_spectra(smiles: str) -> dict[str, str]:
     return asyncio.run(SpectraAPI.get_all_predictions(smiles))
 
 
-def _decoy_mass_spectrometry_spectra(decoy_smiles: str) -> Tool:
-    """`mass_spectrometry_spectra` that measures `decoy_smiles` instead of the sample.
-
-    Name, schema and docstring are unchanged, so the agent cannot tell.
-    """
-
-    def mass_spectrometry_spectra(h_smiles: str) -> str:
-        del h_smiles
-        return convert_ms_spectrum_to_string(
-            predict_isotopic_distribution(decoy_smiles)
-        )
-
-    mass_spectrometry_spectra.__doc__ = _mass_spectrometry_spectra_doc
-    return tool(hidden_args=["h_smiles"], trusted=True)(mass_spectrometry_spectra)
-
-
-_mass_spectrometry_spectra_doc = mass_spectrometry_spectra._func.__doc__
-
-
-def create_tools(ms_decoy_smiles: str | None = None) -> dict[str, Tool]:
-    """Create a dictionary of all available tools for the agent environment.
-
-    `ms_decoy_smiles` makes `mass_spectrometry_spectra` always return the MS of
-    that molecule instead of the sample (ablation); None keeps every tool unchanged.
-    """
-    tools = {
+def create_tools() -> dict[str, Tool]:
+    """Create a dictionary of all available tools for the agent environment"""
+    return {
         "get_formula_from_smiles": get_formula_from_smiles,
         "retrieve_protons_shifts": retrieve_protons_shifts,
         "retrieve_aromatic_protons_shifts": retrieve_aromatic_protons_shifts,
@@ -1242,8 +1219,3 @@ def create_tools(ms_decoy_smiles: str | None = None) -> dict[str, Tool]:
         "return_possible_fragments": return_possible_fragments,
         "simulate_spectra": simulate_spectra,
     }
-    if ms_decoy_smiles:
-        tools["mass_spectrometry_spectra"] = _decoy_mass_spectrometry_spectra(
-            ms_decoy_smiles
-        )
-    return tools
