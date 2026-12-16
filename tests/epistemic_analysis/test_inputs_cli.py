@@ -354,11 +354,11 @@ def test_directory_names_do_not_supply_grouping_metadata(tmp_path):
     assert trace.grouping.level is None
 
 
-def test_cli_and_live_agent_share_local_defaults():
+def test_cli_and_live_agent_share_local_choice_defaults():
     from corral.epistemic_analysis.annotators.local import GraphAnnotator
 
     args = build_parser().parse_args(["analyze", "--input", "trace.json"])
-    live = GraphAnnotator()
+    live = GraphAnnotator(graph_config={"extraction": "choices"})
     assert cli.validate_options(args) == live.config
     assert cli.resolve_provider(args) == live.provider_config
 

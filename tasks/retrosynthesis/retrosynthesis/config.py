@@ -6,6 +6,7 @@ environment variables for security. Never commit actual credentials to version c
 
 Environment Variables:
     RETRO_DB_HOST: Database host (default: localhost)
+    RETRO_SCORER_DB_HOST: Host-side override set by the Docker benchmark launcher
     RETRO_DB_PORT: Database port (default: 5432)
     RETRO_DB_NAME: Database name (default: reactions_production_db)
     RETRO_DB_USER: Database user (default: postgres)
@@ -39,7 +40,8 @@ def get_db_config() -> dict[str, Any]:
         For production/staging environments, set the appropriate environment variables.
     """
     return {
-        "host": os.environ.get("RETRO_DB_HOST", "localhost"),
+        "host": os.environ.get("RETRO_SCORER_DB_HOST")
+        or os.environ.get("RETRO_DB_HOST", "localhost"),
         "port": int(os.environ.get("RETRO_DB_PORT", "5432")),
         "database": os.environ.get("RETRO_DB_NAME", "reactions_production_db"),
         "user": os.environ.get("RETRO_DB_USER", "postgres"),

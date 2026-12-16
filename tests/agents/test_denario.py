@@ -266,6 +266,27 @@ async def test_requires_trial_workspace():
         await session.execute_denario_code(arguments={})
 
 
+@pytest.mark.anyio
+async def test_guarded_code_uses_dedicated_worker(monkeypatch, sandbox_workspace):
+    session, _ = await make_session(DenarioAgent())
+    monkeypatch.setattr(permissions, "enabled", lambda: True)
+    calls = []
+
+    def run_worker(kind, payload, workspace, **options):
+        calls.append((kind, payload, workspace, options))
+        return {"content": {"exit_code": 0}}
+
+    monkeypatch.setattr(permissions, "run_worker", run_worker)
+    arguments = {"blocks": [], "work_dir": "."}
+    assert await session.execute_denario_code(arguments=arguments) == {"exit_code": 0}
+    ((kind, payload, workspace, options),) = calls
+    assert kind == "denario_code"
+    assert payload == arguments
+    assert workspace == str(sandbox_workspace)
+    assert options["workspace_access"] == "read_write"
+    assert options["share_workspace_outputs"] is True
+
+
 @pytest.mark.parametrize(
     ("provider", "model"),
     [
@@ -1105,7 +1126,8 @@ async def test_timeout_reaps_brokered_code_worker(monkeypatch, sandbox_workspace
             remote = RemoteSession(*connection)
             remote.native_tool_workspace = workspace  # stand in for the Docker mount
             return asdict(asyncio.run(adapter.run_session(remote)))
-        assert kind == "tool"
+        assert kind == "denario_code"
+        assert payload == {}
         assert workspace_access == "read_write"
         assert share_workspace_outputs
         assert workspace == str(sandbox_workspace)

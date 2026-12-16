@@ -14,6 +14,7 @@ from corral.epistemic_analysis import (
 from corral.epistemic_analysis.annotators.generative import GenerativeGraphExtractor
 from corral.epistemic_analysis.annotators.incremental import extend_graph
 from corral.epistemic_analysis.annotators.local import (
+    GraphAnnotator,
     GraphQuestionClient,
     OpenAIClient,
     ProviderConfig,
@@ -139,5 +140,72 @@ def test_extend_preserves_prefix_and_allows_both_edge_directions(tmp_path):
             assert calls == ["nodes", "edges", "nodes", "edges"]
         finally:
             await provider.close()
+
+    asyncio.run(run())
+
+
+def test_online_default_extends_a_cited_graph_only_for_the_same_prefix(
+    tmp_path, monkeypatch
+):
+    observed = []
+
+    async def infer(self, body):
+        stage = body["response_format"]["json_schema"]["name"].removeprefix("generate_")
+        state = json.loads(body["messages"][-1]["content"])
+        indices = [m["msg_idx"] for m in state["messages"]]
+        items = []
+        if stage == "nodes":
+            observed.append(indices)
+            items = [
+                {
+                    "type": "H",
+                    "text": "Possible explanation",
+                    "passage_ids": [f"m{indices[-1]}:0"],
+                }
+            ]
+        return {
+            "request": body,
+            "response": {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": json.dumps({stage: items})},
+                    }
+                ]
+            },
+        }
+
+    monkeypatch.setattr(OpenAIClient, "infer", infer)
+    monkeypatch.setattr(OpenAIClient, "preflight", AsyncMock())
+    monkeypatch.setattr(OpenAIClient, "fits", AsyncMock(return_value=True))
+
+    async def run():
+        reviewer = GraphAnnotator(artifact_dir=tmp_path, include_explanations=False)
+        first = [{"role": "assistant", "content": "I suspect the material is iron."}]
+        later = [*first, {"role": "assistant", "content": "Nickel is also possible."}]
+        try:
+            seed = await reviewer.annotate(
+                first, task="Identify it.", session_key="one"
+            )
+            update = await reviewer.annotate(
+                later, task="Identify it.", session_key="one"
+            )
+            separate = await reviewer.annotate(
+                later, task="Identify it.", session_key="two"
+            )
+            edited = await reviewer.annotate(later, task="New task.", session_key="one")
+        finally:
+            await reviewer.aclose()
+        assert (
+            seed.graph["provenance"]["extraction"] == "generate_passage_cited_graph_v1"
+        )
+        assert (
+            update.graph["provenance"]["extraction"] == "incremental_passage_graph_v1"
+        )
+        assert update.graph["nodes"][: len(seed.graph["nodes"])] == seed.graph["nodes"]
+        assert update.selection_policy["incremental_reused"]
+        assert not separate.selection_policy["incremental_reused"]
+        assert not edited.selection_policy["incremental_reused"]
+        assert observed == [[0, 1], [2], [0, 1, 2], [0, 1, 2]]
 
     asyncio.run(run())

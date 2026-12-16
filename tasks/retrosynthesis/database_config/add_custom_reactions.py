@@ -17,7 +17,6 @@ The script will prompt you to enter reaction SMILES, or you can modify
 the CUSTOM_REACTIONS list in the script directly.
 """
 
-import hashlib
 import sys
 from pathlib import Path
 from typing import Any
@@ -29,13 +28,14 @@ from psycopg2.extras import RealDictCursor
 
 # Import chemistry tools
 from rxnutils.chem.reaction import ChemicalReaction
+from template_identity import resolve_template_keys
 
 # Add parent directory to path to import config
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from retrosynthesis.config import get_db_config
 
 # Derive version for these custom additions
-DERIVE_VERSION = "custom_v1"
+DERIVE_VERSION = "custom_v2"
 
 # RDKit function names
 RDKIT_QMOL_FUNC = "qmol_from_smarts"
@@ -308,36 +308,13 @@ def insert_reaction_to_database(conn, result: dict[str, Any]) -> dict[str, Any] 
 
         # Step 0: Check if template already exists
         logger.info("Checking if template already exists...")
-        cursor.execute(
-            """
-            SELECT reaction_id, retro_smarts_template
-            FROM reactions WHERE template_hash = %s
-        """,
-            (templates["template_hash"],),
-        )
-
-        existing_row = cursor.fetchone()
-        # Fingerprint hashes can collide for different SMARTS constraints.
-        # Use an exact-SMARTS hash for collisions, and recognize rows already
-        # stored under that hash so reimporting does not duplicate them.
-        if existing_row is None or existing_row[1] != templates["retro_smarts"]:
-            exact_hash = hashlib.sha256(templates["retro_smarts"].encode()).hexdigest()
-            cursor.execute(
-                "SELECT reaction_id, retro_smarts_template FROM reactions WHERE template_hash = %s",
-                (exact_hash,),
-            )
-            exact_row = cursor.fetchone()
-            if exact_row is not None or existing_row is not None:
-                templates["template_hash"] = exact_hash
-            existing_row = exact_row
-        if existing_row and existing_row[1] != templates["retro_smarts"]:
-            raise ValueError("Template hash belongs to different retro SMARTS")
-        if existing_row:
-            existing_id = existing_row[0]
+        pair = (templates["template_hash"], templates["retro_smarts"])
+        template_hash, existing_id = resolve_template_keys(cursor, [pair])[pair]
+        if existing_id is not None:
             logger.warning(
                 f"⚠ Template already exists in database with reaction_id: {existing_id}"
             )
-            logger.warning(f"  Template hash: {templates['template_hash']}")
+            logger.warning(f"  Template hash: {template_hash}")
             logger.warning("  Updating existing entry with new reaction data...")
 
             # Update the existing reaction with new data
@@ -449,7 +426,7 @@ def insert_reaction_to_database(conn, result: dict[str, Any]) -> dict[str, Any] 
             cursor.execute(
                 insert_sql,
                 (
-                    templates["template_hash"],  # 1. template_hash
+                    template_hash,  # 1. template_hash
                     templates["retro_smarts"],  # 2. retro_smarts_template
                     templates.get("canonical_smarts"),  # 3. canonical_smarts_template
                     result["mapped_rxn"],  # 4. mapped_rxn
@@ -561,7 +538,7 @@ def insert_reaction_to_database(conn, result: dict[str, Any]) -> dict[str, Any] 
         return {
             "reaction_id": reaction_id,
             "is_updated": is_updated,
-            "template_hash": templates["template_hash"],
+            "template_hash": template_hash,
         }
 
     except Exception as e:
@@ -815,7 +792,7 @@ def add_reactions_from_list(
                         "success": True,
                         "is_updated": True,
                         "reaction_id": reaction_id,
-                        "template_hash": result["templates"]["template_hash"],
+                        "template_hash": db_result["template_hash"],
                         "message": "Existing entry updated with new reaction data",
                     }
                 )
@@ -828,7 +805,7 @@ def add_reactions_from_list(
                         "success": True,
                         "is_updated": False,
                         "reaction_id": reaction_id,
-                        "template_hash": result["templates"]["template_hash"],
+                        "template_hash": db_result["template_hash"],
                     }
                 )
         else:

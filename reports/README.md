@@ -10,19 +10,21 @@ same layout, names and index files, so runs can be compared across them.
 | Psychometrics | [psychometrics/full/](psychometrics/full/) | 14 | 700 |
 | Resistor network | [resistor_network/full/](resistor_network/full/) | 14 | 700 |
 | Corral MD | [corral_md/full/](corral_md/full/) | 14 | 700 |
-| Retrosynthesis | [retrosynthesis/full/](retrosynthesis/full/) | 14 | 700 |
+| Retrosynthesis | [retrosynthesis/full/](retrosynthesis/full/) | 0 | 0 |
 | Spectra elucidation | [spectra_elucidation/full/](spectra_elucidation/full/) | 14 | 1,400 |
 | Stargazer | [stargazer/full/](stargazer/full/) | 14 | 700 |
 | Wetlab | [wetlab/full/](wetlab/full/) | 14 | 700 |
 
-The full benchmark has **126 runs and 7,000 trials** across nine environments.
+The full benchmark has **112 runs and 6,300 trials** across eight environments.
 Each environment has a `full/` collection with its own indexes; report paths
 in each index are relative to that collection.
 
 Mini versions identify subset releases. Psychometrics Mini v1 has 28 runs and 420 trials.
-In Mini v2, AFM has 38 runs (570 trials), Retrosynthesis has 44 (660 trials),
-and each of the other seven environments has 52 (780 trials). Stargazer uses the
-refreshed Level 1 bank. [Stargazer Mini v2](stargazer/mini-v2/)
+In Mini v2, AFM has 40 runs (600 trials), including four supplementary AI Scientist
+runs. [Retrosynthesis Mini v2](retrosynthesis/mini-v2/) has six Retro v3 runs
+(90 trials) and four Epistemic Agent runs from the earlier benchmark (60 trials).
+Each of the other seven environments has 52 runs (780 trials).
+[Stargazer Mini v2](stargazer/mini-v2/) uses the refreshed Level 1 bank.
 
 The standard Mini v2 collections include 88 detailed-feedback Epistemic Agent runs
 (1,320 trials). Opus 4.5 and 4.7 cover eight environments. Opus 5.5, GPT-5
@@ -174,8 +176,10 @@ score and success flag determine the benchmark outcome.
 
 ## Langfuse
 
-Each trial is one trace in project `cmsio90yc092lad0ggc5lyo0x` on
-`https://cloud.langfuse.com`:
+Each trial has one trace. The default project on `https://cloud.langfuse.com`
+is `cmsio90yc092lad0ggc5lyo0x`. For a run recorded in another project, set
+`langfuse_project_id` in its `run-metadata.json`. Both the session and trace
+links in the indexes use that project.
 
 - trace ID defaults to `sha256("corral:" + execution_id)[:32]`, as set by
   `corral.observability.langfuse.deterministic_trace_id`. When a replacement keeps
@@ -265,11 +269,14 @@ from the `runs.csv` files:
 ```bash
 git lfs pull --include='reports/*/full/runs.csv' --exclude=''
 python reports/scores.py [<environment> ...] [--markdown scores.md]
+python reports/scores.py --mini-v2 [<environment> ...] [--markdown scores.md]
 ```
 
-The `Scores` workflow (`.github/workflows/scores.yaml`) posts these tables on a
-pull request whenever a `runs.csv` changes, and on the `scores` label or a
-`/scores [<environment> ...]` comment. It updates its own comment in place.
+The `Scores` workflow (`.github/workflows/scores.yaml`) posts a table when a
+Full or Mini v2 `runs.csv` changes. Adding the `scores` label to a PR with a
+matching change refreshes the table, including the Mini v2 environments changed
+by that PR. A `/scores [<environment> ...]` comment requests the Full table.
+The workflow updates its own comment in place.
 
 The `Reports` workflow (`.github/workflows/reports.yaml`) runs both checks on
 every push and pull request to `report_audit` that touches `reports/`. It fails

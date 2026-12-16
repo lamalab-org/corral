@@ -102,7 +102,7 @@ def test_shared_profile_and_explicit_overrides(tmp_path):
     assert annotator.model == "override"
     assert annotator.explanation_config.model == "custom"
     assert annotator.provider_config.retries == 0
-    assert annotator.config == AnnotationConfig("override")
+    assert annotator.config == AnnotationConfig("override", window=65536)
 
 
 def test_same_questions_produce_same_graph_for_both_protocols(tmp_path):

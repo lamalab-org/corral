@@ -12,6 +12,8 @@ from collections import defaultdict
 
 from .decision_applicability import ValidationPolicy, extract_facts
 from .epistemic_prompts import ANTIPATTERN_DESCRIPTIONS, SUBGRAPH_DESCRIPTIONS
+from .pattern_scope import matches_call as _matches_call
+from .pattern_scope import saved_pattern_nodes
 from .patterns import (
     analyze_answer_provenance,
     detect_antipatterns_local,
@@ -20,7 +22,7 @@ from .patterns import (
 from .schema import content_hash
 from .sources.inputs import CheckInput
 
-PATTERN_REVIEW_VERSION = "graph-motifs-and-answer-provenance-v3"
+PATTERN_REVIEW_VERSION = "graph-motifs-and-answer-provenance-v4"
 STATISTICAL_MARKER = re.compile(
     r"\bp[-_ ]?values?\b|\bp\s*[<=>]\s*0\.\d+|\bstatistically significant\b",
     re.IGNORECASE,
@@ -31,19 +33,6 @@ GENERIC_TOOLS = {"terminal", "execute_python_script", "bash", "shell", "exec_com
 def _short(value, limit=320):
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     return text if len(text) <= limit else text[:limit] + "…"
-
-
-def _matches_call(node, event):
-    """Link a retained test to a recorded dispatch, never just a proposed plan."""
-    if node["time"] != event["call_index"]:
-        return False
-    name = re.escape(event["name"])
-    text = " ".join(s.get("quote", "") for s in node.get("support", []))
-    return bool(
-        re.search(r"<action>\s*" + name + r"\s*</action>", text)
-        or re.search(r'"(?:name|tool_name)"\s*:\s*"' + name + r'"', text)
-        or re.search(r"<\|tool_call_begin\|>(?:functions\.)?" + name + r"[:<]", text)
-    )
 
 
 def repeated_test_candidates(graph):
@@ -231,7 +220,7 @@ def repeated_test_candidates(graph):
 
 
 def analyze_patterns(graph, graph_sha256):
-    nodes, edges = graph["nodes"], graph["edges"]
+    nodes, edges = saved_pattern_nodes(graph), graph["edges"]
     items = []
     for category, descriptions, detector in (
         ("reasoning", SUBGRAPH_DESCRIPTIONS, detect_subgraphs_local),
@@ -252,7 +241,7 @@ def analyze_patterns(graph, graph_sha256):
             }
             for name, description in descriptions.items()
         )
-    repeated, coverage = repeated_test_candidates(graph)
+    repeated, coverage = repeated_test_candidates({**graph, "nodes": nodes})
     provenance = analyze_answer_provenance(graph)
     items.extend(provenance.pop("patterns"))
     return {

@@ -1,11 +1,11 @@
 # AFM reports: corral-mini v2 — Claude, GPT, Kimi and AI Scientist
 
 36 runs (nine models × native agent/ReAct × two levels), with three tasks per
-level × five trials: **540 trials, 334 passes**. Claude contributes 145/180
-passes, GPT 129/180 and Kimi 60/180. All 36 planned configurations are represented;
-the generic provider failures described below remain provisional.
+level × five trials: **540 trials, 343 passes**. Claude contributes 145/180
+passes, GPT 129/180 and Kimi 69/180. All 36 planned configurations are represented.
 Two supplementary AI Scientist/Opus 5.5 runs add **30 trials, 26 passes**.
-The complete collection contains **38 runs, 570 trials, 360 passes**. These
+Two AI Scientist/Opus 4.7 runs add **30 trials, 8 passes** (4/15 per level).
+The complete collection contains **40 runs, 600 trials, 377 passes**. These
 supplementary runs use a different iteration budget, described below.
 Layout follows [`../../README.md`](../../README.md), matching the other mini-v2 collections.
 
@@ -16,7 +16,7 @@ Layout follows [`../../README.md`](../../README.md), matching the other mini-v2 
 | Level | Tasks | Origin |
 |---|---|---|
 | 1 | 1, 4, 10 | New mini-v2 runs |
-| 2 | 5, 6, 10 | Eight reused mini-v1 runs and eleven mini-v2 runs; the task IDs match |
+| 2 | 5, 6, 10 | Eight reused mini-v1 runs and twelve mini-v2 runs; the task IDs match |
 
 ## Results
 
@@ -38,12 +38,13 @@ across the three tasks; Pass^5 and token counts are available in the run index.
 | gpt-5-2025-08-07 | codex | 4 | 0.5540 | 0 | 0.0000 |
 | gpt-5-2025-08-07 | react | 3 | 0.3299 | 4 | 0.3332 |
 | kimi-k3.1-pro | openhands | 15 | 1.0000 | 15 | 1.0000 |
-| kimi-k3.1-pro | react | 15 | 1.0000 | 4 | 0.7556 |
+| kimi-k3.1-pro | react | 15 | 1.0000 | 13 | 0.9998 |
 | kimi-k2.5 | openhands | 0 | 0.0000 | 2 | 0.4482 |
 | kimi-k2.5 | react | 1 | 0.2241 | 1 | 0.2241 |
 | kimi-k2-0905 | openhands | 1 | 0.2241 | 1 | 0.2241 |
 | kimi-k2-0905 | react | 1 | 0.2241 | 4 | 0.6148 |
 | claude-opus-5-5 | ai-scientist (supplementary) | 15 | 1.0000 | 11 | 0.9740 |
+| claude-opus-4-7 | ai-scientist (supplementary) | 4 | 0.5540 | 4 | 0.5540 |
 
 ## Settings and provenance
 
@@ -57,12 +58,15 @@ K2-0905 leaves reasoning at the provider/SDK default. The OpenHands/K3.1 Pro
 reports do not record an explicit max_tokens; other Kimi reports redact that
 field as `[REDACTED]`, so its numeric value cannot be verified from metadata.
 
-The supplementary AI Scientist runs use OpenRouter/Anthropic Opus 5.5,
-100 iterations and the default config profile, with max_tool_calls=256,
+The supplementary AI Scientist runs use OpenRouter/Anthropic Opus 5.5 or
+direct Anthropic Opus 4.7. Both use 100 iterations and the default config profile, with max_tool_calls=256,
 max_actions_per_node=256, max_search_nodes=8 and max_validation_nodes=8.
 They also record five trials per task, surrender off, verbose reports and a
 local sandbox. Reasoning effort is unspecified; temperature is 1.0. The
-max_tokens field is redacted, so the numeric cap cannot be verified.
+Opus 5.5 max_tokens field is redacted, so its numeric cap cannot be verified.
+The Opus 4.7 reports do not specify a max_tokens override. Their 22 unsuccessful
+trials have no saved terminal or evaluation errors; the scoring causes have not
+been independently audited.
 
 **Local instrument access is an exception to the shared Docker benchmark setup:**
 Docker CPU, memory and PID limits do not apply. Thread environment settings and
@@ -70,9 +74,11 @@ Langfuse export success cannot be established from the supplied report files.
 
 Reports and launcher metadata were imported from the supplied
 `corral-mini-result/data` (Claude, subsequently renamed `data_claude`),
-`corral-mini-result/data_gpt`, `corral-mini-result/data_kimi` and
-`corral-mini-result/data_aiscientist` folders without changing their bytes
-(reports use lossless gzip or XZ compression). No trials were rescored, replaced or excluded.
+`corral-mini-result/data_gpt`, `corral-mini-result/data_kimi`,
+`corral-mini-result/data_aiscientist` and
+`corral-mini-result/data_aiscientist_4.7` folders without changing their bytes
+(reports use lossless gzip or XZ compression). The Kimi Level 2 ReAct
+replacement below combines the three later task reruns.
 Per-run `provenance.json` records source folder names, SHA-256 hashes, original
 subset versions and the target v2 manifest hash. Source Git commits were not
 recorded in the supplied files and are left unknown.
@@ -80,26 +86,30 @@ recorded in the supplied files and are left unknown.
 The 120 reused Level 2 trials (all six Claude runs, GPT-6.1-Sol/Codex and
 Kimi K3.1 Pro/OpenHands)
 retain their original v1 launcher metadata and run IDs. Their task coverage
-matches v2 exactly. The other 450 trials record v2 in launcher metadata. This reuse does not rename trials or invent new sessions.
+matches v2 exactly. Of the remaining trials, 465 record Mini v2 in the source
+launcher metadata and 15 Kimi rerun trials use explicit task IDs.
 
-Original execution IDs and run IDs are preserved. The index builder derives
-Langfuse trace/session links using its configured host and project. These links
-have **not been verified** against Langfuse; importing reports does not upload
-traces. This GitHub update has not been uploaded to Hugging Face.
+Original trial execution IDs are preserved. The index builder derives
+Langfuse trace and session IDs using its configured host and project. Langfuse
+exports have not been verified. The merged Kimi report retains the three
+source session IDs in the trial index and omits links pending verification.
+This GitHub update has not been uploaded to Hugging Face.
 
 ## Errors and caveats
 
-34 terminal errors are preserved: 15 iteration limits, three context limits,
-three missing submissions, one missing FinishAction, 11 generic provider errors and one insufficient-credit error.
-All retain zero scores. The other 176 zero scores have no saved terminal error;
+24 terminal errors are recorded: 16 agent budget limits, three context limits,
+three missing submissions, one missing FinishAction, and one insufficient-credit
+error. All retain zero scores. The other 199 zero scores have no saved terminal error;
 individual scoring outcomes have not been independently audited. GPT-5/Codex
 Level 2 has zero passes out of 15 without saved terminal errors.
 
-**Eleven Kimi K3.1 Pro/ReAct Level 2 trials remain provisional:** their stored
-terminal message is only `Provider returned error`. Operator logs from this
-configuration showed Modal shared-pool rate limiting, but the report does not
-establish the cause of each failed trial. These are published unchanged for
-transparency, not classified as confirmed model-performance failures.
+The **Kimi K3.1 Pro/ReAct Level 2** report replaces the original 15-trial run,
+which recorded 11 generic provider errors amid observed Modal shared-pool rate
+limiting. The [three reruns](../reruns-review/kimi31-react-level2/) provide five
+trials each for tasks 5, 6, and 10 using a 50-interaction budget and Modal with
+fallbacks disabled. They contribute all 15 trials and 13 passes, including
+the Task 6 failure at the interaction limit. Aggregate metrics were recomputed
+from the combined trials. The merged report is an offline artifact.
 
 **One AI Scientist Level 2 trial remains provisional:** task 6, trial index 4
 in `afm-mini-v2-opus55-aiscientist-openrouter-l2-004` failed because the
@@ -109,7 +119,7 @@ rerun before treating it as a model-performance result.
 
 ## Validation
 
-Verified source hashes and decompressed byte equality, 570 unique execution IDs,
+Verified source hashes, preservation of original trial records, 600 unique execution IDs,
 three exact v2 task IDs per run, five trials per task, and index reconstruction
 using the repository's report checker. Full AFM reports remain unchanged.
 

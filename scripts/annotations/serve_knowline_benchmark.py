@@ -18,7 +18,11 @@ import sys
 import time
 from pathlib import Path
 
-from decision_hf_backend import HFScorer, shared_prefix_length
+from decision_hf_backend import (
+    HFScorer,
+    shared_prefix_length,
+    shared_prefix_length_from_ids,
+)
 
 
 def install_annotation_endpoints(
@@ -134,6 +138,7 @@ def main():
             chunk_tokens=args.prefill_chunk_tokens,
         )
         self.prefix_text = ""
+        self.prefix_ids = []
         validation = self.scorer.validate(self.tok)
         if args.validation_json:
             args.validation_json.write_text(json.dumps(validation, indent=2))
@@ -150,11 +155,16 @@ def main():
             raise ValueError(
                 f"Context overflow: {len(tokens)} > {args.max_tokens}; no truncation"
             )
+        prefix_len = (
+            shared_prefix_length_from_ids(self.prefix_ids, tokens)
+            if self.prefix_ids
+            else shared_prefix_length(self.tok, self.prefix_text, tokens)
+        )
         with self.lock:
             values, metrics = self.scorer.score(
                 tokens,
                 ids,
-                prefix_length=shared_prefix_length(self.tok, self.prefix_text, tokens),
+                prefix_length=prefix_len,
             )
             self.measurements.append(metrics)
         return values, len(tokens)
@@ -173,6 +183,9 @@ def main():
             labels=self.labels,
         )
         self.backend.prefix_text = rendered["prefix"]
+        self.backend.prefix_ids = self.backend.tok.encode(
+            rendered["prefix"], add_special_tokens=False
+        )
         result = original_run(self, *a, **kw)
         # Official front end returns (answers, usage).
         answers, usage = result

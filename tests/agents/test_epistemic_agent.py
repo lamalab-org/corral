@@ -17,6 +17,7 @@ from corral.agents.tool_calling import ToolCallingAgent
 from corral.core.action import Action
 from corral.epistemic_analysis.annotators.local import (
     DEFAULT_CHAT_MODEL,
+    GraphAnnotator,
     LocalMotifAnnotator,
 )
 from corral.epistemic_analysis.schema import (
@@ -140,6 +141,7 @@ async def test_guarded_motif_review_uses_controller_only_for_epistemic_agent(
             response(call("submit_answer", '{"answer":"42"}', "s2")),
         ]
     )
+    monkeypatch.setattr(GraphAnnotator, "annotate", annotate)
     monkeypatch.setattr(LocalMotifAnnotator, "annotate", annotate)
     monkeypatch.setattr("corral.agents.base_agent.llm_call", actor)
     monkeypatch.setattr(permissions, "controller_directory", lambda: tmp_path)
@@ -167,7 +169,7 @@ def test_local_actor_default_and_explicit_actor_override(agent_type):
     agent = make_agent(agent_type)
     assert agent.model == f"openai/{DEFAULT_CHAT_MODEL}"
     assert agent.api_endpoint == "http://127.0.0.1:8790/v1"
-    assert isinstance(agent.annotator, LocalMotifAnnotator)
+    assert isinstance(agent.annotator, GraphAnnotator)
     explicit = make_agent(
         agent_type,
         model="openai/custom",
