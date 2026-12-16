@@ -56,7 +56,10 @@ def main() -> None:
     # The managed Retro launcher opts in to a read-only libpq profile. Load
     # trusted task code before isolation, but create files as the worker UID.
     catalog_password = None
-    if kind in {"agent", "terminal"} and os.environ.get("RETRO_DB_SERVICE") == "retro":
+    if (
+        kind in {"agent", "terminal", "denario_code"}
+        and os.environ.get("RETRO_DB_SERVICE") == "retro"
+    ):
         from retrosynthesis import catalog_profile
 
         catalog_password = catalog_profile.reader_password()
@@ -89,6 +92,13 @@ def main() -> None:
         session = RemoteSession(*connection)
     elif kind == "tool":
         tool, arguments = payload
+    elif kind == "denario_code":
+        # Bind the native executor here so generic tools cannot opt into the
+        # managed catalog by supplying a tool name or an executor argument.
+        from corral.agents.denario._executor import DenarioCodeExecutor
+
+        tool = DenarioCodeExecutor
+        arguments = payload
     elif kind == "terminal":
         from corral.workspace import AbsoluteWorkspaceFilesystem, build_terminal_tool
 

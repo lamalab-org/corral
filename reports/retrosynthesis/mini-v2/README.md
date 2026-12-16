@@ -1,27 +1,54 @@
 # Retrosynthesis reports for Corral Mini v2
 
-Codex with GPT-6.1 Sol passed **23 of 30 trials** on Retro v3. Each task
-had five independent trials. The two levels use different scoring rules.
+On Retro v3, **AI Scientist passed 9/30 trials** and **Denario passed 6/30**
+with Claude Opus 4.7. Codex with GPT-6.1 Sol passed **23/30**. Each agent
+ran five trials per task. The two levels use different scoring rules.
 
 [Run index](runs.csv) · [Trial index with Langfuse links](trials.csv)
 
+The indexes cover six Retro v3 runs and 90 trials.
+
+## Retro v3 results
+
 | Level | Agent | Model | Passed | Pass@5 | Pass^5 | Report | Provenance |
 |---|---|---|---:|---:|---:|---|---|
-| 2 | codex | gpt-6.1-sol | 8/15 | 0.6633 | 0.3593 | [Level 2 report](level_2/codex__gpt-6.1-sol/report.json.gz) | [Source runs and rescoring](level_2/codex__gpt-6.1-sol/provenance.json) |
-| 3 | codex | gpt-6.1-sol | 15/15 | 1.0000 | 1.0000 | [Level 3 report](level_3/codex__gpt-6.1-sol/report.json.gz) | [Source runs](level_3/codex__gpt-6.1-sol/provenance.json) |
+| 2 | AI Scientist | claude-opus-4-7 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/ai-scientist__claude-opus-4-7/report.json.gz) | [Source runs and recovery](level_2/ai-scientist__claude-opus-4-7/provenance.json) |
+| 2 | Codex | gpt-6.1-sol | 8/15 | 0.6633 | 0.3593 | [Level 2 report](level_2/codex__gpt-6.1-sol/report.json.gz) | [Source runs and rescoring](level_2/codex__gpt-6.1-sol/provenance.json) |
+| 2 | Denario | claude-opus-4-7 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/denario__claude-opus-4-7/report.json.gz) | [Source runs and recovery](level_2/denario__claude-opus-4-7/provenance.json) |
+| 3 | AI Scientist | claude-opus-4-7 | 9/15 | 0.9706 | 0.1386 | [Level 3 report](level_3/ai-scientist__claude-opus-4-7/report.json.gz) | [Source runs and recovery](level_3/ai-scientist__claude-opus-4-7/provenance.json) |
+| 3 | Codex | gpt-6.1-sol | 15/15 | 1.0000 | 1.0000 | [Level 3 report](level_3/codex__gpt-6.1-sol/report.json.gz) | [Source runs](level_3/codex__gpt-6.1-sol/provenance.json) |
+| 3 | Denario | claude-opus-4-7 | 6/15 | 0.7814 | 0.1094 | [Level 3 report](level_3/denario__claude-opus-4-7/report.json.gz) | [Source runs and recovery](level_3/denario__claude-opus-4-7/provenance.json) |
 
-## Task results
+### Trials passed by task
 
-| Level | Task | Passed | Execution errors |
-|---|---|---:|---:|
-| 2 | `make_6_lvl2` | 3/5 | 0 |
-| 2 | `make_9_lvl2` | 0/5 | 4 |
-| 2 | `make_10_lvl2` | 5/5 | 0 |
-| 3 | `make_6_lvl3` | 5/5 | 0 |
-| 3 | `make_7_lvl3` | 5/5 | 0 |
-| 3 | `make_8_lvl3` | 5/5 | 0 |
+| Level | Task | AI Scientist | Codex | Denario |
+|---|---|---:|---:|---:|
+| 2 | `make_6_lvl2` | 0/5 | 3/5 | 0/5 |
+| 2 | `make_9_lvl2` | 0/5 | 0/5 | 0/5 |
+| 2 | `make_10_lvl2` | 0/5 | 5/5 | 0/5 |
+| 3 | `make_6_lvl3` | 2/5 | 5/5 | 1/5 |
+| 3 | `make_7_lvl3` | 4/5 | 5/5 | 4/5 |
+| 3 | `make_8_lvl3` | 3/5 | 5/5 | 1/5 |
 
-## Level 2 rescoring
+## AI Scientist and Denario
+
+The December 14–16, 2026 runs used Claude Opus 4.7 with medium reasoning
+and a 100-call limit per trial. Both agents used the read-only Retro v3
+catalog (`ghcr.io/lamalab-org/corral-retro-db:v3@sha256:41c53f20cb32d52941a38df4f192e9a2e8a431dea0799c2a9b3dbe65f462349f`).
+
+- **AI Scientist** used four experiment workers and four LLM workers,
+  with structured output disabled. Four trials exhausted the call budget.
+- **Denario** used the corrected Python executor with database access and
+  prompt caching. Of the 30 trials, 16 resumed from checkpoints and 14
+  started fresh. Nineteen exhausted the call budget and one ended without
+  a researcher response. The earlier cohort with missing database access
+  is excluded.
+
+The indexes include each trial once. The provenance files identify the
+attempts kept after credit interruptions. Usage totals include prior calls
+for resumed trials. Denario's `new_attempt_costs` covers only the new calls.
+
+## Codex Level 2 rescoring
 
 On 2026-12-13, all 11 submitted answers were rescored with
 `retrosynthesis-prescribed-route-v4` against the read-only v3 catalog.
@@ -34,9 +61,9 @@ Four `make_9_lvl2` trials exhausted the 50-call budget without a submission
 and remain failures. No evaluation errors occurred. The Level 3 scores
 were verified with the original step and price limits and are unchanged.
 
-## Run settings and provenance
+## Codex settings and provenance
 
-The original trials ran on 2026-12-13 at `918bdf8386` with the corrected
+The Codex trials ran on 2026-12-13 at `918bdf8386` with the corrected
 [Mini v2 task selection](../../../corral_mini/README.md#retrosynthesis).
 Codex used medium reasoning, the default temperature, 50 model calls per
 trial and surrender off. Docker guardrails were on and the evaluation

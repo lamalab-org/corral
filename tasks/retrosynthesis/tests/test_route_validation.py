@@ -83,6 +83,31 @@ def test_missing_catalog_entry_fails(catalog):
     assert check_reactants(route(456), route()) == 0
 
 
+@pytest.mark.parametrize("template_id", [2**31, 11103020160000255])
+def test_oversized_template_id_scores_zero_without_querying_catalog(
+    catalog, template_id
+):
+    answer = json.dumps(route(template_id))
+    assert check_reactants(answer, route()) == 0
+    target = {"product_smiles": "CCO", "max_steps": 1, "prize": 1}
+    assert score_final(answer, target) == 0
+    catalog.assert_not_called()
+
+
+def test_oversized_nested_template_id_is_rejected_before_root_lookup(catalog):
+    tree = route()
+    tree["children"][0]["children"] = [route(2**31, ("C",), "CC=O")]
+    valid, error = validate_route_reactions(tree)
+    assert not valid
+    assert "root.children[0].children[0].children[0]" in error
+    catalog.assert_not_called()
+
+
+def test_largest_postgres_integer_is_still_checked_against_catalog(catalog):
+    assert check_reactants(route(2**31 - 1), route()) == 1
+    catalog.assert_called_once_with("2147483647")
+
+
 def test_template_that_does_not_apply_fails(catalog):
     valid, error = validate_route_reactions(route(product="c1ccccc1"))
     assert not valid

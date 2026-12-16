@@ -60,6 +60,8 @@ container and its volume available for rollback.
 The Retro worker image includes `psql`. The managed launcher provides a
 read-only PostgreSQL service named `retro`. Both level prompts show how to
 query the catalog from the agent's native shell or the Corral terminal.
+In guarded Docker trials, Denario's Python code blocks also receive the
+profile. Each executor gets its own private files outside the workspace.
 
 ```sh
 psql -X -w "service=retro" -c 'SELECT current_user;'

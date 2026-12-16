@@ -445,6 +445,13 @@ def validate_reaction(
         return False, f"Reaction at {path} has non-integer 'template_id' field"
     if reaction["template_id"] <= 0:
         return False, f"Reaction at {path} must have a positive catalog 'template_id'"
+    # reactions.reaction_id is a PostgreSQL INTEGER. Reject impossible IDs
+    # before lookup, while letting the catalog decide which in-range IDs exist.
+    if reaction["template_id"] > 2**31 - 1:
+        return (
+            False,
+            f"Reaction at {path} has 'template_id' outside the catalog integer range",
+        )
 
     if "children" not in reaction:
         return False, f"Reaction at {path} is missing required 'children' field"
