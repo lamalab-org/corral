@@ -3,6 +3,6 @@ FROM informaticsmatters/rdkit-cartridge-debian@sha256:99d870945bc30ebbea2661a4c8
 LABEL org.opencontainers.image.source="https://github.com/lamalab-org/corral"
 
 COPY reactions_raw_db.sql.gz /seed/
-COPY reactions_production_db.sql.gz /seed/
-COPY restore.sh /docker-entrypoint-initdb.d/01-restore.sh
-RUN chmod +x /docker-entrypoint-initdb.d/01-restore.sh
+COPY --chmod=0644 reactions_production_db.sql.gz /seed/
+COPY verify_catalog.sql /seed/
+COPY --chmod=0755 restore.sh /docker-entrypoint-initdb.d/01-restore.sh
