@@ -6,9 +6,7 @@ ran five trials per task. The two levels use different scoring rules.
 
 [Run index](runs.csv) · [Trial index with Langfuse links](trials.csv)
 
-The indexes cover 10 runs and 150 trials across Levels 2 and 3. Six runs (90 trials)
-use Retro v3. The four [Epistemic Agent](#epistemic-agent) runs (60 trials) use
-the earlier benchmark and are reported separately below.
+The indexes cover six Retro v3 runs and 90 trials across Levels 2 and 3.
 
 ## Retro v3 results
 
@@ -79,20 +77,3 @@ The reports redact credentials from tool outputs and messages. The
 original submissions, execution IDs, token usage and Langfuse trace links
 are preserved. The Level 2 provenance records the original report hash
 and the five trials whose scores changed.
-
-## Epistemic Agent
-
-Each of the 60 detailed-feedback trials began with a Gemma graph whose nodes and
-links cite transcript passages. Later reviews extended that graph with new messages.
-Of the 1,850 extensions, 14 record Qwen as the annotation model. Submission
-decisions used KnowLine. Each actor model ran five trials on each of three tasks
-per level with a 50-iteration limit.
-
-| Model | Level | Passed | Pass@5 | Pass^5 | Report |
-|---|---:|---:|---:|---:|---|
-| Claude Opus 4.5 | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__claude-opus-4-5-20251101/report.json.gz) |
-| Claude Opus 4.5 | 3 | 2/15 | 0.3074 | 0.0034 | [Level 3 report](level_3/epistemic__claude-opus-4-5-20251101/report.json.gz) |
-| Claude Opus 4.7 | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__claude-opus-4-7/report.json.gz) |
-| Claude Opus 4.7 | 3 | 4/15 | 0.3332 | 0.1092 | [Level 3 report](level_3/epistemic__claude-opus-4-7/report.json.gz) |
-
-The reports include the original outcomes for trials whose recovery was cancelled.

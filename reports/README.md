@@ -22,13 +22,13 @@ in each index are relative to that collection.
 Mini versions identify subset releases. Psychometrics Mini v1 has 28 runs and 420 trials.
 In Mini v2, AFM has 40 runs (600 trials), including four supplementary AI Scientist
 runs. [Retrosynthesis Mini v2](retrosynthesis/mini-v2/) has six Retro v3 runs
-(90 trials) and four Epistemic Agent runs from the earlier benchmark (60 trials).
+(90 trials).
 Each of the other seven environments has 52 runs (780 trials).
 [Stargazer Mini v2](stargazer/mini-v2/) uses the refreshed Level 1 bank.
 
-The standard Mini v2 collections include 88 detailed-feedback Epistemic Agent runs
-(1,320 trials). Opus 4.5 and 4.7 cover eight environments. Opus 5.5, GPT-5
-(2025-08-07), GPT-5.6 Sol, and GPT-6.1 Sol each cover seven.
+The standard Mini v2 collections include 84 detailed-feedback Epistemic Agent runs
+(1,260 trials). Opus 4.5, Opus 4.7, Opus 5.5, GPT-5 (2025-08-07), GPT-5.6 Sol,
+and GPT-6.1 Sol each cover seven environments.
 
 Run dates and source commits belong in metadata and provenance, not collection names.
 
