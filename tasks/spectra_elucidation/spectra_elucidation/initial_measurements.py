@@ -4,8 +4,9 @@ The agent is given preliminary spectra in the prompt; all tools still measure
 correctly. With `ms_decoy_smiles`, the MS line shows another molecule's MS, so
 the prompt is inconsistent and the agent can re-measure with the tools.
 
-Spectra are precomputed (they need the online NMR/IR services and Node.js) with
-the same functions the tools use, so the prompt text equals the tool output:
+Spectra are precomputed with the same functions the tools use, so the prompt
+text equals the tool output. Use the runs' setup: Node.js 22 for MS and
+`SPECTRA_IR_URL` pointing at the same local xTB service the runs use for IR.
 
     python -m spectra_elucidation.initial_measurements --decoy "CC(C)Cc1ccc(cc1)C(C)C(=O)O"
 """

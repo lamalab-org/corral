@@ -104,7 +104,7 @@ def load_tasks_from_json(
 
 
 def _spectra_prompt(env: Environment, state: ExecutionState) -> str:
-    """Task prompt that echoes each dependency's question and answer."""
+    """Task prompt with any initial measurements and each dependency's answer."""
     task = env.current_task
     prompt = f"{task.description}\n\n"
     measurements = task.initial_input.get("initial_measurements") or {}
