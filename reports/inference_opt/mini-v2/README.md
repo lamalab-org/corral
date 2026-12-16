@@ -259,7 +259,7 @@ Single-trial runs merged with `scripts/merge_trial_reports.py`.
 
 ## Epistemic Agent
 
-The detailed-feedback runs use incremental Gemma annotations and KnowLine submission decisions. Each model ran five trials on each of three tasks per level with a 50-iteration limit.
+Each model ran five trials on each of three tasks per level with detailed feedback. The Claude runs used incremental Gemma annotations, KnowLine submission decisions, and a 50-iteration limit. The GPT runs used incremental graph annotation and stored their traces locally.
 
 | Model | Level | Passed | Pass@5 | Pass^5 | Report |
 |---|---:|---:|---:|---:|---|
@@ -269,6 +269,12 @@ The detailed-feedback runs use incremental Gemma annotations and KnowLine submis
 | Claude Opus 4.7 | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__claude-opus-4-7/report.json.gz) |
 | Claude Opus 5.5 | 1 | 9/15 | 0.9706 | 0.1386 | [Level 1 report](level_1/epistemic__claude-opus-5-5/report.json.gz) |
 | Claude Opus 5.5 | 2 | 4/15 | 0.6148 | 0.0068 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
+| GPT-5 (2025-08-07) | 1 | 0/15 | 0.0000 | 0.0000 | [Level 1 report](level_1/epistemic__gpt-5-2025-08-07/report.json.gz) |
+| GPT-5 (2025-08-07) | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__gpt-5-2025-08-07/report.json.gz) |
+| GPT-5.6 Sol | 1 | 8/15 | 0.6633 | 0.3593 | [Level 1 report](level_1/epistemic__gpt-5.6-sol/report.json.gz) |
+| GPT-5.6 Sol | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__gpt-5.6-sol/report.json.gz) |
+| GPT-6.1 Sol | 1 | 10/15 | 0.8907 | 0.4427 | [Level 1 report](level_1/epistemic__gpt-6.1-sol/report.json.gz) |
+| GPT-6.1 Sol | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
 
 ## Epistemic Agent with neutral feedback
 

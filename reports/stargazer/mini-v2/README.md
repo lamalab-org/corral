@@ -3,11 +3,11 @@
 [Run index](runs.csv) · [Trial index with Langfuse links](trials.csv) ·
 [Selection protocol and audit](../../../corral_mini/README.md#stargazer-level-1-refresh-2026-11-28)
 
-The collection contains 46 runs and 690 indexed trials. The Claude, OpenAI,
+The collection contains 52 runs and 780 indexed trials. The Claude, OpenAI,
 and Kimi campaign in #523 contributes 36 runs and 540 trials, with 320 reused
 and 220 new trials. AI Scientist (#515) and Denario (#517) each contribute
 two additional runs and 30 trials on the same tasks. The Epistemic Agent
-adds six runs and 90 trials.
+adds 12 runs and 180 trials.
 
 | Level | Tasks |
 |---|---|
@@ -140,7 +140,7 @@ which fails because the sandbox cannot reach PyPI; the infrastructure scan lists
 
 ## Epistemic Agent
 
-The detailed-feedback runs use incremental Gemma annotations and KnowLine submission decisions. Each model ran five trials on each of three tasks per level with a 50-iteration limit.
+Each model ran five trials on each of three tasks per level with detailed feedback. The Claude runs used incremental Gemma annotations, KnowLine submission decisions, and a 50-iteration limit. The GPT runs used incremental graph annotation and stored their traces locally.
 
 | Model | Level | Passed | Pass@5 | Pass^5 | Report |
 |---|---:|---:|---:|---:|---|
@@ -150,6 +150,12 @@ The detailed-feedback runs use incremental Gemma annotations and KnowLine submis
 | Claude Opus 4.7 | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__claude-opus-4-7/report.json.gz) |
 | Claude Opus 5.5 | 1 | 14/15 | 0.9999 | 0.7759 | [Level 1 report](level_1/epistemic__claude-opus-5-5/report.json.gz) |
 | Claude Opus 5.5 | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
+| GPT-5 (2025-08-07) | 1 | 0/15 | 0.0000 | 0.0000 | [Level 1 report](level_1/epistemic__gpt-5-2025-08-07/report.json.gz) |
+| GPT-5 (2025-08-07) | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__gpt-5-2025-08-07/report.json.gz) |
+| GPT-5.6 Sol | 1 | 13/15 | 0.9966 | 0.6926 | [Level 1 report](level_1/epistemic__gpt-5.6-sol/report.json.gz) |
+| GPT-5.6 Sol | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__gpt-5.6-sol/report.json.gz) |
+| GPT-6.1 Sol | 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__gpt-6.1-sol/report.json.gz) |
+| GPT-6.1 Sol | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
 
 ## Epistemic Agent with neutral feedback
 
