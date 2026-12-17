@@ -882,6 +882,7 @@ class GraphQuestionClient:
                     save_record(path, saved)
             checked = self.provider.answers(saved["response"], selected)
             exchange = {
+                "model": saved["response"].get("model") or model,
                 "exchange": key,
                 "artifact_root": str(self.output),
                 "state_ref": state_key,

@@ -50,6 +50,7 @@ class EpistemicSupport(BaseAgent):
         epistemic_graph_config: Mapping[str, Any] | None = None,
         epistemic_profile: str | None = None,
         epistemic_submission_gate: bool = False,
+        epistemic_submission_reviewer: Literal["llm", "knowline"] = "llm",
         epistemic_tool_output_max_chars: int | None = None,
         epistemic_model: str | None = None,
         epistemic_base_url: str | None = None,
@@ -212,6 +213,7 @@ class EpistemicSupport(BaseAgent):
                 else BayesianBookkeeperAnnotator(**bookkeeper_options)
             )
         else:
+            backend_options = {}
             local_backend = (
                 GraphAnnotator if epistemic_backend == "graph" else LocalMotifAnnotator
             )
@@ -221,10 +223,12 @@ class EpistemicSupport(BaseAgent):
                 )
 
                 local_backend = SubmissionReviewer
+                backend_options["reviewer"] = epistemic_submission_reviewer
             self.annotator = (
                 annotator
                 if annotator is not None
                 else local_backend(
+                    **backend_options,
                     provider_config=options,
                     explanation_config=explanations,
                     graph_config=epistemic_graph_config,

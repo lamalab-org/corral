@@ -1,4 +1,4 @@
-"""Cover oversized submission traces with overlapping, natively counted evidence windows."""
+"""Cover oversized submission traces with overlapping evidence windows."""
 
 from dataclasses import asdict
 
@@ -72,6 +72,11 @@ async def plan_revision(decisions, provider, checks, state):
         )
         return await provider.count(body)
 
+    count_field = (
+        "native_input_tokens"
+        if provider.config.token_endpoint
+        else "estimated_input_tokens"
+    )
     full = await count(trace, False)
     plan = {
         "trace_hash": content_hash(trace),
@@ -117,8 +122,8 @@ async def plan_revision(decisions, provider, checks, state):
             for win, (messages, _) in zip(
                 windows, materialize(trace, plan), strict=True
             ):
-                win["native_input_tokens"] = await count(messages, True)
-                if win["native_input_tokens"] > limit:
+                win[count_field] = await count(messages, True)
+                if win[count_field] > limit:
                     break
             else:
                 return plan
@@ -152,13 +157,23 @@ async def plan_revision(decisions, provider, checks, state):
             {
                 "message_start": cursor,
                 "message_stop": stop,
-                "native_input_tokens": tokens,
+                count_field: tokens,
             }
         )
         if stop == last:
             return plan
         cursor = stop - 1 if stop > cursor + 1 else stop
     raise ValueError("The proposal alone exceeds the decision context")
+
+
+def validate_verdicts(verdicts, checks, provider):
+    if [v.name for v in verdicts] != [check.name for check in checks]:
+        raise ValueError("Incomplete submission assessment")
+    for verdict, check in zip(verdicts, checks, strict=True):
+        if verdict.status not in check.statuses:
+            raise ValueError(f"Unexpected status for {check.name}: {verdict.status}")
+        if provider == "knowline" and not verdict.probabilities:
+            raise ValueError(f"Missing native distribution for {check.name}")
 
 
 async def assess_proposal(decisions, client, checks, trace, task, available_tools):
@@ -180,10 +195,7 @@ async def assess_proposal(decisions, client, checks, trace, task, available_tool
         verdicts, verification = await decisions._assess_patterns(
             client, checks, messages, task, available_tools, window=span
         )
-        if [v.name for v in verdicts] != [c.name for c in checks] or not all(
-            v.probabilities for v in verdicts
-        ):
-            raise ValueError("Incomplete windowed KnowLine assessment")
+        validate_verdicts(verdicts, checks, client.provider.config.provider)
         evidence.append(
             {
                 **span,
@@ -202,6 +214,9 @@ async def assess_proposal(decisions, client, checks, trace, task, available_tool
             bool(v.explanation_supported),
             bool(v.selected),
             v.status == "uncertain",
+            v.status == "resolved"
+            if client.provider.config.provider == "openai"
+            else False,
             v.confidence or 0,
         )
 

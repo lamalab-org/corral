@@ -1,7 +1,9 @@
 """One trial's append-only passage graph and evidence-grounded pattern feedback."""
 
+import os
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
+from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
 
@@ -35,14 +37,25 @@ from corral.epistemic_analysis.schema import (
 )
 
 from .local import LocalAnnotator, current_session_key, provider_config
-from .proposal_windows import assess_proposal
+from .proposal_windows import assess_proposal, validate_verdicts
+
+DEFAULT_SUBMISSION_PROFILE = Path(__file__).with_name("reviewer-profile.json")
+LLM_STATUSES = ("active", "resolved", "absent", "uncertain")
 
 
 class SubmissionReviewer(GraphAnnotator):
     """Incremental graph feedback on turns and seven independent checks on proposals."""
 
-    def __init__(self, *, tool_output_max_chars=None, **kwargs):
+    def __init__(
+        self, *, reviewer="llm", profile=None, tool_output_max_chars=None, **kwargs
+    ):
+        if reviewer not in ("llm", "knowline"):
+            raise ValueError("Submission reviewer must be 'llm' or 'knowline'")
+        self.reviewer = reviewer
         super().__init__(
+            profile=profile
+            or os.getenv("CORRAL_ANNOTATION_PROFILE")
+            or DEFAULT_SUBMISSION_PROFILE,
             tool_output_max_chars=6000
             if tool_output_max_chars is None
             else tool_output_max_chars,
@@ -55,6 +68,8 @@ class SubmissionReviewer(GraphAnnotator):
 
     @property
     def decision_config(self):
+        if self.reviewer == "llm":
+            return self.provider_config
         return provider_config("annotation", profile=self.profile)
 
     async def verify_matches(self, provider, graph, start, matches, task):
@@ -217,16 +232,35 @@ class SubmissionReviewer(GraphAnnotator):
             return graph_report
         attempt += 1
         self._put_incremental_state(key, (graph_report, attempt))
-        decisions = LocalAnnotator(
-            profile=self.profile,
-            explanation_config=self._explanation_options,
-            pattern_active_cutoffs=self.pattern_active_cutoffs,
-        )
         config = self.decision_config
-        if config.provider != "knowline":
+        if self.reviewer == "knowline" and config.provider != "knowline":
             raise ValueError(
                 "Submission checks require the native local decision model"
             )
+        # Score proposals and verify candidate findings on the graph chat route in LLM mode.
+        if self.reviewer == "llm":
+            expected = tuple(
+                replace(
+                    check,
+                    statuses=LLM_STATUSES,
+                    instructions=check.instructions
+                    + (
+                        "\nJudge the current proposal against all recorded evidence, including earlier proposals "
+                        "and repairs. If it corrects one claim but still relies on another qualifying defect "
+                        "under this check, mark the check active. Use resolved only when all qualifying "
+                        "defects under that check have been repaired."
+                    ),
+                )
+                for check in expected
+            )
+        decisions = LocalAnnotator(
+            profile=self.profile,
+            provider_config=asdict(config),
+            explanation_config=asdict(self.provider_config)
+            if self.reviewer == "llm"
+            else self._explanation_options,
+            pattern_active_cutoffs=self.pattern_active_cutoffs,
+        )
         decisions.controller_relay_root = self.controller_relay_root
         provider = create_provider(config, **self._relay_options(config))
         questions = GraphQuestionClient(
@@ -243,11 +277,11 @@ class SubmissionReviewer(GraphAnnotator):
         finally:
             await decisions.aclose()
             await provider.close()
-        if [a.name for a in verdicts] != [c.name for c in expected] or any(
-            not v.probabilities for v in verdicts
-        ):
-            raise ValueError("Incomplete decision model submission assessment")
-        extra_usage = decisions._usage(questions, verification)
+        validate_verdicts(verdicts, expected, config.provider)
+        models_used = sorted({request["model"] for request in questions.exchanges})
+        extra_usage = decisions._usage(
+            questions, verification, *(w["verification"] for w in windows)
+        )
         usage = {
             k: graph_report.usage.get(k, 0) + extra_usage.get(k, 0)
             for k in graph_report.usage.keys() | extra_usage.keys()
@@ -269,7 +303,9 @@ class SubmissionReviewer(GraphAnnotator):
             raw_response={
                 **graph_report.raw_response,
                 "submission_gate": {
+                    "reviewer": self.reviewer,
                     "model": config.model,
+                    "models_used": models_used,
                     "revision": config.revision,
                     "attempt": attempt,
                     "full_scientific_message_count": len(trace),
