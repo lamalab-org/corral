@@ -38,7 +38,7 @@ def test_numbered_paths_preserve_measurements_and_unknown_fields(tmp_path):
     report = {
         "rms_roughness_1": "1.25",
         "rms_roughness_percent_change_2": None,
-        "extra_field": "leave this for the scorer to reject",
+        "extra_field": "preserve this optional annotation",
     }
     expected = report.copy()
     for i in range(1, 4):
