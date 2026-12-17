@@ -4,9 +4,9 @@ On Retro v3, **AI Scientist passed 9/30 trials** and **Denario passed 6/30**
 with Claude Opus 4.7. Codex with GPT-6.1 Sol passed **23/30**. Each agent
 ran five trials per task. The two levels use different scoring rules.
 
-[Run index](runs.csv) · [Trial index with Langfuse links](trials.csv)
+[Run index](runs.csv) · [Trial index](trials.csv)
 
-The indexes cover six Retro v3 runs and 90 trials across Levels 2 and 3.
+The indexes cover 18 Retro v3 runs and 270 trials across Levels 2 and 3.
 
 ## Retro v3 results
 
@@ -29,6 +29,25 @@ The indexes cover six Retro v3 runs and 90 trials across Levels 2 and 3.
 | 3 | `make_6_lvl3` | 2/5 | 5/5 | 1/5 |
 | 3 | `make_7_lvl3` | 4/5 | 5/5 | 4/5 |
 | 3 | `make_8_lvl3` | 3/5 | 5/5 | 1/5 |
+
+## Epistemic Agent
+
+Each model ran five trials per task with detailed feedback and a 50-iteration limit. The reports include the local traces. Anthropic’s content filter stopped all 30 Opus 5.5 trials.
+
+| Model | Level | Passed | Pass@5 | Pass^5 | Report |
+|---|---:|---:|---:|---:|---|
+| Claude Opus 4.5 | 2 | 1/15 | 0.2241 | 0.0001 | [Level 2 report](level_2/epistemic__claude-opus-4-5-20251101/report.json.gz) |
+| Claude Opus 4.5 | 3 | 9/15 | 0.9898 | 0.0778 | [Level 3 report](level_3/epistemic__claude-opus-4-5-20251101/report.json.gz) |
+| Claude Opus 4.7 | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__claude-opus-4-7/report.json.gz) |
+| Claude Opus 4.7 | 3 | 8/15 | 0.6665 | 0.2185 | [Level 3 report](level_3/epistemic__claude-opus-4-7/report.json.gz) |
+| Claude Opus 5.5 | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
+| Claude Opus 5.5 | 3 | 0/15 | 0.0000 | 0.0000 | [Level 3 report](level_3/epistemic__claude-opus-5-5/report.json.gz) |
+| GPT-5 (2025-08-07) | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__gpt-5-2025-08-07/report.json.gz) |
+| GPT-5 (2025-08-07) | 3 | 3/15 | 0.5315 | 0.0035 | [Level 3 report](level_3/epistemic__gpt-5-2025-08-07/report.json.gz) |
+| GPT-5.6 Sol | 2 | 7/15 | 0.6631 | 0.1351 | [Level 2 report](level_2/epistemic__gpt-5.6-sol/report.json.gz) |
+| GPT-5.6 Sol | 3 | 11/15 | 0.9740 | 0.4460 | [Level 3 report](level_3/epistemic__gpt-5.6-sol/report.json.gz) |
+| GPT-6.1 Sol | 2 | 15/15 | 1.0000 | 1.0000 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
+| GPT-6.1 Sol | 3 | 15/15 | 1.0000 | 1.0000 | [Level 3 report](level_3/epistemic__gpt-6.1-sol/report.json.gz) |
 
 ## AI Scientist and Denario
 

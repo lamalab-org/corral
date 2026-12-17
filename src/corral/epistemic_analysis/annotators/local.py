@@ -101,6 +101,7 @@ class ProviderConfig:
     base_url: str = ""
     api_key_env: str = ""
     extra_body: dict = field(default_factory=dict)
+    recovery_model: str = ""
 
     def __post_init__(self):
         # Existing frozen profiles remain readable; the client is model-agnostic.
@@ -275,7 +276,15 @@ def graph_provider_config(extraction, overrides, *, profile=None):
 def create_provider(config, **kwargs):
     if config.provider == "knowline":
         return KnowLineClient(config, **kwargs)
-    return OpenAIClient(config, choices=True, **kwargs)
+    return _chat_provider(config, choices=True, **kwargs)
+
+
+def _chat_provider(config, **kwargs):
+    if config.recovery_model:
+        from .openrouter import OpenRouterReviewerClient
+
+        return OpenRouterReviewerClient(config, **kwargs)
+    return OpenAIClient(config, **kwargs)
 
 
 class Provider:
@@ -1149,7 +1158,7 @@ class LocalAnnotator:
 
     def _build_explanation_provider(self, config: ProviderConfig) -> OpenAIClient:
         relay = self._relay_options(config)
-        return OpenAIClient(config, **relay) if relay else OpenAIClient(config)
+        return _chat_provider(config, **relay)
 
     async def _pooled_provider(self, role, configs, factory, session_key=None):
         pools = self._provider_pools.setdefault(asyncio.get_running_loop(), {})

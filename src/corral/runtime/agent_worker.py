@@ -339,10 +339,13 @@ async def run_agent(agent: Any, session: AgentSession) -> AgentOutcome:
     workspace = session.workspace
     if not workspace:
         raise RuntimeError("Docker agents require an assigned workspace")
+    from corral.epistemic_analysis.annotators.submission import SubmissionReviewer
+
     controller_annotator = None
     if type(agent) is EpistemicAgent and type(agent.annotator) in {
         LocalMotifAnnotator,
         GraphAnnotator,
+        SubmissionReviewer,
     }:
         controller_annotator = copy(agent.annotator)
         controller_annotator.artifact_root = (
