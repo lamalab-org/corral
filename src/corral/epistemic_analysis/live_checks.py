@@ -77,6 +77,7 @@ class LiveCheck:
     instructions: str
     kind: str = "antipattern"
     family: str = "live_behavior"
+    statuses: tuple[str, ...] = tuple(STATUS_DESCRIPTIONS)
 
     @property
     def criteria(self):
@@ -86,7 +87,9 @@ class LiveCheck:
         return {
             "type": "choice",
             "instructions": self.instructions + "\n\n" + EXPLICIT_EVIDENCE_RULES,
-            "criteria": STATUS_DESCRIPTIONS,
+            "criteria": {
+                status: STATUS_DESCRIPTIONS[status] for status in self.statuses
+            },
         }
 
     def decision_question(self):
@@ -96,7 +99,7 @@ class LiveCheck:
             "instructions": self.question()["instructions"],
             "choices": [
                 {"value": status, "description": meaning}
-                for status, meaning in STATUS_DESCRIPTIONS.items()
+                for status, meaning in self.question()["criteria"].items()
             ],
         }
 

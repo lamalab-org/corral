@@ -325,11 +325,19 @@ def _postprocess_observation_nodes(
             if t not in obs_covered:
                 context = current_context()
                 if context and context.view.mappings[t]["omitted_chars"]:
-                    n = {
-                        **n,
-                        "text": normalize_whitespace(messages[t]["content"]),
-                        "support": message_support(messages, t),
-                    }
+                    content = messages[t]["content"]
+                    support = message_support(messages, t)
+                    # Preserve a fallback observation from a previous incremental pass.
+                    if not (
+                        ntype == "E"
+                        and n.get("text") == normalize_whitespace(content[:200])
+                        and n.get("support") == support
+                    ):
+                        n = {
+                            **n,
+                            "text": normalize_whitespace(content),
+                            "support": support,
+                        }
                 # Keep first node but ensure correct type
                 target_type = "E"
                 if ntype != target_type:

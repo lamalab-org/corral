@@ -1,6 +1,6 @@
 # Corral MD reports: corral-mini v2
 
-36 runs (18 agent/model pairs × levels 1 and 2), k = 5, 540 trials: Claude,
+The original benchmark covers 36 runs (18 agent/model pairs × levels 1 and 2), k = 5, 540 trials: Claude,
 OpenAI and Kimi models, each with its native agent (Claude Code, Codex or
 OpenHands) and ReAct. These replace the corral-mini v1 reports (#469). Layout,
 names and index columns follow [`../../README.md`](../../README.md). The
@@ -261,31 +261,19 @@ scored 0 (`merge_trial_reports.py --unscored-as-failure`) and listed in
 
 ## Epistemic Agent
 
-Claude Opus 5.5 passed 23 of 30 trials with the tool-calling backbone.
-Simulations and independent scoring ran in local Docker containers.
+Each model ran five trials on each of three tasks per level with detailed feedback. The Claude runs used incremental Gemma annotations, KnowLine submission decisions, and a 50-iteration limit. The GPT runs used incremental graph annotation and stored their traces locally.
 
-| Level | Passed | Pass@5 | Pass^5 | Report |
-|---|---:|---:|---:|---|
-| 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__claude-opus-5-5/report.json.gz) |
-| 2 | 8/15 | 0.6665 | 0.2185 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
-
-The scorer recovered five Level 1 results from saved checkpoints after a
-Docker mount error. The watcher flagged one provider refusal, and that trial
-later submitted and passed. [Level 1 provenance](level_1/epistemic__claude-opus-5-5/provenance.json)
-
-### GPT-6.1 Sol
-
-GPT-6.1 Sol passed 20 of 30 trials with the tool-calling backbone and medium
-reasoning. All trials submitted and were scored. The watcher recorded zero
-refusals.
-
-| Level | Passed | Pass@5 | Pass^5 | Report |
-|---|---:|---:|---:|---|
-| 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__gpt-6.1-sol/report.json.gz) |
-| 2 | 5/15 | 0.3333 | 0.3333 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
-
-Both detailed-feedback Level 2 reports use fresh replacements for the five `level_2_task_1` trials after the Materials Project lookup was repaired. The ten retries recorded zero refusal flags.
-
-## Epistemic Agent with neutral feedback
-
-The [neutral-feedback ablation](../../ablations/mini-v2/epistemic-neutral/corral_md/README.md) includes GPT-6.1 Sol (20/30 passed) and Claude Opus 5.5 (18/30 passed). The collection README records refusal counts by model and level.
+| Model | Level | Passed | Pass@5 | Pass^5 | Report |
+|---|---:|---:|---:|---:|---|
+| Claude Opus 4.5 | 1 | 4/15 | 0.5540 | 0.0260 | [Level 1 report](level_1/epistemic__claude-opus-4-5-20251101/report.json.gz) |
+| Claude Opus 4.5 | 2 | 1/15 | 0.2241 | 0.0001 | [Level 2 report](level_2/epistemic__claude-opus-4-5-20251101/report.json.gz) |
+| Claude Opus 4.7 | 1 | 11/15 | 0.8908 | 0.6668 | [Level 1 report](level_1/epistemic__claude-opus-4-7/report.json.gz) |
+| Claude Opus 4.7 | 2 | 4/15 | 0.3332 | 0.1092 | [Level 2 report](level_2/epistemic__claude-opus-4-7/report.json.gz) |
+| Claude Opus 5.5 | 1 | 10/15 | 0.6667 | 0.6667 | [Level 1 report](level_1/epistemic__claude-opus-5-5/report.json.gz) |
+| Claude Opus 5.5 | 2 | 5/15 | 0.5573 | 0.1093 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
+| GPT-5 (2025-08-07) | 1 | 11/15 | 0.9740 | 0.4460 | [Level 1 report](level_1/epistemic__gpt-5-2025-08-07/report.json.gz) |
+| GPT-5 (2025-08-07) | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__gpt-5-2025-08-07/report.json.gz) |
+| GPT-5.6 Sol | 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__gpt-5.6-sol/report.json.gz) |
+| GPT-5.6 Sol | 2 | 6/15 | 0.6406 | 0.1126 | [Level 2 report](level_2/epistemic__gpt-5.6-sol/report.json.gz) |
+| GPT-6.1 Sol | 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__gpt-6.1-sol/report.json.gz) |
+| GPT-6.1 Sol | 2 | 2/15 | 0.3074 | 0.0034 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
