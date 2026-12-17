@@ -2260,6 +2260,55 @@ def environment_probe() -> str:
     return initial + "\n" + "\n".join(os.environ)
 
 
+def test_managed_retro_profile_is_private_to_denario_code(workspace, monkeypatch):
+    import asyncio
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    pytest.importorskip("autogen.coding")
+    pytest.importorskip("retrosynthesis.catalog_profile")
+    from corral.agents.session import AgentSession
+
+    monkeypatch.setenv("RETRO_DB_SERVICE", "retro")
+    monkeypatch.setenv("RETRO_DB_HOST", "corral-retro-db")
+    monkeypatch.setenv("RETRO_DB_USER", "retro_reader")
+    monkeypatch.setenv("RETRO_DB_NAME", "reactions_production_db")
+    monkeypatch.setenv("RETRO_DB_PORT", "5432")
+    monkeypatch.setenv("RETRO_DB_PASSWORD", "test-reader-password")
+    code = """
+import configparser
+import os
+from pathlib import Path
+
+assert os.geteuid() != 0
+assert "RETRO_DB_PASSWORD" not in os.environ
+profile = Path(os.environ["PGSERVICEFILE"])
+config = configparser.ConfigParser(interpolation=None)
+config.read(profile)
+assert config["retro"]["user"] == "retro_reader"
+for path in (profile, Path(config["retro"]["passfile"])):
+    assert not path.resolve().is_relative_to("/workspace")
+    assert path.stat().st_mode & 0o777 == 0o600
+print("profile ready")
+"""
+    session = SimpleNamespace(native_tool_workspace=workspace)
+    arguments = {
+        "blocks": [{"code": code, "language": "python"}],
+        "work_dir": ".",
+        "timeout": 60,
+        "execution_policies": {"python": True},
+    }
+    result = asyncio.run(
+        AgentSession.execute_denario_code(session, arguments=arguments)
+    )
+    assert result["exit_code"] == 0
+    assert "profile ready" in result["output"]
+    assert not list(Path(workspace).rglob(".pg*"))
+    seen = permissions.run_worker("tool", (environment_probe, {}), workspace)["content"]
+    assert "PGSERVICEFILE" not in seen
+    assert "test-reader-password" not in seen
+
+
 def test_a_worker_cannot_read_controller_secrets_from_its_initial_environment(
     workspace, monkeypatch
 ):

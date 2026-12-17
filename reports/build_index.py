@@ -17,7 +17,8 @@ executions have been consolidated into one session. Its optional
 ``langfuse_trace_ids`` mapping records replacement trace IDs by execution ID,
 and ``langfuse_session_ids`` records the session of executions that belong to
 another session than the run's (for example trials reused from an earlier run).
-Set ``langfuse_links_available`` to false to keep trace IDs without adding URLs.
+Set ``langfuse_project_id`` for a run recorded in another project, or
+``langfuse_links_available`` to false to keep trace IDs without adding URLs.
 Legacy trace IDs may also be recorded in an adjacent ``langfuse-overrides.json``.
 
 Usage:
@@ -128,12 +129,16 @@ def trace_id(execution_id: str) -> str:
     return hashlib.sha256(f"corral:{execution_id}".encode()).hexdigest()[:32]
 
 
-def trace_url(tid: str) -> str:
-    return f"{LANGFUSE_HOST}/project/{LANGFUSE_PROJECT_ID}/traces/{tid}"
+def trace_url(tid: str, project_id: str | None = LANGFUSE_PROJECT_ID) -> str:
+    if project_id is None:
+        return ""
+    return f"{LANGFUSE_HOST}/project/{project_id}/traces/{tid}"
 
 
-def session_url(session_id: str) -> str:
-    return f"{LANGFUSE_HOST}/project/{LANGFUSE_PROJECT_ID}/sessions/{session_id}"
+def session_url(session_id: str, project_id: str | None = LANGFUSE_PROJECT_ID) -> str:
+    if project_id is None:
+        return ""
+    return f"{LANGFUSE_HOST}/project/{project_id}/sessions/{session_id}"
 
 
 def session_id(execution_id: str, run_id: str) -> str:
@@ -172,8 +177,8 @@ def trace_overrides(report: Path, execution_ids: set[str]) -> dict[str, str]:
 
 def langfuse_overrides(
     report: Path, execution_ids: set[str]
-) -> tuple[str | None, dict[str, str], dict[str, str], bool]:
-    """Combine publication metadata with legacy trace overrides."""
+) -> tuple[str | None, dict[str, str], dict[str, str], str | None]:
+    """Resolve session and trace overrides, with no project for unlinked runs."""
     metadata_path = report.with_name("run-metadata.json")
     publication = (
         json.loads(metadata_path.read_text()) if metadata_path.exists() else {}
@@ -181,6 +186,13 @@ def langfuse_overrides(
     links_available = publication.get("langfuse_links_available", True)
     if not isinstance(links_available, bool):
         raise ValueError(f"{metadata_path}: langfuse_links_available must be a boolean")
+    project_id = publication.get("langfuse_project_id", LANGFUSE_PROJECT_ID)
+    if not isinstance(project_id, str) or not re.fullmatch(
+        r"[\w-]+", project_id, re.ASCII
+    ):
+        raise ValueError(f"{metadata_path}: invalid langfuse_project_id")
+    if not links_available:
+        project_id = None
     session_override = publication.get("langfuse_session_id")
     if session_override is not None and (
         not isinstance(session_override, str) or not session_override.strip()
@@ -213,7 +225,7 @@ def langfuse_overrides(
         )
     overrides = trace_overrides(report, execution_ids)
     overrides.update(publication_traces)
-    return session_override, overrides, publication_sessions, links_available
+    return session_override, overrides, publication_sessions, project_id
 
 
 def index_run(env_dir: Path, report: Path, env: str) -> tuple[dict, list[dict]]:
@@ -228,7 +240,7 @@ def index_run(env_dir: Path, report: Path, env: str) -> tuple[dict, list[dict]]:
     k = int(meta["benchmark"]["trials_per_task"])
     metrics = data["metrics"]
     rel = report.relative_to(env_dir).as_posix()
-    session_override, overrides, trial_sessions, links_available = langfuse_overrides(
+    session_override, overrides, trial_sessions, project_id = langfuse_overrides(
         report,
         {
             t["trial_id"]
@@ -272,7 +284,7 @@ def index_run(env_dir: Path, report: Path, env: str) -> tuple[dict, list[dict]]:
                     "tool_calls": usage.get("tool_calls", ""),
                     "langfuse_session_id": session,
                     "langfuse_trace_id": tid,
-                    "langfuse_trace_url": trace_url(tid) if links_available else "",
+                    "langfuse_trace_url": trace_url(tid, project_id),
                     "report_file": rel,
                 }
             )
@@ -303,9 +315,7 @@ def index_run(env_dir: Path, report: Path, env: str) -> tuple[dict, list[dict]]:
         "generated_at": data.get("generated_at", ""),
         "report_file": rel,
         "report_sha256": hashlib.sha256(raw).hexdigest(),
-        "langfuse_session_url": session_url(session_override or run_id)
-        if links_available
-        else "",
+        "langfuse_session_url": session_url(session_override or run_id, project_id),
     }
     return run, trials
 

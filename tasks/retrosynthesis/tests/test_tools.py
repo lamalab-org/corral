@@ -62,11 +62,21 @@ def test_reaction_catalog_tools_run_in_the_controller():
 
     tools = create_tools()
     for name in (
-        "search_template_catalog_by_criteria",
-        "get_template",
         "apply_template",
         "verify_step",
         "verify_route",
-        "check_smiles_reaction_template_matching",
     ):
         assert tools[name].trusted, name
+
+
+def test_all_shipped_tasks_request_registered_tools():
+    import json
+    from pathlib import Path
+    from retrosynthesis.tools import create_tools
+
+    tools = create_tools()
+    for path in (Path(__file__).parents[1] / "environments").glob(
+        "level_*/*_json/*.json"
+    ):
+        for task in json.loads(path.read_text()):
+            assert set(task["tools"]) <= tools.keys(), task["id"]

@@ -6,12 +6,11 @@ import os
 from pathlib import Path
 from time import perf_counter
 
+from retrosynthesis.catalog_profile import CATALOG_SERVICE, install_unconfined_profile
 from retrosynthesis.checks import check_database
+from retrosynthesis.config import get_db_config
 from retrosynthesis.score import (
-    check_apply_template,
-    check_list_molecules,
     check_reactants,
-    check_template,
     score_final,
     score_final_without_price,
 )
@@ -20,18 +19,16 @@ from retrosynthesis.tools import create_tools
 from corral.core.environment import Environment, Toolset, build_environments
 from corral.core.resources import declare_file_resource
 from corral.core.state import ExecutionState
-from corral.core.task import InputRef, TaskDefinition, with_fixed_inputs
+from corral.core.task import TaskDefinition, with_fixed_inputs
 from corral.report.logging import event, exception_fields
+from corral.runtime import permissions
 
 BASE_WORK_DIR = os.environ.get("CORRAL_WORK_DIR", "CORRAL_WORK_DIR/rethrosynthesis")
 
 SCORING_FUNCTIONS = {
     "score_final": score_final,
     "check_reactants": check_reactants,
-    "check_template": check_template,
-    "check_apply_template": check_apply_template,
     "score_final_without_price": score_final_without_price,
-    "check_list_molecules": check_list_molecules,
 }
 
 
@@ -50,27 +47,23 @@ def load_tasks_from_json(
             task_id = task["id"]
             initial_input = task.get("initial_inputs", {})
             initial_input["work_dir"] = work_dir
-            input_from_tasks = task.get("input", {}).get("input_from_task", [])
-            if not isinstance(input_from_tasks, list):
-                input_from_tasks = []
-
             raw_target = task["output"][0]["target"]
-            scoring_target = (
-                sorted(set(input_from_tasks))
-                if raw_target == "input_from_task"
-                else raw_target
-            )
+            scoring_name = task["scoring_function"]
             tasks[task_id] = TaskDefinition(
                 name=task["name"],
                 description=task["input"]["prompt"],
                 tools=task.get("tools", []),
                 scoring_fn=with_fixed_inputs(
-                    SCORING_FUNCTIONS[str(task["scoring_function"])],
-                    target=scoring_target,
+                    SCORING_FUNCTIONS[scoring_name],
+                    target=raw_target,
+                ),
+                scorer_version=(
+                    "retrosynthesis-prescribed-route-v4"
+                    if scoring_name in {"check_reactants", "score_final_without_price"}
+                    else "retrosynthesis-route-v2"
                 ),
                 scoring_inputs=raw_target,
                 submission_format=task.get("submission_format", ""),
-                input_map={dep: InputRef(dep) for dep in input_from_tasks},
                 initial_input=initial_input,
                 prompt_fn=_retro_prompt,
                 resolve_answer=False,
@@ -78,38 +71,32 @@ def load_tasks_from_json(
     return tasks
 
 
-def _retro_prompt(env: Environment, state: ExecutionState) -> str:
-    """Task prompt that echoes each dependency's question and answer."""
+def _retro_prompt(env: Environment, _state: ExecutionState) -> str:
+    """Render task instructions and connection details for terminal users."""
     task = env.current_task
+    catalog = ""
+    if "terminal" in env.tools:
+        db = get_db_config()
+        catalog = (
+            f"The terminal can query the PostgreSQL reaction catalog at "
+            f"{db['host']}:{db['port']} (database {db['database']}).\n\n"
+        )
+        if os.environ.get("RETRO_DB_SERVICE") == CATALOG_SERVICE:
+            catalog += (
+                "The terminal has a read-only PostgreSQL profile in "
+                "`.pg_service.conf` at `$PGSERVICEFILE`. Run SQL directly with psql.\n"
+                "```sh\npsql -X -w \"service=retro\" -c 'SELECT current_user;'\n```\n"
+                "You can also connect in Python.\n"
+                "```python\nimport psycopg2\n"
+                'conn = psycopg2.connect("service=retro")\n```\n'
+                "Authentication is preconfigured. Do not print or copy the password file.\n\n"
+            )
     prompt = (
         f"{task.description}\n\n"
+        f"{catalog}"
         "Please return your answer in this format so I can use it directly:\n"
         f"{task.submission_format}\n\n"
     )
-
-    if task.input_map:
-        event(
-            "DEBUG",
-            "environment.dependencies_resolved",
-            subsystem="runtime",
-            benchmark="retrosynthesis",
-            task_id=env.task_id,
-            dependencies=sorted(task.dependencies()),
-        )
-        prompt += "Here are the results from the earlier work:\n"
-
-        # Display resolved inputs from dependencies
-        resolved = env.resolve_inputs(state)
-        for input_name, ref in task.input_map.items():
-            dep_prompt = env.group_tasks[ref.task_id].description
-            prompt += f"For '{dep_prompt}' ({ref.task_id}), the result was: {resolved[input_name]}\n"
-
-    # Display initial input data
-    if task.initial_input:
-        prompt += "\nI also have these inputs:\n"
-        for key, value in task.initial_input.items():
-            if key != "work_dir":
-                prompt += f"- {key}: {value}\n"
 
     event(
         "DEBUG",
@@ -125,11 +112,18 @@ def _retro_prompt(env: Environment, state: ExecutionState) -> str:
 def create_rethrosynthesis_environments(
     work_dir: str = BASE_WORK_DIR,
     subtask_level: bool = False,
-    level: int = 1,
+    level: int = 2,
 ) -> dict[str, Environment]:
     """Create environments for the rethrosynthesis benchmark tasks."""
     started = perf_counter()
-    name = "rethrosynthesis" if not subtask_level else "rethrosynthesis_subtasks"
+    if subtask_level:
+        raise ValueError("Retrosynthesis provides full-route tasks at levels 2 and 3.")
+    if (
+        permissions.guardrails_disabled()
+        and os.environ.get("RETRO_DB_SERVICE") == CATALOG_SERVICE
+    ):
+        install_unconfined_profile()
+    name = "rethrosynthesis"
     event(
         "INFO",
         "environment.started",
@@ -137,20 +131,7 @@ def create_rethrosynthesis_environments(
         benchmark=name,
         operation="create",
     )
-    if subtask_level:
-        json_path = (
-            Path(__file__).parent.parent
-            / "environments"
-            / f"level_{level}"
-            / "subtasks_json"
-        )
-    else:
-        json_path = (
-            Path(__file__).parent.parent
-            / "environments"
-            / f"level_{level}"
-            / "tasks_json"
-        )
+    json_path = Path(__file__).parent.parent / "environments" / f"level_{level}" / "tasks_json"
     event(
         "DEBUG",
         "environment.tasks_loading",
@@ -175,7 +156,7 @@ def create_rethrosynthesis_environments(
             name=name,
             toolset=Toolset(
                 pool=tool_pool,
-                common={} if subtask_level else tool_pool,
+                common=tool_pool,
                 workspace_factory=None,
             ),
             file_resources={"buyables_database": buyables_resource},
@@ -213,15 +194,9 @@ if __name__ == "__main__":
     parser.add_argument(
         "--level",
         type=int,
-        default=1,
-        help="Level of the environment (1,2, or 3)",
-    )
-
-    parser.add_argument(
-        "--subtask_level",
-        type=bool,
-        default=False,
-        help="Whether to use subtask level",
+        default=2,
+        choices=(2, 3),
+        help="Retrosynthesis benchmark level",
     )
     args = parser.parse_args()
 
@@ -260,7 +235,7 @@ if __name__ == "__main__":
 
     # Create all environments with file system tools
     environments = create_rethrosynthesis_environments(
-        work_dir=BASE_WORK_DIR, subtask_level=args.subtask_level, level=args.level
+        work_dir=BASE_WORK_DIR, level=args.level
     )
 
     for env_id, env in environments.items():

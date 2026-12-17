@@ -211,6 +211,58 @@ def test_ablation_report_can_be_scanned_without_csv_index(
     assert row["run_id"] == "ablation-run"
 
 
+def test_raw_rerun_report_can_be_scanned_without_csv_index(tmp_path, monkeypatch):
+    report = tmp_path / "afm/reruns-review/review-set/review-run/report.json"
+    report.parent.mkdir(parents=True)
+    report.write_text(
+        json.dumps(
+            {
+                "metadata": {
+                    "benchmark_run_id": "review-run",
+                    "environment": {
+                        "by_task": {"task": {"runtime": {"options": {"level": 2}}}}
+                    },
+                    "agent": {"by_task": {"task": {"id": "react"}}},
+                    "model": {
+                        "by_task": {"task": "openrouter/moonshotai/kimi-k3.1-pro"}
+                    },
+                },
+                "task_results": {
+                    "task": {
+                        "trials": [
+                            {
+                                "trial_id": "execution",
+                                "success": False,
+                                "error_message": "Too Many Requests",
+                                "token_usage": {"llm_calls": 1},
+                            }
+                        ]
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    output = tmp_path / "findings.csv"
+    monkeypatch.setattr(infra, "REPORTS_DIR", tmp_path)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["find_infra_failures.py", "--csv", str(output), "--report", str(report)],
+    )
+
+    assert infra.main() == 0
+    with output.open(newline="") as source:
+        (row,) = csv.DictReader(source)
+    assert row["category"] == "rate_limit"
+    assert row["environment"] == "afm/reruns-review/review-set"
+    assert (row["level"], row["agent"], row["model"]) == (
+        "2",
+        "react",
+        "openrouter/moonshotai/kimi-k3.1-pro",
+    )
+    assert (row["run_id"], row["execution_id"]) == ("review-run", "execution")
+
+
 def test_codex_model_call_budget_is_an_agent_limit():
     trial = {
         "error_message": "Codex exhausted its 50 model-call budget",
