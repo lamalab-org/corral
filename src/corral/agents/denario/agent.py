@@ -17,6 +17,7 @@ import httpx
 from corral.agents._transcript import event_clock
 from corral.agents.base_agent import BaseAgent, _UsageAccumulator
 from corral.agents.denario._executor import stop_worker
+from corral.agents.denario._recovery import recovery_config
 from corral.agents.denario._workflow import completed_context
 from corral.agents.schema import AgentOutcome
 from corral.agents.session import AgentSessionCapabilities
@@ -34,7 +35,14 @@ if TYPE_CHECKING:
 # never expose the controller package or private environment implementations.
 _WORKER_FILES = {
     name: Path(__file__).with_name(name).read_text(encoding="utf-8")
-    for name in ("_worker.py", "_bridge.py", "_responses.py", "_workflow.py")
+    for name in (
+        "_worker.py",
+        "_bridge.py",
+        "_responses.py",
+        "_workflow.py",
+        "_anthropic.py",
+        "_recovery.py",
+    )
 }
 
 
@@ -67,6 +75,8 @@ class DenarioAgent(BaseAgent):
         wall_clock_timeout_s: float | None = None,
         openrouter_zdr: bool = False,
         openrouter_provider: dict[str, Any] | None = None,
+        anthropic_prompt_caching: bool = False,
+        denario_recovery: dict[str, Any] | None = None,
         hooks=None,
         **kwargs: Any,
     ) -> None:
@@ -88,6 +98,10 @@ class DenarioAgent(BaseAgent):
             raise TypeError("openrouter_provider must be an object")
         if provider != "openrouter" and (openrouter_zdr or openrouter_provider):
             raise ValueError("OpenRouter routing settings require an openrouter/ model")
+        if not isinstance(anthropic_prompt_caching, bool):
+            raise TypeError("anthropic_prompt_caching must be a boolean")
+        if anthropic_prompt_caching and provider != "anthropic":
+            raise ValueError("anthropic_prompt_caching requires direct Anthropic")
         if denario_model is not None and denario_model != native_model:
             raise ValueError(
                 "denario_model must match --model; the native workflow uses "
@@ -128,6 +142,10 @@ class DenarioAgent(BaseAgent):
         )
         self.denario_model = native_model
         self.provider = provider
+        self.anthropic_prompt_caching = anthropic_prompt_caching
+        if denario_recovery is not None and not isinstance(denario_recovery, dict):
+            raise TypeError("denario_recovery must be a mapping")
+        self.denario_recovery = denario_recovery
         self.openrouter_zdr = openrouter_zdr
         self.openrouter_provider = dict(openrouter_provider or {})
         self.denario_iterations = denario_iterations
@@ -149,7 +167,15 @@ class DenarioAgent(BaseAgent):
 
     async def _request_model(self, endpoint: str, request: dict) -> dict:
         """Authenticate upstream in the Corral adapter after admitting the request."""
-        if endpoint not in {"chat/completions", "responses"}:
+        if self.anthropic_prompt_caching:
+            if (
+                endpoint != "messages"
+                or request.get("model") != self.denario_model
+                or not request.get("messages")
+                or request.get("cache_control") not in (None, {"type": "ephemeral"})
+            ):
+                raise ValueError("Expected the configured Claude Messages request")
+        elif endpoint not in {"chat/completions", "responses"}:
             raise ValueError("Unknown Denario model endpoint")
         default_url = {
             "openai": "https://api.openai.com/v1",
@@ -162,6 +188,8 @@ class DenarioAgent(BaseAgent):
         )
         api_key = os.environ.get(f"{prefix}_API_KEY", "")
         headers = {"Authorization": f"Bearer {api_key}"}
+        if self.anthropic_prompt_caching:
+            headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
         if self.provider == "anthropic" and os.environ.get("ANTHROPIC_WORKSPACE_ID"):
             headers["anthropic-workspace-id"] = os.environ["ANTHROPIC_WORKSPACE_ID"]
         try:
@@ -186,6 +214,12 @@ class DenarioAgent(BaseAgent):
             "denario_iterations": self.denario_iterations,
             "usage_scope": "all_native_model_requests",
         }
+        if self.anthropic_prompt_caching:
+            metadata.update(
+                anthropic_prompt_caching=True,
+                cache_read_input_tokens=0,
+                cache_creation_input_tokens=0,
+            )
 
         def outcome(status, error=None):
             if session.submission is not None:
@@ -208,10 +242,11 @@ class DenarioAgent(BaseAgent):
                 "harness_failure",
                 "Native Denario requires a trial workspace.",
             )
-        if session.get_agent_state("denario"):
+        saved = session.get_agent_state("denario")
+        if saved and self.denario_recovery is None:
             return outcome(
                 "harness_failure",
-                "An existing Denario run cannot be restarted safely: native checkpoint resume is not supported. Start a new trial to avoid replaying experiments.",
+                "Provide a validated denario_recovery step checkpoint to avoid replaying experiments.",
             )
 
         # Denario owns its role prompts. Supply the environment's task text
@@ -222,16 +257,40 @@ class DenarioAgent(BaseAgent):
                 "harness_failure",
                 "Native Denario requires a text task description; multimodal task prompts are not supported.",
             )
-        workspace = Path(workspace).resolve()
-        project = workspace / f"denario-{uuid4().hex}"
-        project.mkdir(parents=True)
+        workspace = await asyncio.to_thread(Path(workspace).resolve)
+        limit = session.iteration_limit
+        replay = None
+        if self.denario_recovery is not None:
+            spec = self.denario_recovery
+            if not saved or any(
+                saved.get(key) != value
+                for key, value in metadata.items()
+                if key
+                in {"provider", "denario_model", "denario_iterations", "denario_mode"}
+            ):
+                return outcome(
+                    "harness_failure", "Missing or incompatible Denario checkpoint"
+                )
+            try:
+                project, replay = await asyncio.to_thread(
+                    recovery_config, workspace, saved, session.messages, spec
+                )
+            except (KeyError, ValueError, TypeError, OSError) as exc:
+                return outcome("harness_failure", f"Invalid Denario recovery: {exc}")
+            limit = min(limit, spec["call_limit"] - spec["prior_calls"])
+            metadata.update(denario_recovery=spec, new_call_limit=limit)
+        else:
+            project = workspace / f"denario-{uuid4().hex}"
+            project.mkdir(parents=True)
         metadata["project_dir"] = str(project)
         config = {
             "project_dir": str(project),
+            "recovery": replay,
             "task": task,
             "tools": list(session.tools),
             "model": self.denario_model,
             "provider": self.provider,
+            "anthropic_prompt_caching": self.anthropic_prompt_caching,
             "openrouter_zdr": self.openrouter_zdr,
             "openrouter_provider": self.openrouter_provider,
             "model_settings": {**self.kwargs, "temperature": self.temperature},
@@ -284,7 +343,7 @@ class DenarioAgent(BaseAgent):
                 kind = event["kind"]
                 response: Any = None
                 if kind == "model_start":
-                    if usage.llm_calls >= session.iteration_limit:
+                    if usage.llm_calls >= limit:
                         await record_event(
                             {
                                 "type": "model_request_rejected",
@@ -325,6 +384,13 @@ class DenarioAgent(BaseAgent):
                     raw_usage = event.get("usage") or {}
                     usage.add(raw_usage, llm_calls=0)
                     message = dict(event["message"])
+                    if self.anthropic_prompt_caching:
+                        for key in (
+                            "cache_read_input_tokens",
+                            "cache_creation_input_tokens",
+                        ):
+                            metadata[key] += raw_usage.get(key, 0)
+                            message[key] = raw_usage.get(key, 0)
                     message["model_output"] = dict(event["message"])
                     if event.get("provider_response") is not None:
                         message["provider_response"] = event["provider_response"]
@@ -346,6 +412,17 @@ class DenarioAgent(BaseAgent):
                     )
                     message["content"] = message.get("content") or ""
                     await session.record_message(message, usage=raw_usage, llm_calls=0)
+                    if (
+                        self.provider == "anthropic"
+                        and event.get("is_error")
+                        and (
+                            "credit balance is too low" in message["content"].lower()
+                            or event.get("error_code") == "insufficient_credit"
+                        )
+                    ):
+                        return outcome(
+                            "agent_failure", "Anthropic credit balance is too low"
+                        )
                     if event.get("error_code") == "insufficient_quota":
                         return outcome(
                             "budget_exhausted",
@@ -474,7 +551,7 @@ class DenarioAgent(BaseAgent):
         async def drain_logs():
             assert process is not None
             assert process.stderr is not None
-            with (project / "denario-worker.log").open("wb") as log:
+            with (project / "denario-worker.log").open("ab") as log:
                 while chunk := await process.stderr.read(8192):
                     log.write(chunk)
                     log.flush()

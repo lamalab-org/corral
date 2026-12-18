@@ -5,6 +5,9 @@ set -eu
 # Keep network utilities identical across protected and ablation trials.
 apt-get update
 apt-get install -y --no-install-recommends curl wget git
+if [ "${CORRAL_TASK:-}" = "retrosynthesis" ]; then
+    apt-get install -y --no-install-recommends postgresql-client
+fi
 rm -rf /var/lib/apt/lists/*
 
 CORRAL_EXTRAS=${CORRAL_EXTRAS:-}

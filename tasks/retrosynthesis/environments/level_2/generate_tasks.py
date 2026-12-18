@@ -18,17 +18,18 @@ MOLECULES = [
     # make_10: https://patents.google.com/patent/WO2026086892A1/en
     "CC(F)(F)c1nc(Nc2ccccc2)c2c(OC(/C=C/S(C)(=O)=O)C3CC3)cccc2n1",
 ]
-TEMPLATES = [
-    ["1914384"],
-    ["1914385"],
-    ["1914386"],
-    ["1679747"],
-    ["29646", "1914389", "1914390", "149040", "1914391"],
-    ["1914393", "1914394", "1914395"],
-    ["324324", "1914396", "733"],
-    ["20810", "2895", "1914397", "1914398", "1914399", "74054"],
-    ["279", "178068", "401532", "91372", "127119", "1914400", "485553", "71001", "913", "32251", "140", "177", "809", "194171", "294717", "44599"],
-    ["1914402", "1745", "89471", "4324", "152", "2270", "13161", "408", "479", "1914401", "8515"],
+# Published identifiers are retained as task metadata.
+TASK_UUIDS = [
+    "725bacec-1b0a-496c-8fe2-b5487b9bd906",
+    "63ec3072-0b2e-4f5f-bf5d-6259ad72393a",
+    "04cca961-b460-4848-8807-d93ab2e70bdd",
+    "d76e2769-aeb1-4687-9796-d4bcfbee34ff",
+    "be016619-c387-4102-8ed4-ca36b0d567b4",
+    "cdee4f23-a939-42e1-838b-08931afeb98f",
+    "43c4d922-b605-452e-bdcd-92b2423b2447",
+    "795e9c5f-61ea-4868-9264-d64a3a4431f7",
+    "76fc96b1-93cc-5fb2-a4bc-6982d7d822be",
+    "3c8f8048-cb13-5571-936c-0c31a4f42bb3",
 ]
 HINTS = [
     "In a carbonyl-ene reaction, an alkene reacts with an allylic hydrogen and a carbonyl group to form a new carbon-carbon bondm. This reaction can take place between parts of the same molecule. The reaction typically requires a Lewis acid catalyst and proceeds via a concerted mechanism. The stereochemistry of the product is influenced by the geometry of the alkene and the carbonyl group. The result of the reaction is the formation of a new carbon-carbon bond and a new stereocenter at the site of the allylic hydrogen, in which one of the substituents is going to be a hydroxyl group. Additionally, the reaction involves the change in the order of a C=C bond to a C-C bond, and a C=O bond to a C-O bond. 'ketones' and 'C-C double bonds' are gone, while a 'aliphatic hydroxyl' and a 'five-membered rings' are formed. A Carbon-Carbon bond is formed.",
@@ -72,57 +73,274 @@ HINTS = [
     ),
 ]
 
-TARGETS = [
-    ["C/C(C1=CC=CC=C1)=C/CCCC(C(F)(F)F)=O"],
-    [
-        "[CH2:6]=[CH:7][CH:8]=[CH2:9]",
-        "[CH3:1][O:2][C:3](=[O:4])[C:5]1=[CH:10][C:11](=[O:12])[CH2:13]1",
-    ],
-    [
-        "O=[C:5]([C:3]([O:2][CH3:1])=[O:4])[CH2:6][CH2:7][c:8]1[cH:9][cH:10][cH:11][cH:12][cH:13]1",
-        "[CH:14]#[C:15][Si:16]([CH3:17])([CH3:18])[CH3:19]",
-    ],
-    [
-        "O=[C:2]([c:3]1[cH:4][cH:5][c:6]([O:7][CH3:8])[cH:9][cH:10]1)[c:11]1[cH:12][cH:13][c:14]([O:15][CH3:16])[cH:17][cH:18]1",
-        "[Li][CH2:1][Si](C)(C)C",
-    ],
-    [
-        "C[CH:16](P(=O)(OCC(F)(F)F)OCC(F)(F)F)[C:15]#[C:17][O:19][CH3:20]",
-        "[CH3:1][CH2:2][O:3][C:4](=[O:5])[CH2:6][C@H:7]1[CH2:8][C@H:9]([OH:10])[C@@H:11]([CH3:12])[C@@H:13]([CH:14]=[O:18])[O:21]1",
-    ],
-    ["O[CH:2]1[CH2:3][N:4]([CH2:5][c:6]2[cH:7][cH:8][cH:9][cH:10][cH:11]2)[CH2:12]1"],
-    [
-        "Cl[S:7](=[O:8])(=[O:9])[c:10]1[cH:11][cH:12][c:13]([CH:14]=[O:15])[cH:16][cH:17]1",
-        "[CH3:1][c:2]1[cH:3][cH:4][c:5]([NH2:6])[cH:18][cH:19]1",
-    ],
-    [
-        "O=[C:4]1[CH2:5][CH2:6][CH2:7]1",
-        "[O:1]=[C:2]([CH3:3])[c:17]1[c:9]([OH:8])[cH:10][cH:11][c:12]([N+:13](=[O:14])[O-:15])[cH:16]1",
-    ],
-    [
-        "Nc1c(C(=O)O)[nH]c(=O)[nH]c1=O",
-        "CC(=O)OC(C)=O",
-        "CN",
-        "O=P(Cl)(Cl)Cl",
-        "OB(O)c1ccc(Cl)cc1F",
-        "Brc1cn[nH]c1",
-        "BrCc1ccccc1",
-        "C=C(OCC)[Sn](CCCC)(CCCC)CCCC",
-        "O=C1CCC(=O)N1Br",
-        "OCCNCc1ccccc1",
-        "CC(C)(C)OC(=O)OC(=O)OC(C)(C)C",
-        "OB(O)C1CC1",
-    ],
-    [
-        "COc1cccc(N)c1C(=O)O",
-        "N",
-        "CCOC(=O)C(C)(F)F",
-        "CC(=O)OC(C)=O",
-        "O=S(Cl)Cl",
-        "Nc1ccccc1",
-        "CCOC(=O)C(Br)C1CC1",
+def step(product: str, template_id: int, *precursors: str | dict) -> dict:
+    """Build one reference disconnection, with nested steps for intermediates."""
+    return {
+        "type": "mol",
+        "smiles": product,
+        "children": [
+            {
+                "type": "reaction",
+                "template_id": template_id,
+                "children": [
+                    {"type": "mol", "smiles": child}
+                    if isinstance(child, str)
+                    else child
+                    for child in precursors
+                ],
+            }
+        ],
+    }
+
+
+# Tasks 1–8 follow the original guided routes. Task 8 includes the bromine
+# reagent emitted by template 1914398. Tasks 9–10 follow their patent routes.
+REFERENCE_ROUTES = [
+    # Task 1
+    step(
+        "C=C(c1ccccc1)[C@@H]1CCC[C@@]1(O)C(F)(F)F",
+        1914384,
+        "C/C(=C/CCCC(=O)C(F)(F)F)c1ccccc1",
+    ),
+    # Task 2
+    step(
+        "COC(=O)[C@]12CC=CC[C@H]1C(=O)C2",
+        1914385,
+        "C=CC=C",
+        "COC(=O)C1=CC(=O)C1",
+    ),
+    # Task 3
+    step(
+        "COC(=O)C1(/C=C/c2ccccc2)C=C1[Si](C)(C)C",
+        1914386,
+        "COC(=O)C(=O)CCc1ccccc1",
+        "C#C[Si](C)(C)C",
+    ),
+    # Task 4
+    step(
+        "C=C(c1ccc(OC)cc1)c1ccc(OC)cc1",
+        1679747,
+        "COc1ccc(C(=O)c2ccc(OC)cc2)cc1",
+        "[Li]C[Si](C)(C)C",
+    ),
+    # Task 5
+    step(
+        "C/C(=C/[C@H]1O[C@@H](C/C=C/C=C/C(=O)O)C[C@H](O)[C@H]1C)CO",
+        29646,
+        step(
+            "C/C(=C/[C@H]1O[C@@H](C/C=C/C=C/C(=O)O)C[C@H](O[Si](C)(C)C(C)(C)C)[C@H]1C)CO",
+            1914389,
+            "CCOC(=O)/C=C/CP(=O)(OCC)OCC",
+            step(
+                "C/C(=C/[C@H]1O[C@@H](CC=O)C[C@H](O[Si](C)(C)C(C)(C)C)[C@H]1C)CO",
+                1914390,
+                step(
+                    "CCOC(=O)C[C@H]1C[C@H](O[Si](C)(C)C(C)(C)C)[C@@H](C)[C@@H](/C=C(/C)C(=O)OC)O1",
+                    149040,
+                    step(
+                        "CCOC(=O)C[C@H]1C[C@H](O)[C@@H](C)[C@@H](/C=C(/C)C(=O)OC)O1",
+                        1914391,
+                        "COC#CC(C)P(=O)(OCC(F)(F)F)OCC(F)(F)F",
+                        "CCOC(=O)C[C@H]1C[C@H](O)[C@@H](C)[C@@H](C=O)O1",
+                    ),
+                    "CC(C)(C)[Si](C)(C)OS(=O)(=O)C(F)(F)F",
+                ),
+            ),
+        ),
+    ),
+    # Task 6
+    step(
+        "COc1cccc(NC(=O)c2nnn(Cc3ccc(CN4CC(F)C4)cc3)c2N)c1",
+        1914393,
+        step(
+            "FC1CN(Cc2ccc(CCl)cc2)C1",
+            1914394,
+            step(
+                "FC1CN(Cc2ccccc2)C1",
+                1914395,
+                "OC1CN(Cc2ccccc2)C1",
+            ),
+            "ClCCl",
+        ),
+        "COc1cccc(NC(=O)c2nn[nH]c2N)c1",
+    ),
+    # Task 7
+    step(
+        "Cc1ccc(NS(=O)(=O)c2ccc(/C=C/C(=O)Nc3ccccc3N)cc2)cc1",
+        324324,
+        "Nc1ccccc1N",
+        step(
+            "Cc1ccc(NS(=O)(=O)c2ccc(/C=C/C(=O)O)cc2)cc1",
+            1914396,
+            "O=C(O)CC(=O)O",
+            step(
+                "Cc1ccc(NS(=O)(=O)c2ccc(C=O)cc2)cc1",
+                733,
+                "O=Cc1ccc(S(=O)(=O)Cl)cc1",
+                "Cc1ccc(N)cc1",
+            ),
+        ),
+    ),
+    # Task 8
+    step(
+        "CC(C)(C)OC(=O)N1CCN(c2cc(NS(=O)(=O)c3ccccc3F)cc3c2OC2(CCC2)CC3)CC1",
+        20810,
+        "O=S(=O)(Cl)c1ccccc1F",
+        step(
+            "CC(C)(C)OC(=O)N1CCN(c2cc(N)cc3c2OC2(CCC2)CC3)CC1",
+            2895,
+            step(
+                "CC(C)(C)OC(=O)N1CCN(c2cc([N+](=O)[O-])cc3c2OC2(CCC2)CC3)CC1",
+                1914397,
+                "CC(C)(C)OC(=O)N1CCNCC1",
+                step(
+                    "O=[N+]([O-])c1cc(Br)c2c(c1)CCC1(CCC1)O2",
+                    1914398,
+                    step(
+                        "O=[N+]([O-])c1ccc2c(c1)CCC1(CCC1)O2",
+                        1914399,
+                        step(
+                            "O=C1CC2(CCC2)Oc2ccc([N+](=O)[O-])cc21",
+                            74054,
+                            "O=C1CCC1",
+                            "CC(=O)c1cc([N+](=O)[O-])ccc1O",
+                        ),
+                    ),
+                    "BrBr",
+                ),
+            ),
+        ),
+    ),
+    # Task 9
+    step(
+        "Cc1nc2c(-c3ccc(Cl)cc3F)nc(N3CCOC(c4cnn(C5CC5)c4)C3)nc2c(=O)n1C",
+        279,
+        step(
+            "Cc1nc2c(-c3ccc(Cl)cc3F)nc(Cl)nc2c(=O)n1C",
+            178068,
+            step(
+                "Cc1nc2c(Cl)nc(Cl)nc2c(=O)n1C",
+                401532,
+                step(
+                    "Cc1nc2c(=O)[nH]c(=O)[nH]c2c(=O)n1C",
+                    91372,
+                    "CN",
+                    step(
+                        "Cc1nc2c(=O)[nH]c(=O)[nH]c2c(=O)o1",
+                        127119,
+                        "CC(=O)OC(C)=O",
+                        "Nc1c(C(=O)O)[nH]c(=O)[nH]c1=O",
+                    ),
+                ),
+                "O=P(Cl)(Cl)Cl",
+            ),
+            "OB(O)c1ccc(Cl)cc1F",
+        ),
+        step(
+            "c1nn(C2CC2)cc1C1CNCCO1",
+            1914400,
+            step(
+                "CC(C)(C)OC(=O)N1CCOC(c2cnn(C3CC3)c2)C1",
+                485553,
+                step(
+                    "CC(C)(C)OC(=O)N1CCOC(c2cn[nH]c2)C1",
+                    71001,
+                    "CC(C)(C)OC(=O)OC(=O)OC(C)(C)C",
+                    step(
+                        "c1n[nH]cc1C1CNCCO1",
+                        913,
+                        step(
+                            "c1ccc(CN2CCOC(c3cn[nH]c3)C2)cc1",
+                            32251,
+                            step(
+                                "c1ccc(CN2CCOC(c3cnn(Cc4ccccc4)c3)C2)cc1",
+                                140,
+                                step(
+                                    "OCCN(Cc1ccccc1)CC(O)c1cnn(Cc2ccccc2)c1",
+                                    177,
+                                    step(
+                                        "O=C(CN(CCO)Cc1ccccc1)c1cnn(Cc2ccccc2)c1",
+                                        809,
+                                        step(
+                                            "O=C(CBr)c1cnn(Cc2ccccc2)c1",
+                                            194171,
+                                            step(
+                                                "C=C(OCC)c1cnn(Cc2ccccc2)c1",
+                                                294717,
+                                                step(
+                                                    "Brc1cnn(Cc2ccccc2)c1",
+                                                    44599,
+                                                    "BrCc1ccccc1",
+                                                    "Brc1cn[nH]c1",
+                                                ),
+                                                "C=C(OCC)[Sn](CCCC)(CCCC)CCCC",
+                                            ),
+                                            "O=C1CCC(=O)N1Br",
+                                        ),
+                                        "OCCNCc1ccccc1",
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+                "OB(O)C1CC1",
+            ),
+        ),
+    ),
+    # Task 10
+    step(
+        "CC(F)(F)c1nc(Nc2ccccc2)c2c(OC(/C=C/S(C)(=O)=O)C3CC3)cccc2n1",
+        1914402,
+        step(
+            "CC(F)(F)c1nc(Nc2ccccc2)c2c(OC(C=O)C3CC3)cccc2n1",
+            1745,
+            step(
+                "CC(F)(F)c1nc(Nc2ccccc2)c2c(OC(CO)C3CC3)cccc2n1",
+                89471,
+                step(
+                    "CCOC(=O)C(Oc1cccc2nc(C(C)(F)F)nc(Nc3ccccc3)c12)C1CC1",
+                    4324,
+                    step(
+                        "CC(F)(F)c1nc(Nc2ccccc2)c2c(O)cccc2n1",
+                        152,
+                        step(
+                            "CC(=O)Oc1cccc2nc(C(C)(F)F)nc(Nc3ccccc3)c12",
+                            2270,
+                            step(
+                                "CC(=O)Oc1cccc2nc(C(C)(F)F)nc(Cl)c12",
+                                13161,
+                                step(
+                                    "CC(=O)Oc1cccc2nc(C(C)(F)F)[nH]c(=O)c12",
+                                    408,
+                                    "CC(=O)OC(C)=O",
+                                    step(
+                                        "CC(F)(F)c1nc2cccc(O)c2c(=O)[nH]1",
+                                        479,
+                                        step(
+                                            "COc1cccc2nc(C(C)(F)F)[nH]c(=O)c12",
+                                            1914401,
+                                            "CCOC(=O)C(C)(F)F",
+                                            step(
+                                                "COc1cccc(N)c1C(N)=O",
+                                                8515,
+                                                "COc1cccc(N)c1C(=O)O",
+                                                "N",
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                                "O=S(Cl)Cl",
+                            ),
+                            "Nc1ccccc1",
+                        ),
+                    ),
+                    "CCOC(=O)C(Br)C1CC1",
+                ),
+            ),
+        ),
         "CCOP(=O)(CS(C)(=O)=O)OCC",
-    ],
+    ),
 ]
 
 
@@ -134,26 +352,25 @@ def main(tasks_path: Path | None = None):
             {
                 "id": f"make_{i+1}_lvl2",
                 "name": f"make_{i+1}_lvl2",
+                "uuid": TASK_UUIDS[i],
                 "keywords": ["chemistry", "synthesis", "retrosynthesis"],
                 "metrics": ["binary"],
                 "input": {
-                    "prompt": f"Propose a retrosynthesis route to synthesize the molecule with SMILES {molecule}. The route must have {len(TEMPLATES[i])} reactions.\n\nHere are some guidance to help you (the reactions are enumerated in the order that they must be applied): {HINTS[i]}. Note that each of the hint describes the forward reactions for each step (enumerated in the order that they should be applied), but you have to perform the retrosynthetic reactions.",
+                    "prompt": f"You are provided with a PostgreSQL database of organic reactions templates at `corral-retro-db:5432`, database `reactions_production_db`. Propose a retrosynthesis route to synthesize the molecule with SMILES {molecule}, using the templates from the database. Only routes using the templates from the database are valid. \n\nHere are some guidance to help you (the reactions are enumerated in the order that they must be applied): {HINTS[i]}. Only the reactions described in the hints should be used and in the same order. Note that each of the hint describes the forward reactions for each step (enumerated in the order that they should be applied), but you have to perform the retrosynthetic reactions.",
                     "input_from_task": False,
                     "input_for_task": False,
                 },
                 "output": [
                     {
                         "type": "integer",
-                        "target": TARGETS[i],
+                        "target": REFERENCE_ROUTES[i],
                         "threshold": None,
                     }
                 ],
                 "scoring_function": "check_reactants",
                 "submission_format": """Submit a JSON object representing the retrosynthesis route. It must follow the same JSON format as the next example: `{\n  "type": "mol",\n  "smiles": "CO",\n  "children": [\n    {\n      "type": "reaction",\n      "template_id": 1234,\n      "children": [\n        {\n          "type": "mol",\n          "smiles": "BrC"\n        },\n        {\n          "type": "mol",\n          "smiles": "[OH-]"\n        }\n      ]\n    }\n  ]\n}`.""",
                 "tools": [
-                    "check_smiles_reaction_template_matching",
-                    "search_template_catalog_by_criteria",
-                    "get_template",
+                    "get_qmol_similarity_guide",
                     "get_available_functional_groups",
                     "apply_template",
                     "verify_step",
@@ -167,8 +384,8 @@ def main(tasks_path: Path | None = None):
             }
         ]
         task_file = tasks_path / f"make_{i+1}.json"
-        with task_file.open("w") as f:
-            json.dump(task, f, indent=4)
+        task[0]["description"] = task[0]["input"]["prompt"]
+        task_file.write_text(json.dumps(task, indent=2) + "\n")
         logger.info(f"Generated task file: {task_file}")
 
 

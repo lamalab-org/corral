@@ -26,6 +26,7 @@ from psycopg2.extras import RealDictCursor, execute_batch, execute_values
 
 # Import your chemistry tools
 from rxnutils.chem.reaction import ChemicalReaction
+from template_identity import resolve_template_keys
 from tqdm import tqdm
 
 # Add parent directory to path to import config
@@ -34,7 +35,7 @@ from retrosynthesis.config import get_db_config, get_staging_db_config
 
 # Processing parameters
 BATCH_SIZE = 10000  # Rows per batch
-DERIVE_VERSION = "v1"  # Version tag for this run
+DERIVE_VERSION = "v2"  # Version tag for this run
 NUM_WORKERS = None  # Number of parallel workers for chemistry processing (None = use all available CPUs)
 
 # RDKit function names (adjust if your cartridge version differs)
@@ -598,6 +599,21 @@ def upsert_functional_group(cursor, fg_key: str) -> int:
     return cursor.fetchone()[0]
 
 
+def _reaction_insert_values(result, template_hash):
+    templates = result["templates"]
+    retro_smarts = templates["retro_smarts"]
+    product = templates.get("product_smiles")
+    reactant = templates.get("reactant_smiles")
+    return (
+        template_hash, retro_smarts, templates.get("canonical_smarts"),
+        result["mapped_rxn"], product, reactant, result.get("dataset"),
+        result.get("id_in_csv"), result["staging_id"],
+        retro_smarts, retro_smarts,  # Split the two sides for the query molecules.
+        product, product, reactant, reactant,  # NULL test and fingerprint input.
+        DERIVE_VERSION,
+    )
+
+
 def process_batch(
     production_conn: Any,
     batch: list[dict[str, Any]],
@@ -639,8 +655,7 @@ def process_batch(
         chemistry_results = [process_single_reaction_chemistry(row) for row in batch]
 
     # Phase 2: Prepare data for bulk insert from successful chemistry results
-    reactions_to_insert = []  # List of tuples for bulk insert
-    reaction_metadata = []  # Metadata for post-insert processing (bonds, FGs)
+    metadata_by_staging_id = {}
 
     for result in chemistry_results:
         stats["processed"] += 1
@@ -657,57 +672,26 @@ def process_batch(
             stats["skipped_error"] += 1
             continue
 
-        # Extract data from successful result
-        staging_id = result["staging_id"]
-        templates = result["templates"]
-        template_hash = templates["template_hash"]
-        bonds = result["bonds"]
-        fgs = result["fgs"]
+        metadata_by_staging_id[result["staging_id"]] = result
 
-        # Prepare values tuple for bulk insert into reactions table
-        # Each template gets ONE representative example (the first one encountered)
-        # IMPORTANT: SMARTS/SMILES are passed as parameters (not f-strings) to prevent SQL injection
-        # Note: Each CASE WHEN needs the value twice (once for NULL check, once for the function call)
-        reaction_values = (
-            template_hash,  # 1. template_hash
-            templates["retro_smarts"],  # 2. retro_smarts_template
-            templates.get("canonical_smarts"),  # 3. canonical_smarts_template
-            result["mapped_rxn"],  # 4. mapped_rxn (representative example)
-            templates.get("product_smiles"),  # 5. product_smiles
-            templates.get("reactant_smiles"),  # 6. reactant_smiles
-            result.get("dataset"),  # 7. dataset
-            result.get("id_in_csv"),  # 8. source_row_id
-            staging_id,  # 9. staging_id
-            templates["retro_smarts"],  # 10. retro_smarts for splitting to product side
-            templates[
-                "retro_smarts"
-            ],  # 11. retro_smarts for splitting to reactant side
-            templates.get(
-                "product_smiles"
-            ),  # 12. CASE WHEN check for product_pattern_fp
-            templates.get("product_smiles"),  # 13. rdkit_fp(mol_from_smiles(product))
-            templates.get(
-                "reactant_smiles"
-            ),  # 14. CASE WHEN check for reactant_pattern_fp
-            templates.get("reactant_smiles"),  # 15. rdkit_fp(mol_from_smiles(reactant))
-            DERIVE_VERSION,  # 16. derive_version
-        )
-
-        reactions_to_insert.append(reaction_values)
-        reaction_metadata.append(
-            {
-                "template_hash": template_hash,
-                "staging_id": staging_id,
-                "bonds": bonds,
-                "fgs": fgs,
-            }
-        )
-
+    sources = []
+    inserted_ids = set()
     # Phase 3: Bulk insert unique templates into reactions table
     # Note: RDKit errors (qmol_from_smarts, pattern_fp) are caught by PostgreSQL
     # and will cause the entire batch to fail.
-    if reactions_to_insert:
+    if metadata_by_staging_id:
         try:
+            templates = (result["templates"] for result in metadata_by_staging_id.values())
+            keys = resolve_template_keys(
+                prod_cursor, ((t["template_hash"], t["retro_smarts"]) for t in templates)
+            )
+            reactions_to_insert = []
+            for result in metadata_by_staging_id.values():
+                template = result["templates"]
+                template_hash, _ = keys[template["template_hash"], template["retro_smarts"]]
+                reactions_to_insert.append(_reaction_insert_values(result, template_hash))
+                sources.append((result["staging_id"], template_hash, result["mapped_rxn"]))
+
             insert_sql = """
                 INSERT INTO reactions (
                     template_hash,
@@ -726,7 +710,7 @@ def process_batch(
                     derive_version
                 ) VALUES %s
                 ON CONFLICT (template_hash) DO NOTHING
-                RETURNING reaction_id, template_hash
+                RETURNING reaction_id
             """
 
             # Template for execute_values - this defines what goes in each VALUES (...)
@@ -750,12 +734,8 @@ def process_batch(
                 fetch=True,
             )
 
-            # Build mapping of template_hash -> reaction_id for inserted reactions
-            reaction_id_map = (
-                {row[1]: row[0] for row in inserted_rows} if inserted_rows else {}
-            )
-
-            stats["inserted"] = len(reaction_id_map)
+            inserted_ids = {row[0] for row in inserted_rows}
+            stats["inserted"] = len(inserted_ids)
             stats["skipped_duplicate"] = len(reactions_to_insert) - stats["inserted"]
 
             logger.info(
@@ -767,34 +747,37 @@ def process_batch(
             production_conn.rollback()
             raise
 
-    # Phase 4: Insert bonds and functional groups for successfully inserted templates
-    template_hashes = [m["template_hash"] for m in reaction_metadata]
-    if template_hashes:
-        # Fetch reaction_ids for all template_hashes in this batch
-        prod_cursor.execute(
-            "SELECT template_hash, reaction_id FROM reactions WHERE template_hash = ANY(%s)",
-            (template_hashes,),
+    # Only the staging row whose example was stored owns this catalog record's labels.
+    representatives = []
+    if sources:
+        representatives = execute_values(
+            prod_cursor,
+            """SELECT r.reaction_id, r.staging_id
+               FROM reactions AS r
+               JOIN (VALUES %s) AS source(staging_id, template_hash, mapped_rxn)
+                 USING (staging_id, template_hash, mapped_rxn)
+               ORDER BY r.reaction_id FOR UPDATE OF r""",
+            sources,
+            page_size=len(sources),
+            fetch=True,
         )
-        reaction_id_map = {row[0]: row[1] for row in prod_cursor.fetchall()}
 
-    # Track unique templates processed for bonds/FGs (avoid duplicates within batch)
-    processed_templates = set()
+    refresh_ids = [rid for rid, _ in representatives if rid not in inserted_ids]
+    if refresh_ids:
+        for table in (
+            "reaction_bonds_formed", "reaction_bonds_broken", "reaction_bonds_order_changed",
+            "reaction_functional_groups_formed", "reaction_functional_groups_broken",
+        ):
+            prod_cursor.execute(f"DELETE FROM {table} WHERE reaction_id = ANY(%s)", (refresh_ids,))
+        prod_cursor.execute(
+            "UPDATE reactions SET derive_version = %s WHERE reaction_id = ANY(%s)",
+            (DERIVE_VERSION, refresh_ids),
+        )
 
-    for metadata in reaction_metadata:
-        template_hash = metadata["template_hash"]
-
-        # Skip if we've already processed this template in this batch
-        if template_hash in processed_templates:
-            continue
-
-        # Check if this template exists in the database
-        if template_hash not in reaction_id_map:
-            continue
-
-        processed_templates.add(template_hash)
-        reaction_id = reaction_id_map[template_hash]
-        bonds = metadata["bonds"]
-        fgs = metadata["fgs"]
+    for reaction_id, staging_id in representatives:
+        result = metadata_by_staging_id[staging_id]
+        bonds = result["bonds"]
+        fgs = result["fgs"]
 
         try:
             # Insert bonds formed
@@ -883,9 +866,8 @@ def process_batch(
             logger.error(
                 f"Error processing bonds/FGs for reaction_id={reaction_id}: {e}"
             )
-            # Note: reaction was already inserted, so we don't increment skipped_error
-            # The reaction is still counted in stats['inserted']
-            continue
+            production_conn.rollback()
+            raise
 
     production_conn.commit()
     prod_cursor.close()

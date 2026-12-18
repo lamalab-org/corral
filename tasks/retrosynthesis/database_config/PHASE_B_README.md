@@ -238,17 +238,7 @@ Since pattern fingerprints and subset operators are unavailable, the query strat
 
 #### 1. **Semantic Filters (Primary Pruning)**
 
-Functional group and bond filters dramatically reduce candidates:
-
-```python
-# search_reactions_by_criteria() in utils.py
-"""
-WHERE:
-  - reaction_id IN (SELECT reaction_id FROM fg_formed WHERE fg = 'ester')
-  - reaction_id IN (SELECT reaction_id FROM fg_broken WHERE fg = 'alcohol')
-  - reaction_id IN (SELECT reaction_id FROM bonds_formed WHERE bond = '6-8')
-"""
-```
+Filter candidate reaction IDs by joining the catalog's functional-group and bond tables.
 
 **Effectiveness:**
 - 427k templates → ~500-5k candidates (depending on filter specificity)
@@ -295,19 +285,7 @@ The current implementation is **not a workaround—it's the optimal design** giv
 
 ### Performance Characteristics
 
-For a typical query with functional group/bond constraints:
-
-```python
-results = search_reactions_by_criteria(
-    functional_groups_formed=["ester"],
-    functional_groups_broken=["alcohol"],
-    bonds_formed=["6-8"],
-    reference_smiles="CC(=O)OCC...",
-    limit=100,
-)
-```
-
-**Query plan:**
+A typical query that filters by functional group and bond changes before ranking target matches has the following plan.
 1. FG filter: 427k → ~2k candidates (0.5% of templates) — **~10ms**
 2. Bond filter: 2k → ~500 candidates — **~5ms**
 3. Exact `@>` check: 500 templates — **~50-200ms**
@@ -376,18 +354,21 @@ from phase_b_chemistry_utils import get_functional_groups
 fgs = get_functional_groups("[CH3:1][OH:2].[CH3:3]Br>>[CH3:3][O:2][CH3:1]")
 # Returns:
 # {
-#   'formed': ['ether'],
-#   'broken': ['aliphatic_hydroxyl', 'alkyl_halide']
+#   'formed': ['ether', 'methoxy'],
+#   'broken': ['aliphatic hydroxyl', 'alkyl halide', 'halide']
 # }
 ```
 
-**Supported FG patterns:** 30+ common functional groups including:
-- Carbonyls (aldehydes, ketones, esters, amides)
-- Amines (primary, secondary, tertiary)
-- Halides (alkyl, aryl)
-- Aromatics (benzene, pyridine, furan, etc.)
-- Sulfur groups (thiols, sulfoxides, sulfonamides)
-- Many more...
+The builder and the search tool share the [functional-group SMARTS](../retrosynthesis/constants.py).
+For mapped reactions, the builder compares each matched group at the atoms shared
+between reactants and products. This excludes separate solvents and distinguishes a
+group lost at one site from the same group formed at another. With no shared atom
+maps, only whole-reaction group counts are available.
+
+Each catalog record displays one representative staging reaction per template.
+Phase B writes its bond and functional-group labels from that same staging row.
+Replaying the representative replaces its old labels in the same transaction and
+preserves its reaction ID. Other examples of the template leave that record alone.
 
 ---
 
@@ -500,8 +481,8 @@ PRODUCTION_DB_CONFIG = {...}  # Phase B database
 The ETL pipeline processes reactions through these stages:
 
 ### B0: Normalize & Dedupe
-- Compute stable `template_hash` from `mapped_rxn`
-- Skip duplicates (idempotent)
+- Compare the extracted retro SMARTS when templates share a fingerprint. The first rule keeps the fingerprint as its storage key. Each distinct rule with that fingerprint uses the SHA-256 digest of its full retro SMARTS.
+- Both the staging and custom importers recognize existing rows under either key and reuse their reaction IDs.
 
 ### B1: Split & Map Inventory
 - Parse reactants and products
@@ -557,7 +538,7 @@ GROUP BY error_stage;
 
 The pipeline is **idempotent**:
 - Uses `template_hash` as unique key
-- Skips already-processed reactions
+- Reuses the existing reaction ID on replay and refreshes the stored representative’s search labels.
 - Safe to rerun after failures
 
 To reprocess with new version:
