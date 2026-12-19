@@ -19,16 +19,17 @@ The full benchmark has **112 runs and 6,300 trials** across eight environments.
 Each environment has a `full/` collection with its own indexes; report paths
 in each index are relative to that collection.
 
-Mini versions identify subset releases, separate from the full benchmark:
-`<environment>/mini-v1/` holds Psychometrics mini-v1 (28 runs / 420 trials).
-The main comparison in `<environment>/mini-v2/` has 36 runs / 540 trials for each of AFM, Corral MD,
-inference optimization, Psychometrics, resistor network,
-spectra elucidation and wetlab. AFM additionally includes four supplementary
-AI Scientist runs (60 trials), bringing its mini-v2 collection to 40 runs /
-600 trials. [Retrosynthesis mini-v2](retrosynthesis/mini-v2/) contains
-two Codex GPT-6.1 Sol runs on Retro v3, with 30 trials in total.
-The [Stargazer mini-v2 collection](stargazer/mini-v2/) uses the
-refreshed Level 1 bank and includes supplementary Epistemic Agent runs.
+Mini versions identify subset releases. Psychometrics Mini v1 has 28 runs and 420 trials.
+In Mini v2, AFM has 40 runs (600 trials), including four supplementary AI Scientist
+runs. [Retrosynthesis Mini v2](retrosynthesis/mini-v2/) has 18 Retro v3 runs
+(270 trials).
+Each of the other seven environments has 52 runs (780 trials).
+[Stargazer Mini v2](stargazer/mini-v2/) uses the refreshed Level 1 bank.
+
+The standard Mini v2 collections include 96 detailed-feedback Epistemic Agent runs
+(1,440 trials). Opus 4.5, Opus 4.7, Opus 5.5, GPT-5 (2025-08-07), GPT-5.6 Sol,
+and GPT-6.1 Sol each cover eight environments.
+
 Run dates and source commits belong in metadata and provenance, not collection names.
 
 Each mini version has its own Hugging Face datasets, not the October ones:

@@ -384,7 +384,14 @@ def test_default_epistemic_backend_is_graph_with_motif_opt_in():
     default_agent = EpistemicAgent(model="openai/test")
     assert isinstance(default_agent.annotator, GraphAnnotator)
     assert default_agent.annotator.incremental is True
-    assert default_agent.annotator.multichoice_retrieval is True
+    assert default_agent.annotator.extraction == "generative-short"
+    assert not default_agent.annotator.multichoice_retrieval
+
+    choices_agent = EpistemicAgent(
+        model="openai/test", epistemic_graph_config={"multichoice_retrieval": True}
+    )
+    assert choices_agent.annotator.extraction == "choices"
+    assert choices_agent.annotator.multichoice_retrieval
 
     legacy_agent = EpistemicAgent(model="openai/test", epistemic_backend="motif")
     assert isinstance(legacy_agent.annotator, LocalMotifAnnotator)
