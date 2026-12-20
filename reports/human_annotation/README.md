@@ -1,8 +1,10 @@
 # Human review of CORRAL Mini graphs
 
-See [message-level agreement by environment](analysis/README.md) for node,
-edge and per-trace check F1 and their overall average. The [analysis script](analysis/compute_agreement.py)
-counts each node type once per message and each relation once per message pair.
+See [message-level agreement by environment](analysis/README.md) for node F1,
+edge F1, exact per-trace check agreement and their overall average. The
+[analysis script](analysis/compute_agreement.py) counts each node type once per
+message and each relation once per message pair. Checks give equal credit to
+shared `present` and shared `absent` ratings.
 
 ## Earlier comparison with individual node matching
 

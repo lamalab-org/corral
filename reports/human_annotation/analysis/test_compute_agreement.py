@@ -1,11 +1,13 @@
 """Regression cases for message-level presence and averaging."""
 
+from collections import Counter
 from statistics import mean
 
 import pytest
 from reports.human_annotation.analysis.compute_agreement import (
+    check_pairs,
+    exact_agreement,
     message_graph,
-    positive_checks,
     summarize,
 )
 
@@ -30,9 +32,26 @@ def test_repeated_types_and_relations_collapse_after_message_mapping():
 
 
 def test_only_shared_checks_are_scored():
-    human = {"shared": "present", "missing": "present", "extra": "absent"}
-    mini = {"shared": "present", "extra": "present", "unrated": "present"}
-    assert positive_checks(human, mini) == ({"shared"}, {"shared", "extra"})
+    human = {"shared": "present", "missing": "present", "extra": "absent", "null": None}
+    mini = {
+        "shared": "present",
+        "extra": "present",
+        "unrated": "absent",
+        "null": "absent",
+    }
+    assert check_pairs(human, mini) == {
+        "shared": ("present", "present"),
+        "extra": ("absent", "present"),
+    }
+
+
+def test_shared_absences_receive_full_credit():
+    pairs = Counter({("absent", "absent"): 5})
+    assert exact_agreement(pairs) == 1
+    pairs.update(
+        {("present", "present"): 1, ("absent", "present"): 1, ("present", "absent"): 1}
+    )
+    assert exact_agreement(pairs) == 6 / 8
 
 
 def test_counts_pool_within_traces_but_environments_have_equal_weight():
@@ -55,15 +74,16 @@ def test_counts_pool_within_traces_but_environments_have_equal_weight():
         }
         return mini, draft, {"flag": "present"}
 
-    rows, overall, coverage = summarize(
+    rows, overall, coverage, by_check = summarize(
         [
             case("afm", 0, 1, "present"),
             case("afm", 1, 0, "absent"),
             case("wetlab", 0, 1, "present"),
         ]
     )
-    assert coverage == (3, 3, 3)
-    assert rows["afm"][:3] == pytest.approx((0.5, 0.5, 2 / 3))
+    assert coverage == (3, 3, 0)
+    assert by_check["flag"] == {("present", "present"): 2, ("present", "absent"): 1}
+    assert rows["afm"][:3] == pytest.approx((0.5, 0.5, 0.5))
     assert rows["wetlab"] == (1, 1, 1, 1)
-    assert overall[:3] == pytest.approx((0.75, 0.75, 5 / 6))
+    assert overall[:3] == pytest.approx((0.75, 0.75, 0.75))
     assert overall[3] == pytest.approx(mean(overall[:3]))
