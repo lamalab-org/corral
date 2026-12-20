@@ -1,5 +1,11 @@
 # Human review of CORRAL Mini graphs
 
+See [message-level agreement by environment](analysis/README.md) for node,
+edge and per-trace check F1 and their overall average. The [analysis script](analysis/compute_agreement.py)
+counts each node type once per message and each relation once per message pair.
+
+## Earlier comparison with individual node matching
+
 Across **67 human drafts** from seven environments, structural agreement with
 the reviewed Mini annotations is **80.86% node F1** and **47.15% edge F1**.
 These scores ignore the selected text and its offsets. They measure whether

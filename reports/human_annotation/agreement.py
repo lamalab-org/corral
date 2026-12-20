@@ -6,10 +6,6 @@ from collections import Counter, defaultdict
 from itertools import product
 from pathlib import Path
 
-import numpy as np
-from scipy.optimize import Bounds, LinearConstraint, milp
-from scipy.sparse import coo_matrix
-
 HERE = Path(__file__).resolve().parent
 SYMMETRIC = {"tests", "competes_with"}
 
@@ -52,6 +48,11 @@ def align(human, mini):
     ordered = {i: j for a, b in groups for i, j in zip(a, b, strict=False)}
     if all(len(a) == len(b) == 1 for a, b in groups):
         return ordered, ordered
+
+    # The message-level analysis reuses the data loader without this solver.
+    import numpy as np
+    from scipy.optimize import Bounds, LinearConstraint, milp
+    from scipy.sparse import coo_matrix
 
     # Binary variables x[i,j] select a single global pairing for this trace.
     # Within each group, every node on the smaller side must be paired.
