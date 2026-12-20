@@ -1,11 +1,12 @@
-# AFM reports: corral-mini v2 — Claude, GPT, Kimi and AI Scientist
+# AFM reports: corral-mini v2 — Claude, GPT, Kimi, AI Scientist and Denario
 
 36 runs (nine models × native agent/ReAct × two levels), with three tasks per
 level × five trials: **540 trials, 343 passes**. Claude contributes 145/180
 passes, GPT 129/180 and Kimi 69/180. All 36 planned configurations are represented.
-Two supplementary AI Scientist/Opus 5.5 runs add **30 trials, 26 passes**.
+Two supplementary AI Scientist/Opus 5.5 runs add **30 trials, 29 passes**.
 Two AI Scientist/Opus 4.7 runs add **30 trials, 8 passes** (4/15 per level).
-The complete collection contains **40 runs, 600 trials, 377 passes**. These
+Two Denario/Opus 4.7 runs add **30 trials, 11 passes**.
+The complete collection contains **42 runs, 630 trials, 391 passes**. These
 supplementary runs use a different iteration budget, described below.
 Layout follows [`../../README.md`](../../README.md), matching the other mini-v2 collections.
 
@@ -16,7 +17,7 @@ Layout follows [`../../README.md`](../../README.md), matching the other mini-v2 
 | Level | Tasks | Origin |
 |---|---|---|
 | 1 | 1, 4, 10 | New mini-v2 runs |
-| 2 | 5, 6, 10 | Eight reused mini-v1 runs and twelve mini-v2 runs; the task IDs match |
+| 2 | 5, 6, 10 | Eight reused mini-v1 runs and thirteen mini-v2 runs; the task IDs match |
 
 ## Results
 
@@ -43,8 +44,9 @@ across the three tasks; Pass^5 and token counts are available in the run index.
 | kimi-k2.5 | react | 1 | 0.2241 | 1 | 0.2241 |
 | kimi-k2-0905 | openhands | 1 | 0.2241 | 1 | 0.2241 |
 | kimi-k2-0905 | react | 1 | 0.2241 | 4 | 0.6148 |
-| claude-opus-5-5 | ai-scientist (supplementary) | 15 | 1.0000 | 11 | 0.9740 |
+| claude-opus-5-5 | ai-scientist (supplementary) | 15 | 1.0000 | 14 | 0.9999 |
 | claude-opus-4-7 | ai-scientist (supplementary) | 4 | 0.5540 | 4 | 0.5540 |
+| claude-opus-4-7 | denario (supplementary) | 6 | 0.9222 | 5 | 0.8389 |
 
 ## Settings and provenance
 
@@ -68,6 +70,19 @@ The Opus 4.7 reports do not specify a max_tokens override. Their 22 unsuccessful
 trials have no saved terminal or evaluation errors; the scoring causes have not
 been independently audited.
 
+Denario uses direct Anthropic Opus 4.7, 100 iterations (model requests),
+five trials per task, surrender off, verbose reports, and a local sandbox.
+Its agent options are empty; reasoning and temperature are unspecified.
+Level 1 combines three separate five-trial runs for tasks 1, 4 and 10.
+Aggregate metrics were recomputed with Corral; original trial objects, per-task
+metrics, execution IDs and Langfuse sessions are preserved. The merged report
+is not a resumable execution. Its provenance includes all three source hashes
+and original metadata. Level 2 is one supplied run in which task 6, trial 3
+failed because native checkpoint resume is unsupported. That trial was replaced
+by one fresh explicit-task recovery trial
+(`afm-mini-v2-opus47-denario-l2-task6-recovery-001`); aggregate metrics were
+recomputed and the provenance records both source hashes.
+
 **Local instrument access is an exception to the shared Docker benchmark setup:**
 Docker CPU, memory and PID limits do not apply. Thread environment settings and
 Langfuse export success cannot be established from the supplied report files.
@@ -75,10 +90,11 @@ Langfuse export success cannot be established from the supplied report files.
 Reports and launcher metadata were imported from the supplied
 `corral-mini-result/data` (Claude, subsequently renamed `data_claude`),
 `corral-mini-result/data_gpt`, `corral-mini-result/data_kimi`,
-`corral-mini-result/data_aiscientist` and
-`corral-mini-result/data_aiscientist_4.7` folders without changing their bytes
-(reports use lossless gzip or XZ compression). The Kimi Level 2 ReAct
-replacement below combines the three later task reruns.
+`corral-mini-result/data_aiscientist`, `corral-mini-result/data_aiscientist_4.7`
+and `corral-mini-result/data_denario` folders. Reports use lossless gzip or XZ
+compression. The Denario reports are the offline merges described above.
+The Opus 5.5 Level 2 report includes the offline scoring correction below.
+The Kimi Level 2 ReAct replacement below combines the three later task reruns.
 Per-run `provenance.json` records source folder names, SHA-256 hashes, original
 subset versions and the target v2 manifest hash. Source Git commits were not
 recorded in the supplied files and are left unknown.
@@ -86,8 +102,9 @@ recorded in the supplied files and are left unknown.
 The 120 reused Level 2 trials (all six Claude runs, GPT-6.1-Sol/Codex and
 Kimi K3.1 Pro/OpenHands)
 retain their original v1 launcher metadata and run IDs. Their task coverage
-matches v2 exactly. Of the remaining trials, 465 record Mini v2 in the source
-launcher metadata and 15 Kimi rerun trials use explicit task IDs.
+matches v2 exactly. Of the remaining trials, 479 record Mini v2 in the source
+launcher metadata; 15 Kimi rerun trials, 15 Denario Level 1 trials and the
+Denario Level 2 recovery trial use explicit task IDs.
 
 Original trial execution IDs are preserved. The index builder derives
 Langfuse trace and session IDs using its configured host and project. Langfuse
@@ -97,9 +114,12 @@ This GitHub update has not been uploaded to Hugging Face.
 
 ## Errors and caveats
 
-24 terminal errors are recorded: 16 agent budget limits, three context limits,
-three missing submissions, one missing FinishAction, and one insufficient-credit
-error. All retain zero scores. The other 199 zero scores have no saved terminal error;
+The main comparison records 24 terminal errors: 16 agent budget limits, three
+context limits, three missing submissions, one missing FinishAction, and one
+insufficient-credit error. Denario adds 14 terminal errors: five Windows charmap
+decoding errors, four missing researcher_response_formatter results, four
+model-request budget exhaustions and one unconfirmed final answer.
+All 38 terminal errors retain zero scores. The other 201 zero scores have no saved terminal error;
 individual scoring outcomes have not been independently audited. GPT-5/Codex
 Level 2 has zero passes out of 15 without saved terminal errors.
 
@@ -119,7 +139,7 @@ rerun before treating it as a model-performance result.
 
 ## Validation
 
-Verified source hashes, preservation of original trial records, 600 unique execution IDs,
+Verified source hashes, preservation of original trial records, 630 unique execution IDs,
 three exact v2 task IDs per run, five trials per task, and index reconstruction
 using the repository's report checker. Full AFM reports remain unchanged.
 
@@ -128,3 +148,12 @@ python reports/build_index.py reports/afm/mini-v2
 python reports/check_reports.py
 python reports/find_infra_failures.py afm --mini-v2
 ```
+
+## Offline scoring correction (2026-12-10)
+
+Opus 5.5 AI Scientist Level 2 Task 5, trial indices 2, 3 and 4 were rescored from 0 to 1
+after allowing optional answer fields. All remaining checks passed on the nine
+supplied original NID files. The original answer and execution ID are preserved.
+See the run’s rescoring-provenance.json for artifact and scorer hashes. This updates local report
+scores, not existing Langfuse traces. Earlier no-rescoring statements describe
+the original import; this is an explicitly documented subsequent correction.

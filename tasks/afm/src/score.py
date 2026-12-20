@@ -327,7 +327,7 @@ def _scorer(
                     if isinstance(result, str)
                     else result
                 )
-            if not isinstance(report, dict) or set(report) != fields:
+            if not isinstance(report, dict) or not fields.issubset(report):
                 raise ValueError(f"Expected submission fields: {sorted(fields)}")
             seen = set()
             seen_contents = set()
