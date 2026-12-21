@@ -1,79 +1,80 @@
-"""Shared SVG styling and file locations for the manuscript figures."""
+"""Print dimensions, Matplotlib style and vector export."""
 
-import xml.etree.ElementTree as ET
+from io import StringIO
 from pathlib import Path
+
+import matplotlib as mpl
+
+mpl.use("Agg")
+
+import lama_aesthetics as lama
+import matplotlib.pyplot as plt
+from vector_pdf import save_pdf
 
 HERE = Path(__file__).resolve().parent
 FIG = HERE.parent
 W = 183 * 72 / 25.4
-S = "{http://www.w3.org/2000/svg}"
-ET.register_namespace("", S[1:-1])
-ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
-INK, MUTED, GRID = "#172634", "#435566", "#ced9de"
 REACT, CODING = "#166864", "#8b4266"
-FAMILIES = ("Claude Opus", "GPT", "Kimi")
 
 
-def fmt(value):
-    return (
-        f"{value:.5f}".rstrip("0").rstrip(".")
-        if isinstance(value, float)
-        else str(value)
+def figure(height_mm):
+    lama.get_style("main")
+    # Keep the style's fonts, colours, ticks and spines at double-column print size.
+    mpl.rcParams.update(
+        {
+            "font.size": 6.25,
+            "axes.labelsize": 6.75,
+            "xtick.labelsize": 6.0,
+            "ytick.labelsize": 6.0,
+            "xtick.major.pad": 3,
+            "ytick.major.pad": 3,
+            "legend.fontsize": 6.25,
+            "axes.labelpad": 3.5,
+            "svg.fonttype": "none",
+            "svg.hashsalt": "corral-mini",
+            "pdf.fonttype": 42,
+            "lines.scale_dashes": False,
+        }
+    )
+    return plt.figure(figsize=(W / 72, height_mm / 25.4), dpi=144)
+
+
+def axes(fig, x, top, width, height, gid):
+    """Lay out panels in points measured from the top left of the page."""
+    h = fig.get_figheight() * 72
+    ax = fig.add_axes((x / W, 1 - (top + height) / h, width / W, height / h))
+    ax.set_gid(gid)
+    return ax
+
+
+def letter(fig, char, x, top, *, colour="#192532"):
+    fig.text(
+        x / W,
+        1 - top / (fig.get_figheight() * 72),
+        char,
+        va="top",
+        color=colour,
+        weight="bold",
+        stretch="expanded",
+        size=8.5,
+        gid="letter-" + char,
     )
 
 
-def obj(parent, name, **attrs):
-    return ET.SubElement(
-        parent, S + name, {k.replace("_", "-"): fmt(v) for k, v in attrs.items()}
-    )
-
-
-def text(g, x, y, words, size=5.8, colour=INK, anchor="start", bold=False):
-    t = obj(g, "text", x=x, y=y, font_size=size, fill=colour, text_anchor=anchor)
-    if bold:
-        t.set("font-weight", "bold")
-    t.text = str(words)
-    return t
-
-
-def line(g, x1, y1, x2, y2, stroke=GRID, lw=0.4, dash=None):
-    t = obj(g, "line", x1=x1, y1=y1, x2=x2, y2=y2, stroke=stroke, stroke_width=lw)
-    if dash:
-        t.set("stroke-dasharray", dash)
-    return t
-
-
-def rect(g, x, y, w, h, fill, **kw):
-    return obj(g, "rect", x=x, y=y, width=w, height=h, fill=fill, **kw)
-
-
-def symbol(g, x, y, colour, box=False, r=1.6, solid=True):
-    if box:
-        return rect(
-            g,
-            x - r,
-            y - r,
-            2 * r,
-            2 * r,
-            colour if solid else "#ffffff",
-            stroke=colour,
-            stroke_width=0.72,
-        )
-    return obj(
-        g,
-        "circle",
-        cx=x,
-        cy=y,
-        r=r,
-        fill=colour if solid else "#ffffff",
-        stroke=colour,
-        stroke_width=0.72,
-    )
-
-
-def panel(root, letter, x, y, label):
-    g = obj(root, "g", id="panel-" + letter, role="group", aria_label=label)
-    text(g, x, y, letter, 8, bold=True)
-    if letter != "a":
-        text(g, x + 11, y, label, 7, bold=True)
-    return g
+def export(fig, output_dir, formats):
+    output_dir.mkdir(parents=True, exist_ok=True)
+    name = output_dir / "epistemic-annotation-five-panel-categories"
+    info = {
+        "Title": "Epistemic patterns across models and scaffolds (reviewed, categories)",
+        "Creator": "Corral Mini · Matplotlib",
+    }
+    if "svg" in formats:
+        svg = StringIO()
+        fig.savefig(svg, format="svg", metadata={**info, "Date": None})
+        lines = (line.rstrip() for line in svg.getvalue().splitlines())
+        name.with_suffix(".svg").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if "png" in formats:
+        fig.savefig(name.with_suffix(".png"), dpi=600, metadata=info)
+    if "pdf" in formats:
+        save_pdf(fig, name.with_suffix(".pdf"), info)
+    plt.close(fig)
