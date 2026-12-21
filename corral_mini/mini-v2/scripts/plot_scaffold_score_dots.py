@@ -6,12 +6,20 @@ import logging
 from collections import defaultdict
 from math import ceil
 from pathlib import Path
-from statistics import mean
+from statistics import mean, pstdev
 from typing import NamedTuple
 
 import lama_aesthetics as lama
 import matplotlib.pyplot as plt
-from common import DATA_CSV, FAMILIES, TAXONOMY, TAXONOMY_LABELS, output_path, save
+from common import (
+    COMPARISON_COLORS,
+    DATA_CSV,
+    FAMILIES,
+    TAXONOMY,
+    TAXONOMY_LABELS,
+    output_path,
+    save,
+)
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
 
@@ -53,11 +61,11 @@ def load_runs(path: Path) -> dict:
     return runs
 
 
-def environment_points(runs: dict, metric: str) -> list[list[ScorePoint]]:
+def environment_points(runs: dict, metric: str, models: dict) -> list[list[ScorePoint]]:
     environments = []
     for environment in ENV_ORDER:
         systems = []
-        for family, (model, _, color) in MODELS.items():
+        for family, (model, _, color) in models.items():
             systems.extend(
                 [
                     (model, "react", "ReAct", color),
@@ -102,7 +110,8 @@ def draw_scores(
 
     for index, points in enumerate(environments):
         scores = [point.score for point in points]
-        baseline = mean(scores) if relative or mode == "mean_line" else 0
+        with_mean = mode in ("mean_line", "variance")
+        baseline = mean(scores) if relative or with_mean else 0
         for point in points:
             ax.scatter(
                 index + point.offset,
@@ -130,7 +139,20 @@ def draw_scores(
                     zorder=1,
                 )
             continue
-        if mode == "mean_line":
+        if mode == "variance":
+            spread = pstdev(scores)
+            ax.add_patch(
+                Rectangle(
+                    (index - 0.43, max(baseline - spread, 0)),
+                    width=0.86,
+                    height=min(baseline + spread, 100) - max(baseline - spread, 0),
+                    facecolor=MEAN_COLOR,
+                    edgecolor="none",
+                    alpha=0.13,
+                    zorder=-2,
+                )
+            )
+        if with_mean:
             ax.hlines(
                 baseline,
                 index - 0.43,
@@ -166,6 +188,41 @@ def draw_scores(
     ax.tick_params(axis="both", length=0, labelsize=7.5, colors=INK)
 
 
+def draw_agent_spread(ax, environments: list[list[ScorePoint]]) -> None:
+    """Summarise each agent across environments: mean with a ±1 SD whisker."""
+    by_agent = defaultdict(list)
+    for points in environments:
+        for point in points:
+            by_agent[point.color, point.scaffold].append(point.score)
+    for tick in (0, 50, 100):
+        ax.axhline(tick, color=GRID, lw=0.65, ls=":" if tick == 50 else "-", zorder=0)
+    for slot, ((color, scaffold), scores) in enumerate(by_agent.items()):
+        center, spread = mean(scores), pstdev(scores)
+        ax.vlines(
+            slot,
+            max(center - spread, 0),
+            min(center + spread, 100),
+            color=color,
+            alpha=0.55,
+            lw=1.3,
+            zorder=1,
+        )
+        ax.scatter(
+            slot,
+            center,
+            marker=MARKERS[scaffold],
+            s=19,
+            color=color,
+            linewidths=0,
+            zorder=2,
+        )
+    ax.spines[:].set_visible(False)
+    ax.set_xlim(-0.8, len(by_agent) - 0.2)
+    ax.set_ylim(-5, 105)
+    ax.set_xticks([])
+    ax.tick_params(axis="both", length=0, labelleft=False)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=DATA_CSV)
@@ -185,10 +242,42 @@ def main() -> None:
         const="relative",
         help="Plot percentage-point differences from each environment mean",
     )
+    variants.add_argument(
+        "--variance",
+        dest="mode",
+        action="store_const",
+        const="variance",
+        help="Mean line with ±1 SD across agents per environment, plus a "
+        "margin showing each agent's mean ±1 SD across environments",
+    )
     args = parser.parse_args()
     runs = load_runs(args.data)
     mode = args.mode
-    panels = [environment_points(runs, metric) for metric, _ in METRICS]
+    models = MODELS
+    if mode in ("mean_line", "variance"):
+        models = {
+            family: (model, label, COMPARISON_COLORS[family])
+            for family, (model, label, _) in MODELS.items()
+        }
+    panels = [environment_points(runs, metric, models) for metric, _ in METRICS]
+    order = list(range(len(ENV_ORDER)))
+    if mode in ("mean_line", "variance"):
+        pass_at_five, pass_all_five = panels
+        gaps = [
+            mean(point.score for point in at_least_one)
+            - mean(point.score for point in all_five)
+            for at_least_one, all_five in zip(pass_at_five, pass_all_five, strict=True)
+        ]
+        if mode == "variance":
+            # Both panels share the x axis: rank by the agent SD averaged over metrics.
+            spreads = [
+                mean(pstdev(point.score for point in points) for points in metric)
+                for metric in zip(pass_at_five, pass_all_five, strict=True)
+            ]
+            order.sort(key=spreads.__getitem__)
+        else:
+            order.sort(key=gaps.__getitem__)
+        panels = [[panel[index] for index in order] for panel in panels]
     limit = 0
     if mode == "relative":
         max_deviation = 0.0
@@ -201,7 +290,19 @@ def main() -> None:
         limit = 25 * max(1, ceil(max_deviation / 25))
 
     lama.get_style("main")
-    fig, axes = plt.subplots(2, 1, sharex=True, figsize=(lama.TWO_COL_WIDTH, 3.35))
+    if mode == "variance":
+        fig, grid = plt.subplots(
+            2,
+            2,
+            sharex="col",
+            sharey="row",
+            figsize=(lama.TWO_COL_WIDTH, 3.35),
+            gridspec_kw={"width_ratios": (9, 1.25), "wspace": 0.05},
+        )
+        axes, margins = grid[:, 0], grid[:, 1]
+    else:
+        fig, axes = plt.subplots(2, 1, sharex=True, figsize=(lama.TWO_COL_WIDTH, 3.35))
+        margins = None
     fig.set_facecolor("white")
     fig.subplots_adjust(left=0.065, right=0.987, top=0.889, bottom=0.28, hspace=0.49)
 
@@ -209,11 +310,26 @@ def main() -> None:
         ax.set_facecolor("white")
         ax.set_title(title, loc="left", fontsize=9, fontweight="bold", color=INK, pad=5)
         draw_scores(ax, points, mode, limit)
-    axes[-1].set_xticks(range(len(ENV_ORDER)), [TAXONOMY_LABELS[e] for e in ENV_ORDER])
+    if margins is not None:
+        for margin, points in zip(margins, panels, strict=True):
+            margin.set_facecolor("white")
+            draw_agent_spread(margin, points)
+        for margin in margins:
+            margin.set_title(
+                "Agent mean ±1 SD\nacross environments",
+                fontsize=6.5,
+                color=INK,
+                pad=3,
+                linespacing=0.95,
+            )
+    axes[-1].set_xticks(
+        range(len(order)), [TAXONOMY_LABELS[ENV_ORDER[index]] for index in order]
+    )
     axes[0].set_title(
         {
             "relative": "Mini v2 · difference from environment mean (percentage points)",
             "mean_line": "Mini v2 · horizontal lines show environment means",
+            "variance": "Mini v2 · line: environment mean · band: ±1 SD across agents",
             "shaded": "Mini v2 · shading marks the half with more scores",
         }[mode],
         loc="right",
@@ -224,7 +340,7 @@ def main() -> None:
 
     fig.legend(
         handles=[
-            Patch(color=color, label=label) for _, label, color in MODELS.values()
+            Patch(color=color, label=label) for _, label, color in models.values()
         ],
         loc="lower left",
         bbox_to_anchor=(0.065, 0.083),
@@ -259,16 +375,23 @@ def main() -> None:
         columnspacing=1.1,
         borderaxespad=0,
     )
+    note = "AI Scientist and Denario use Opus 4.7. On AFM, AI Scientist uses Opus 5.5 and Denario has no run."
+    if mode == "variance":
+        note += (
+            " Bands and whiskers: ±1 population SD. Environments ordered by agent SD"
+            " (mean of both panels), lowest first."
+        )
     fig.text(
         0.065,
         0.045,
-        "AI Scientist and Denario use Opus 4.7. On AFM, AI Scientist uses Opus 5.5 and Denario has no run.",
+        note,
         color=INK,
         fontsize=5.5,
     )
     suffix = {
         "relative": "scaffold_score_dots_relative_to_mean",
         "mean_line": "scaffold_score_dots_mean_line",
+        "variance": "scaffold_score_dots_variance",
         "shaded": "scaffold_score_dots",
     }[mode]
     save(fig, output_path(suffix))

@@ -9,7 +9,6 @@ import matplotlib.pyplot as plt
 from common import load_token_prices, output_path, save
 from experiment_data import Trial, load_experiments
 from matplotlib.patches import Rectangle
-from plot_agent_environment_activity import collect_activity
 
 INK = "#000500"
 MUTED = "#52566A"
@@ -53,7 +52,9 @@ def summarize(trials: list[Trial], prices: dict[str, tuple[float, float]]) -> Su
     )
 
 
-def draw_table(ax, title, columns, rows, bars=()) -> None:
+def draw_table(
+    ax, title, columns, rows, bars=(), *, text_columns=1, group_breaks=(2, 5)
+) -> None:
     ax.set_xlim(0, 1)
     ax.set_ylim(len(rows) - 0.5, -1.6)
     ax.set_axis_off()
@@ -64,7 +65,7 @@ def draw_table(ax, title, columns, rows, bars=()) -> None:
             x,
             -0.98,
             heading,
-            ha="left" if i == 0 else "right",
+            ha="left" if i < text_columns else "right",
             va="center",
             color=MUTED,
             fontsize=6.9,
@@ -74,14 +75,14 @@ def draw_table(ax, title, columns, rows, bars=()) -> None:
     for y, row in enumerate(rows):
         if y % 2 == 0:
             ax.add_patch(Rectangle((0, y - 0.5), 1, 1, facecolor="#F5F5FB", lw=0))
-        if y in (2, 5):
+        if y in group_breaks:
             ax.axhline(y - 0.5, color="#CDCFE0", lw=0.65)
         for i, (x, label) in enumerate(zip(positions, row, strict=True)):
             ax.text(
                 x,
                 y,
                 label,
-                ha="left" if i == 0 else "right",
+                ha="left" if i < text_columns else "right",
                 va="center",
                 color=INK,
                 fontsize=7.1,
@@ -184,6 +185,8 @@ def draw(summaries: dict[str, Summary], cohorts: dict, interactions: dict) -> No
 
 
 if __name__ == "__main__":
+    from plot_agent_environment_activity import collect_activity
+
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     prices = load_token_prices()
     cohorts = load_experiments()

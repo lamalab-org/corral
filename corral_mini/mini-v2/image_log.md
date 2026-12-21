@@ -1,11 +1,11 @@
 # Image log
 
-All generated images and the shared data table live in `outputs/`. Only PNG is
-exported; PDF export is kept commented out in `scripts/common.py`.
+Generated images and the shared data table live in `outputs/`. Some figures
+also have PDF exports.
 Run all figures with the [Snakemake workflow](README.md).
 
 The master source for every plot is
-[`outputs/mini_v2_plot_data.csv`](outputs/mini_v2_plot_data.csv): 358 rows
+[`outputs/mini_v2_plot_data.csv`](outputs/mini_v2_plot_data.csv): 360 rows
 with levels kept separate, all three metrics as fractions, model/agent/family
 labels, generation order, colors, counts, and report provenance. The workflow
 exports it from report indexes before plotting. See the README for grouping examples.
@@ -164,8 +164,11 @@ and has no AFM runs in the Mini v2 report index.
 
 The [mean line version](outputs/v2_model_generations_scaffold_score_dots_mean_line.png)
 draws a horizontal segment at the arithmetic mean of the displayed points in
-each environment, separately for Pass@5 and Pass⁵. Each displayed system has equal weight,
-so the AFM mean uses seven points and the other means use eight.
+each environment, separately for Pass@5 and Pass⁵. Both panels order the
+environments from the smallest to the largest gap between these two means.
+Each displayed system has equal weight, so the AFM mean uses seven points and
+the other means use eight. The mean-line version uses the same blue, dark
+violet, and plum family palette as the latest scaffold comparison figures.
 
 The [mean-centered version](outputs/v2_model_generations_scaffold_score_dots_relative_to_mean.png)
 shows each point's difference from the same environment mean in percentage
@@ -190,6 +193,13 @@ show the level-averaged percentages for 20 Corral-Mini model and scaffold
 combinations. Both tables omit the AFM-only Opus 5.5 AI Scientist row.
 See [plots.log](plots.log) for the caption and coverage details.
 
+## Performance across experiments
+
+The [experiment performance table](outputs/v2_model_generations_experiment_performance.png)
+shows environment and trial counts, Pass@1, Pass@5, and Pass⁵ for each model
+and scaffold combination within the seven coverage and cost cohorts.
+See [plots.log](plots.log) for the weighting and cohort details.
+
 ## Run coverage and estimated token cost
 
 See [plots.log](plots.log) for the caption, aggregation, and pricing notes for
@@ -200,11 +210,12 @@ the [coverage matrix](outputs/v2_model_generations_run_coverage_cost.png).
 [`v2_model_generations_research_agents.png`](outputs/v2_model_generations_research_agents.png)
 shows Pass@1, Pass@5, and Pass⁵ by environment. Each point gives equal weight
 to both levels. The diamond marks AFM's supplementary AI Scientist Opus 5.5
-runs. The circles and squares show Opus 4.7 runs in eight environments. AFM
-has no Denario point. Green triangles show the best Opus 4.7 coding scaffold.
+runs. The circles show Opus 4.7 AI Scientist runs in all nine environments.
+The squares show Opus 4.7 Denario runs in eight environments. Green triangles
+show the best Opus 4.7 coding scaffold.
 For each environment and metric, Claude Code and ReAct are each averaged over
 the two levels before selecting the higher score. The winning scaffold can
-vary by metric. All 34 research-agent runs are in the master CSV.
+vary by metric. All 36 research-agent runs are in the master CSV.
 
 ## Opus 4.7 Pass@5 across scaffolds
 
@@ -212,11 +223,11 @@ vary by metric. All 34 research-agent runs are in the master CSV.
 shows Spectroscopy, Wet lab, and the mean across the eight environments with
 Opus 4.7 results for all four scaffolds. Native coding is Claude Code. Each
 environment score gives its two levels equal weight, and the mean gives each
-eligible environment equal weight. AFM contributes Opus 5.5 AI Scientist
-runs and has no Denario runs, so it falls outside the shared Opus 4.7 set.
+eligible environment equal weight. AFM falls outside the shared four-scaffold
+set because Denario has no AFM runs.
 
 The [all-environment slope chart](outputs/v2_model_generations_pass_at_5_scaffold_slopes_all_environments.png)
-shows one line for each of the nine environments. AFM's line ends at ReAct,
+shows one line for each of the nine environments. AFM's line ends at AI Scientist,
 and the dashed mean uses the eight environments with all four Opus 4.7 scores.
 
 ## Environment background in release-date plots

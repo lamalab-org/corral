@@ -17,6 +17,7 @@ ABLATION_ROOT = ROOT / "reports/ablations/mini-v2"
 OUTPUT_DIR = Path(__file__).resolve().parents[1] / "outputs"
 LOGGER = logging.getLogger(__name__)
 COLORS = {"OpenAI": "#A1C181", "Claude": "#86BBD8", "Kimi": "#CF4D6F"}
+COMPARISON_COLORS = {"Claude": "#70A0AF", "OpenAI": "#331E38", "Kimi": "#A01A7D"}
 LEVEL_BACKGROUNDS = ("#FFFFFF", "#F7F9FA")
 GENERATION_SIZES = {1: 9, 2: 20, 3: 36}
 

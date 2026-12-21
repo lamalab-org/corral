@@ -14,6 +14,7 @@ import lama_aesthetics as lama
 import matplotlib.pyplot as plt
 import numpy as np
 from common import ABLATION_ROOT, DATA_CSV, ENVIRONMENTS, ROOT, output_path, save
+from experiment_data import ABLATION_ARMS
 from matplotlib.patches import Patch
 
 BASELINE = "baseline"
@@ -67,7 +68,12 @@ def load_cells(data: Path):
             for r in csv.DictReader(stream)
         }
     archives = defaultdict(dict)
-    for path in sorted(ABLATION_ROOT.glob("*/*/level_*/*/report.json.*")):
+    report_paths = sorted(
+        path
+        for setting in ABLATION_ARMS
+        for path in (ABLATION_ROOT / setting).glob("*/level_*/*/report.json.*")
+    )
+    for path in report_paths:
         setting, environment, level, agent_model, _ = path.relative_to(
             ABLATION_ROOT
         ).parts

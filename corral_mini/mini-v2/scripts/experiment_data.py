@@ -27,6 +27,8 @@ class Trial(NamedTuple):
     input_tokens: int
     output_tokens: int
     seconds: float
+    task: str
+    success: bool
 
 
 def indexed_trial(row: dict) -> Trial:
@@ -39,6 +41,8 @@ def indexed_trial(row: dict) -> Trial:
         int(row["input_tokens"]),
         int(row["output_tokens"]),
         float(row["duration_s"]),
+        row["task_id"],
+        {"True": True, "False": False}[row["success"]],
     )
 
 
@@ -80,8 +84,10 @@ def read_trial_report(path: Path, environment: str) -> list[Trial]:
             trial["token_usage"]["input_tokens"],
             trial["token_usage"]["output_tokens"],
             trial["duration"],
+            task_id,
+            trial["success"],
         )
-        for task in report["task_results"].values()
+        for task_id, task in report["task_results"].items()
         for trial in task["trials"]
     ]
 

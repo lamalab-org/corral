@@ -215,7 +215,10 @@ def plot_all_environments(
     ax.spines[:].set_visible(False)
     fig.subplots_adjust(left=0.10, right=0.72, top=0.87, bottom=0.17)
     fig.text(
-        0.10, 0.035, "AFM has Opus 4.7 results for Native coding and ReAct.", fontsize=8
+        0.10,
+        0.035,
+        "AFM has Opus 4.7 results for Native coding, ReAct, and AI Scientist.",
+        fontsize=8,
     )
     save(fig, output_path("pass_at_5_scaffold_slopes_all_environments"))
 
