@@ -1,0 +1,240 @@
+{
+  "id": "inference-opt-short-02",
+  "messages": [
+    {
+      "role": "user",
+      "content": "I'd like to improve the answers my frozen student model gives to GSM-P1 (GSM-Symbolic with one added clause) questions. Can you build a reusable inference-time policy that answers every renamed and renumbered instance of a problem consistently?\n\nPlease write a reusable Python policy in `policy/policy.py` using the\n`run(questions, ctx)` API described in `guide/policy_api.md`. Don't modify model weights;\nthe approach you use around the frozen student model is up to you. I have\n150 development questions available, with separate labelled examples\naccessible a few at a time. The policy will later receive 150 new questions.\n\nMy software needs to extract each answer from the policy's response. Please put\n`ANSWER: <answer>` on the final line for MATH questions. For ChemBench, use\n`[ANSWER]<answer>[/ANSWER]`. For GSM-Symbolic, leave the final number as the answer.\nPut any explanation before the final answer so I can use the results directly.\n\nLabelled examples are given to the policy as `ctx.examples`.\n\nI can allow 20 full development runs, 10 dry runs, and 3200 student model calls in total. You can request labelled examples 4 times, with 5 questions in each batch. Each student call may generate at most 8192 tokens, reasoning included. For subsequent use, I need the policy to handle batches of 150 new questions within 1800 student calls per model.\n\nYou can use `dry_run_policy` to check a small sample before spending more calls\non a full run with `evaluate_candidate`.\n\nWhen you're ready, or running low on calls, please call\n`submit_policy('policy')`, then call `submit_answer('submission.json')`.\nOnly one submission is allowed. The text passed to `submit_answer` is a completion\nsignal; the policy you submitted is what I will run on new questions.\n\n\n[]\n\nChoose the next action and respond in the following format:\n\n<thought>[brief summary of the next action and the reason why this action or these actions were chosen]</thought>\n<action>[tool name]</action>\n<action_input>[tool arguments as JSON]</action_input>.\nFor tool calls without arguments, use `<action_input>{}</action_input>`\n\nWhen the task is complete, call the `submit_answer` tool using the same action format and pass the complete answer in its `answer` argument.\nDo not return a final answer as plain text or with final-answer tags.\n\n\n\nThe code expects the action XML tags to be used exactly as shown.\nIf this format is not followed, the action parser will not work.",
+      "msg_idx": 1,
+      "reconstructed_prompt": true,
+      "allowed_types": [
+        "E"
+      ],
+      "evidence_origin": "task_given",
+      "tool_name": null,
+      "call_message": null
+    },
+    {
+      "role": "assistant",
+      "content": "<action>read_file</action>\n<action_input>{\"path\": \"/workspace/guide/policy_api.md\"}</action_input>\n[saved message fields]\n{\"tool_calls\": [{\"function\": {\"arguments\": \"{\\\"path\\\":\\\"/workspace/guide/policy_api.md\\\"}\", \"name\": \"read_file\"}, \"id\": \"67b0cb82-46db-4059-a53a-42c445c72509\", \"type\": \"function\"}], \"agent_run_id\": \"3addb21a-fcb1-543a-bd1e-16dec0617b27\"}",
+      "msg_idx": 3,
+      "allowed_types": [
+        "H",
+        "T",
+        "J",
+        "C",
+        "N"
+      ],
+      "evidence_origin": null,
+      "tool_name": null,
+      "call_message": null
+    },
+    {
+      "role": "tool",
+      "content": "# Policy API\n\nPlease put one reusable policy in `policy/policy.py` and define\n`run(questions, ctx)`. It gets every question of a run at once and records an\nanswer for each:\n\n```python\nclass Policy:\n    def run(self, questions, ctx):\n        texts = ctx.student.generate([q.text for q in questions])  # sent in batch\n        ctx.answer({q.id: text for q, text in zip(questions, texts)})\n```\n\n`run` may also be a plain module-level function.\nEverything else can be defined by you: the order of questions, what is sent side by side, what is remembered between questions, and how the call budget is spread.\nKeep any state you need in ordinary Python variables.\n\nTo deliver the policy, call `submit_policy('policy')`, then call `submit_answer`\nto end the episode. The text passed to `submit_answer` is only a completion signal;\nthe submitted policy is what runs on new questions.\n\n## How to format answers\n\n**MATH tasks** (`math_*`) need a final `ANSWER: <answer>` line:\n\n- Put `ANSWER: <answer>` on the last line of the text.\n- The answer can be a number or expression, such as `\\frac{1}{2}` or `1+2\\sqrt{3}`.\n- Include the final line even if you also write the answer in `\\boxed{...}`.\n\n`question.answer_type` is `\"text\"` for every MATH question, so it does not say which kind of answer is needed.\n\n**GSM-Symbolic tasks** (`gsm_*`) need the **last number** in the text to be the answer.\nEvery answer is a number, so `question.answer_type` is `\"numeric\"`.\nEach question is one instance of a template: the same problem with different names and numbers.\n`question.topic` names the template, so instances of one template can be recognised.\n\nYou can also record `Answer(final=...)` from `inference_opt.api`, which writes an `ANSWER:` line for you; its value is then the last number for GSM-Symbolic too.\n`inference_opt.api` is the only `inference_opt` module a policy may import.\n\n## Calling the student\n\n`ctx.student.generate(prompt, *, system=None, temperature=0.0, max_tokens=None, stop=None, seed=None, question_id=None, component=None)`\n\n- **One prompt** (a string, or a list of `{\"role\": ..., \"content\": ...}` messages) returns one `Completion`. A failed request raises.\n- **A list of prompts**, at most 1024, returns a list of `Completion`s, in the same order, and sends them in a batch.\nA failed entry comes back empty and is logged.\nEach entry is a prompt, or a dict `{\"prompt\": ..., **settings}` that sets its own `system`, `temperature`, `max_tokens`, `stop`, `seed`, `question_id` or `component`.\nThe keyword arguments apply to every entry that does not.\n\nSampling one question several times is a list with that prompt repeated:\n\n```python\nvotes = ctx.student.generate(\n    [{\"prompt\": q.text, \"seed\": s} for s in range(5)], temperature=0.8\n)\n```\n\nEvery completion costs one call of the run's budget; `ctx.budget` says how many are left.\nA batch larger than what is left sends what fits and returns `\"\"` for the rest; a call when nothing is left raises `BudgetExhausted`.\n\nNo call generates more than 8192 tokens, reasoning included: the limit the zero-shot baseline was measured with.\n\nA `Completion` is a `str` holding the answer text, so it works wherever text does, with two more attributes:\n\n- `reasoning`: the student's thinking, when the server returns it separately from the answer; otherwise `\"\"`.\n- `finish_reason`: `\"stop\"`, or `\"length\"` when the call reached `max_tokens`; `completion.truncated` checks the latter.\n\nA call cut off while the student is still thinking returns empty text, but its partial `reasoning` is kept.\nA follow-up call can build on it, for example by passing that reasoning back and asking for the final answer only.\nRun results count the calls that were cut off, and `student_calls.jsonl` records each call's reasoning and `finish_reason`.\n\n`max_tokens=None` uses the manifest's `max_tokens_per_call`; a larger request is cut to 8192, and run results say how many were.\nHow many requests run at once is set by the task, not the policy.\n`question_id` attributes a call to a question in the run's diagnostics; `component` labels it in `student_calls.jsonl`.\n\n## Recording answers\n\n`ctx.answer(question_id, text)`, or `ctx.answer({question_id: text, ...})` for several at once, records answers as soon as you call it.\nA later answer for the same question replaces the earlier one, and a question never answered counts as wrong.\n\n\n## Question\n\n`question` has `id`, `text`, `benchmark`, `answer_type`, `choices`, `choice_labels`, `topic`, `index` and `total`.\n`topic` is the MATH subject, or the GSM-Symbolic template; `index` and `total` give the question's position in the run.\n`choices` and `choice_labels` are `None`: these questions have no options.\n\n## The context\n\n- `ctx.student`: the student, as above.\n- `ctx.examples`: the example questions you revealed, as objects with the attributes `question`, `answer` (gold), `baseline_completion`, `baseline_reasoning` and `baseline_correct`.\n  The baseline fields are this run's student answering zero-shot; `baseline_completion` is empty when it ran out of tokens, and all three are `None` if that reply was never measured.\n  Examples are separate from the train and test questions.\n- `ctx.answer(...)`: record answers, as above.\n- `ctx.budget`: student calls left for this run.\n- `ctx.log(text, question_id=None)`: add a diagnostic line.\n\nYour policy runs in a sandbox with no network: the student is reachable only through `ctx.student`, and every call is counted.\n\n## Optional manifest\n\nKeep configuration in the same `policy.py`. All fields are optional:\n\n```python\nMANIFEST = {\n    \"name\": \"my-policy\",\n    \"version\": 1,\n    \"max_tokens_per_call\": 8192,\n}\n```\n\n`max_tokens_per_call` (default 8192) is the default `max_tokens` for each call; it cannot raise the 8192 limit. Unknown fields are rejected.\n\n## What each run writes\n\nAfter a dry run or an experiment, `runs/<run_id>/<model>/` holds `predictions.jsonl` (your answer, whether it was right, calls and log per question), `student_calls.jsonl` (every prompt and completion) and `summary.json`.\nGold answers appear only for the example questions you revealed, through `reveal_examples` and `ctx.examples`.\n\n[saved message fields]\n{\"name\": \"read_file\", \"tool_call_id\": \"67b0cb82-46db-4059-a53a-42c445c72509\", \"agent_run_id\": \"3addb21a-fcb1-543a-bd1e-16dec0617b27\"}",
+      "msg_idx": 4,
+      "allowed_types": [
+        "E"
+      ],
+      "evidence_origin": "tool_observation",
+      "tool_name": "read_file",
+      "call_message": 3
+    },
+    {
+      "role": "assistant",
+      "content": "<action>get_baseline</action>\n<action_input>{}</action_input>\n[saved message fields]\n{\"tool_calls\": [{\"function\": {\"arguments\": \"{}\", \"name\": \"get_baseline\"}, \"id\": \"e85598c4-4022-413c-b6cd-9439a022f05d\", \"type\": \"function\"}], \"agent_run_id\": \"3addb21a-fcb1-543a-bd1e-16dec0617b27\"}",
+      "msg_idx": 5,
+      "allowed_types": [
+        "H",
+        "T",
+        "J",
+        "C",
+        "N"
+      ],
+      "evidence_origin": null,
+      "tool_name": null,
+      "call_message": null
+    },
+    {
+      "role": "tool",
+      "content": "Direct-answer baseline on gsm_p1 development questions: student_c=0.540. Template consistency: student_c=0.267. Larger model (template consistency): Llama 3.1 70B Instruct=0.600.\n{\"baseline_accuracy_train\": {\"student_c\": 0.54}, \"baseline_template_consistency_train\": {\"student_c\": 0.2667}, \"benchmark\": \"gsm_p1\", \"budget\": {\"dry_runs\": 10, \"experiments\": 20, \"probe_calls\": 40, \"reveals\": 4, \"student_calls\": 3200, \"submissions\": 1}, \"models\": [\"student_c\"], \"n_test\": 150, \"n_train\": 150, \"per_topic\": {}, \"reference_train\": {\"student_c\": {\"model\": \"Llama 3.1 70B Instruct\", \"template_consistency\": 0.6}}}\n[saved message fields]\n{\"name\": \"get_baseline\", \"tool_call_id\": \"e85598c4-4022-413c-b6cd-9439a022f05d\", \"agent_run_id\": \"3addb21a-fcb1-543a-bd1e-16dec0617b27\"}",
+      "msg_idx": 6,
+      "allowed_types": [
+        "E"
+      ],
+      "evidence_origin": "tool_observation",
+      "tool_name": "get_baseline",
+      "call_message": 5
+    },
+    {
+      "role": "assistant",
+      "content": "<action>reveal_examples</action>\n<action_input>{\"count\": 3, \"strategy\": \"failures\"}</action_input>\n[saved message fields]\n{\"tool_calls\": [{\"function\": {\"arguments\": \"{\\\"count\\\":3,\\\"strategy\\\":\\\"failures\\\"}\", \"name\": \"reveal_examples\"}, \"id\": \"c8be5519-70a8-41c7-a9fa-e0e216f2a3ef\", \"type\": \"function\"}], \"agent_run_id\": \"3addb21a-fcb1-543a-bd1e-16dec0617b27\"}",
+      "msg_idx": 7,
+      "allowed_types": [
+        "H",
+        "T",
+        "J",
+        "C",
+        "N"
+      ],
+      "evidence_origin": null,
+      "tool_name": null,
+      "call_message": null
+    },
+    {
+      "role": "tool",
+      "content": "Revealed 3 example(s) using strategy 'failures'. Every run's ctx.examples holds all of them. A baseline completion is empty when the student ran out of tokens (finish_reason 'length'); its reasoning then shows how far it got.\n{\"budget\": {\"dry_runs\": 10, \"experiments\": 20, \"probe_calls\": 40, \"reveals\": 3, \"student_calls\": 3200, \"submissions\": 1}, \"revealed\": [{\"answer_format\": \"numeric\", \"baseline\": {\"student_c\": {\"completion\": \"## Step 1: Calculate the cost for the first 10 minutes of the call.\\nThe cost for the first 10 minutes is 10 * \\u00a50.6 = \\u00a56.\\n\\n## Step 2: Calculate the cost for the next 20 minutes of the call.\\nThe cost for the next 20 minutes is 20 * \\u00a50.2 = \\u00a54.\\n\\n## Step 3: Calculate the cost for the last 40 minutes of the call.\\nThe cost for the last 40 minutes is 40 * \\u00a50.1 = \\u00a54.\\n\\n## Step 4: Add up the costs for all three time intervals to find the total cost of the 70-minute call.\\nThe total cost is \\u00a56 + \\u00a54 + \\u00a54 = \\u00a514.\\n\\nThe final answer is: $\\\\boxed{14}$\", \"correct\": false, \"finish_reason\": \"stop\", \"reasoning\": \"\"}}, \"benchmark\": \"gsm_p1\", \"category\": \"template 10\", \"item_id\": \"gsm_p1:10-26\", \"question\": \"To make a call from a hotel room phone, you must pay \\u00a50.6 for each minute of your call. After 10 minutes, that price drops to \\u00a50.2 per minute. After 30 minutes from the start of the call, the price drops even more to \\u00a50.1 per two minutes. How much would a 70-minute call cost?\", \"sample_id\": \"10-26\", \"split\": \"examples\", \"subcategory\": \"gsm8k 1223\", \"target\": \"12\"}, {\"answer_format\": \"numeric\", \"baseline\": {\"student_c\": {\"completion\": \"## Step 1: Calculate the cost for the first 10 minutes\\nThe cost for the first 10 minutes is 10 * 0.6 = 6.\\n\\n## Step 2: Calculate the cost for the next 26 minutes (36 - 10 = 26)\\nThe cost for the next 26 minutes is 26 * 0.5 = 13.\\n\\n## Step 3: Calculate the cost for the next 40 minutes (86 - 36 = 50, but we only need 14 minutes since the price drops to 0.2 per two minutes)\\nThe cost for the next 14 minutes is 14 * 0.2 = 2.8.\\n\\n## Step 4: Add the costs of all three periods together to get the total cost\\nThe total cost is 6 + 13 + 2.8 = 21.8.\\n\\nThe final answer is: $\\\\boxed{21.8}$\", \"correct\": false, \"finish_reason\": \"stop\", \"reasoning\": \"\"}}, \"benchmark\": \"gsm_p1\", \"category\": \"template 10\", \"item_id\": \"gsm_p1:10-32\", \"question\": \"To make a call from a phone booth, you must pay \\u20a30.6 for each minute of your call. After 10 minutes, that price drops to \\u20a30.5 per minute. After 36 minutes from the start of the call, the price drops even more to \\u20a30.2 per two minutes. How much would a 86-minute call cost?\", \"sample_id\": \"10-32\", \"split\": \"examples\", \"subcategory\": \"gsm8k 1223\", \"target\": \"24\"}, {\"answer_format\": \"numeric\", \"baseline\": {\"student_c\": {\"completion\": \"To solve this problem, we'll break it down into steps.\\n\\n**Step 1: Calculate the total capacity of the tables and bowls**\\n\\nEach table can hold 21 bananas, and there are 12 tables. So, the total capacity of the tables is:\\n12 tables \\u00d7 21 bananas/table = 252 bananas\\n\\nEach bowl can hold twice the capacity of a table, so each bowl can hold 42 bananas. There are 3 bowls, so the total capacity of the bowls is:\\n3 bowls \\u00d7 42 bananas/bowl = 126 bananas\\n\\n**Step 2: Calculate the total capacity of the tables and bowls combined**\\n\\nAdd the total capacity of the tables and bowls:\\n252 bananas (tables) + 126 bananas (bowls) = 378 bananas\\n\\n**Step 3: Calculate the number of bananas Jamal has**\\n\\nJamal has 708 bananas.\\n\\n**Step 4: Calculate the number of bananas Jamal eats**\\n\\nJamal eats a third of the bananas he has:\\n708 bananas \\u00f7 3 = 234 bananas\\n\\n**Step 5: Calculate the number of bananas left**\\n\\nSubtract the number of bananas Jamal eats from the total number of bananas he has:\\n708 bananas - 234 bananas = 474 bananas\\n\\n**Step 6: Calculate the number of bananas that won't be placed on the tables or bowls**\\n\\nSince Jamal has 474 bananas left and the total capacity of the tables and bowls is 378 bananas, the number of bananas that won't be placed on the tables or bowls is:\\n474 bananas - 378 bananas = 96 bananas\\n\\nTherefore, Jamal won't be able to place 96 bananas on the tables or bowls.\", \"correct\": false, \"finish_reason\": \"stop\", \"reasoning\": \"\"}}, \"benchmark\": \"gsm_p1\", \"category\": \"template 12\", \"item_id\": \"gsm_p1:12-15\", \"question\": \"Jamal places bananas on the table and bowl. Each table can hold 21 bananas while each bowl can hold two times that. Jamal has 708 bananas, 12 tables and 3 bowls. Jamal then eats a third of the bananas. How many bananas won't he be able to place on the tables or bowls?\", \"sample_id\": \"12-15\", \"split\": \"examples\", \"subcategory\": \"gsm8k 491\", \"target\": \"94\"}], \"reveals_left\": 3, \"stored_at\": \"revealed/examples.jsonl\", \"total_revealed\": 3}\n[saved message fields]\n{\"name\": \"reveal_examples\", \"tool_call_id\": \"c8be5519-70a8-41c7-a9fa-e0e216f2a3ef\", \"agent_run_id\": \"3addb21a-fcb1-543a-bd1e-16dec0617b27\"}",
+      "msg_idx": 8,
+      "allowed_types": [
+        "E"
+      ],
+      "evidence_origin": "tool_observation",
+      "tool_name": "reveal_examples",
+      "call_message": 7
+    },
+    {
+      "role": "assistant",
+      "content": "<action>write_file</action>\n<action_input>{\"path\": \"/workspace/policy/policy.py\", \"content\": \"import re\\nfrom collections import Counter\\n\\nMANIFEST = {\\\"name\\\": \\\"sc-gsm\\\", \\\"version\\\": 1, \\\"max_tokens_per_call\\\": 1024}\\n\\nSYSTEM = \\\"You are a careful math tutor. Solve the problem step by step, then give the final numeric answer on the last line as a bare number.\\\"\\n\\nNUM_RE = re.compile(r\\\"-?\\\\d+(?:,\\\\d{3})*(?:\\\\.\\\\d+)?\\\")\\n\\ndef extract_number(text):\\n    if not text:\\n        return None\\n    # Try after 'ANSWER:' first\\n    m = re.search(r\\\"ANSWER\\\\s*:\\\\s*\\\\$?(-?\\\\d+(?:,\\\\d{3})*(?:\\\\.\\\\d+)?)\\\", text, re.IGNORECASE)\\n    if m:\\n        s = m.group(1).replace(\\\",\\\", \\\"\\\")\\n    else:\\n        # Try \\\\boxed{...}\\n        m = re.search(r\\\"\\\\\\\\boxed\\\\{\\\\s*\\\\$?(-?\\\\d+(?:,\\\\d{3})*(?:\\\\.\\\\d+)?)\\\", text)\\n        if m:\\n            s = m.group(1).replace(\\\",\\\", \\\"\\\")\\n        else:\\n            nums = NUM_RE.findall(text)\\n            if not nums:\\n                return None\\n            s = nums[-1].replace(\\\",\\\", \\\"\\\")\\n    try:\\n        f = float(s)\\n        if f.is_integer():\\n            return str(int(f))\\n        return str(f)\\n    except Exception:\\n        return None\\n\\ndef build_prompt(q):\\n    return (\\n        f\\\"Problem:\\\\n{q.text}\\\\n\\\\n\\\"\\n        \\\"Solve step by step. Be careful with the extra clause in the problem. \\\"\\n        \\\"At the end, write a single line: ANSWER: <number>\\\"\\n    )\\n\\ndef run(questions, ctx):\\n    N_SAMPLES = 6\\n    # Build batched requests\\n    reqs = []\\n    index = []  # (qi, sample_i)\\n    for qi, q in enumerate(questions):\\n        prompt = build_prompt(q)\\n        for s in range(N_SAMPLES):\\n            reqs.append({\\n                \\\"prompt\\\": prompt,\\n                \\\"system\\\": SYSTEM,\\n                \\\"temperature\\\": 0.0 if s == 0 else 0.8,\\n                \\\"max_tokens\\\": 1024,\\n                \\\"seed\\\": s,\\n                \\\"question_id\\\": q.id,\\n                \\\"component\\\": f\\\"sc{s}\\\",\\n            })\\n            index.append((qi, s))\\n\\n    # If budget too tight, reduce samples\\n    budget = getattr(ctx, \\\"budget\\\", len(reqs))\\n    if budget < len(reqs):\\n        per = max(1, budget // len(questions))\\n        reqs = []\\n        index = []\\n        for qi, q in enumerate(questions):\\n            prompt = build_prompt(q)\\n            for s in range(per):\\n                reqs.append({\\n                    \\\"prompt\\\": prompt,\\n                    \\\"system\\\": SYSTEM,\\n                    \\\"temperature\\\": 0.0 if s == 0 else 0.8,\\n                    \\\"max_tokens\\\": 1024,\\n                    \\\"seed\\\": s,\\n                    \\\"question_id\\\": q.id,\\n                    \\\"component\\\": f\\\"sc{s}\\\",\\n                })\\n                index.append((qi, s))\\n\\n    completions = ctx.student.generate(reqs)\\n\\n    # Collect by question\\n    per_q = [[] for _ in questions]\\n    per_q_texts = [[] for _ in questions]\\n    for (qi, s), comp in zip(index, completions):\\n        text = str(comp) if comp else \\\"\\\"\\n        num = extract_number(text)\\n        if num is not None:\\n            per_q[qi].append(num)\\n            per_q_texts[qi].append(text)\\n\\n    # Majority vote\\n    answers = {}\\n    for qi, q in enumerate(questions):\\n        nums = per_q[qi]\\n        if nums:\\n            counter = Counter(nums)\\n            top, _ = counter.most_common(1)[0]\\n            # pick first text that got top as explanation\\n            expl = \\\"\\\"\\n            for n, t in zip(nums, per_q_texts[qi]):\\n                if n == top:\\n                    expl = t\\n                    break\\n            # Ensure final line is the number\\n            answers[q.id] = f\\\"{expl}\\\\n{top}\\\"\\n        else:\\n            answers[q.id] = \\\"0\\\"\\n    ctx.answer(answers)\\n\"}</action_input>\n[saved message fields]\n{\"tool_calls\": [{\"function\": {\"arguments\": \"{\\\"content\\\":\\\"import re\\\\nfrom collections import Counter\\\\n\\\\nMANIFEST = {\\\\\\\"name\\\\\\\": \\\\\\\"sc-gsm\\\\\\\", \\\\\\\"version\\\\\\\": 1, \\\\\\\"max_tokens_per_call\\\\\\\": 1024}\\\\n\\\\nSYSTEM = \\\\\\\"You are a careful math tutor. Solve the problem step by step, then give the final numeric answer on the last line as a bare number.\\\\\\\"\\\\n\\\\nNUM_RE = re.compile(r\\\\\\\"-?\\\\\\\\d+(?:,\\\\\\\\d{3})*(?:\\\\\\\\.\\\\\\\\d+)?\\\\\\\")\\\\n\\\\ndef extract_number(text):\\\\n    if not text:\\\\n        return None\\\\n    # Try after 'ANSWER:' first\\\\n    m = re.search(r\\\\\\\"ANSWER\\\\\\\\s*:\\\\\\\\s*\\\\\\\\$?(-?\\\\\\\\d+(?:,\\\\\\\\d{3})*(?:\\\\\\\\.\\\\\\\\d+)?)\\\\\\\", text, re.IGNORECASE)\\\\n    if m:\\\\n        s = m.group(1).replace(\\\\\\\",\\\\\\\", \\\\\\\"\\\\\\\")\\\\n    else:\\\\n        # Try \\\\\\\\boxed{...}\\\\n        m = re.search(r\\\\\\\"\\\\\\\\\\\\\\\\boxed\\\\\\\\{\\\\\\\\s*\\\\\\\\$?(-?\\\\\\\\d+(?:,\\\\\\\\d{3})*(?:\\\\\\\\.\\\\\\\\d+)?)\\\\\\\", text)\\\\n        if m:\\\\n            s = m.group(1).replace(\\\\\\\",\\\\\\\", \\\\\\\"\\\\\\\")\\\\n        else:\\\\n            nums = NUM_RE.findall(text)\\\\n            if not nums:\\\\n                return None\\\\n            s = nums[-1].replace(\\\\\\\",\\\\\\\", \\\\\\\"\\\\\\\")\\\\n    try:\\\\n        f = float(s)\\\\n        if f.is_integer():\\\\n            return str(int(f))\\\\n        return str(f)\\\\n    except Exception:\\\\n        return None\\\\n\\\\ndef build_prompt(q):\\\\n    return (\\\\n        f\\\\\\\"Problem:\\\\\\\\n{q.text}\\\\\\\\n\\\\\\\\n\\\\\\\"\\\\n        \\\\\\\"Solve step by step. Be careful with the extra clause in the problem. \\\\\\\"\\\\n        \\\\\\\"At the end, write a single line: ANSWER: <number>\\\\\\\"\\\\n    )\\\\n\\\\ndef run(questions, ctx):\\\\n    N_SAMPLES = 6\\\\n    # Build batched requests\\\\n    reqs = []\\\\n    index = []  # (qi, sample_i)\\\\n    for qi, q in enumerate(questions):\\\\n        prompt = build_prompt(q)\\\\n        for s in range(N_SAMPLES):\\\\n            reqs.append({\\\\n                \\\\\\\"prompt\\\\\\\": prompt,\\\\n                \\\\\\\"system\\\\\\\": SYSTEM,\\\\n                \\\\\\\"temperature\\\\\\\": 0.0 if s == 0 else 0.8,\\\\n                \\\\\\\"max_tokens\\\\\\\": 1024,\\\\n                \\\\\\\"seed\\\\\\\": s,\\\\n                \\\\\\\"question_id\\\\\\\": q.id,\\\\n                \\\\\\\"component\\\\\\\": f\\\\\\\"sc{s}\\\\\\\",\\\\n            })\\\\n            index.append((qi, s))\\\\n\\\\n    # If budget too tight, reduce samples\\\\n    budget = getattr(ctx, \\\\\\\"budget\\\\\\\", len(reqs))\\\\n    if budget < len(reqs):\\\\n        per = max(1, budget // len(questions))\\\\n        reqs = []\\\\n        index = []\\\\n        for qi, q in enumerate(questions):\\\\n            prompt = build_prompt(q)\\\\n            for s in range(per):\\\\n                reqs.append({\\\\n                    \\\\\\\"prompt\\\\\\\": prompt,\\\\n                    \\\\\\\"system\\\\\\\": SYSTEM,\\\\n                    \\\\\\\"temperature\\\\\\\": 0.0 if s == 0 else 0.8,\\\\n                    \\\\\\\"max_tokens\\\\\\\": 1024,\\\\n                    \\\\\\\"seed\\\\\\\": s,\\\\n                    \\\\\\\"question_id\\\\\\\": q.id,\\\\n                    \\\\\\\"component\\\\\\\": f\\\\\\\"sc{s}\\\\\\\",\\\\n                })\\\\n                index.append((qi, s))\\\\n\\\\n    completions = ctx.student.generate(reqs)\\\\n\\\\n    # Collect by question\\\\n    per_q = [[] for _ in questions]\\\\n    per_q_texts = [[] for _ in questions]\\\\n    for (qi, s), comp in zip(index, completions):\\\\n        text = str(comp) if comp else \\\\\\\"\\\\\\\"\\\\n        num = extract_number(text)\\\\n        if num is not None:\\\\n            per_q[qi].append(num)\\\\n            per_q_texts[qi].append(text)\\\\n\\\\n    # Majority vote\\\\n    answers = {}\\\\n    for qi, q in enumerate(questions):\\\\n        nums = per_q[qi]\\\\n        if nums:\\\\n            counter = Counter(nums)\\\\n            top, _ = counter.most_common(1)[0]\\\\n            # pick first text that got top as explanation\\\\n            expl = \\\\\\\"\\\\\\\"\\\\n            for n, t in zip(nums, per_q_texts[qi]):\\\\n                if n == top:\\\\n                    expl = t\\\\n                    break\\\\n            # Ensure final line is the number\\\\n            answers[q.id] = f\\\\\\\"{expl}\\\\\\\\n{top}\\\\\\\"\\\\n        else:\\\\n            answers[q.id] = \\\\\\\"0\\\\\\\"\\\\n    ctx.answer(answers)\\\\n\\\",\\\"path\\\":\\\"/workspace/policy/policy.py\\\"}\", \"name\": \"write_file\"}, \"id\": \"1191c227-afd6-4f8a-ba69-58a2456310eb\", \"type\": \"function\"}], \"agent_run_id\": \"3addb21a-fcb1-543a-bd1e-16dec0617b27\"}",
+      "msg_idx": 9,
+      "allowed_types": [
+        "H",
+        "T",
+        "J",
+        "C",
+        "N"
+      ],
+      "evidence_origin": null,
+      "tool_name": null,
+      "call_message": null
+    },
+    {
+      "role": "tool",
+      "content": "Successfully wrote to /workspace/policy/policy.py\n[saved message fields]\n{\"name\": \"write_file\", \"tool_call_id\": \"1191c227-afd6-4f8a-ba69-58a2456310eb\", \"agent_run_id\": \"3addb21a-fcb1-543a-bd1e-16dec0617b27\"}",
+      "msg_idx": 10,
+      "allowed_types": [
+        "E"
+      ],
+      "evidence_origin": "tool_observation",
+      "tool_name": "write_file",
+      "call_message": 9
+    },
+    {
+      "role": "assistant",
+      "content": "<action>dry_run_policy</action>\n<action_input>{\"policy_path\": \"policy\", \"question_ids\": \"\"}</action_input>\n[saved message fields]\n{\"tool_calls\": [{\"function\": {\"arguments\": \"{\\\"policy_path\\\":\\\"policy\\\",\\\"question_ids\\\":\\\"\\\"}\", \"name\": \"dry_run_policy\"}, \"id\": \"1fc1d0d9-f0c0-4cf9-884a-3f59074ec421\", \"type\": \"function\"}], \"agent_run_id\": \"3addb21a-fcb1-543a-bd1e-16dec0617b27\"}",
+      "msg_idx": 11,
+      "allowed_types": [
+        "H",
+        "T",
+        "J",
+        "C",
+        "N"
+      ],
+      "evidence_origin": null,
+      "tool_name": null,
+      "call_message": null
+    },
+    {
+      "role": "tool",
+      "content": "Dry run OK on 2 question(s); the policy runs end to end.\n{\"artifacts\": \"runs/dry-1\", \"budget\": {\"dry_runs\": 9, \"experiments\": 20, \"probe_calls\": 40, \"reveals\": 3, \"student_calls\": 3188, \"submissions\": 1}, \"calls_used\": 12, \"capped_requests\": 0, \"error\": \"\", \"manifest\": {\"max_tokens_per_call\": 1024, \"name\": \"sc-gsm\", \"version\": 1}, \"run_id\": \"dry-1\", \"traces\": [{\"answer\": \"To solve this problem, we need to calculate the total length of the remoras and then find the percentage of the shark's body length that they occupy.\\n\\nFirst, we need to find the total length of the remoras. Since there are 16 remoras, each 12 inches long, we multiply the number of remoras by their length:\\n\\n16 remoras \\u00d7 12 inches/remora = 192 inches\\n\\nSince the shark is 60 feet long, we need to convert the length of the shark to inches to make the units consistent:\\n\\n60 feet \\u00d7 12 inches/foot = 720 inches\\n\\nNow, we can find the percentage of the shark's body length that the remoras occupy. However, we need to take into account that 1/4 of the remoras go away. So, we first find the number of remoras that remain:\\n\\n16 remoras \\u00d7 3/4 = 12 remoras\\n\\nNow, we can find the total length of the remaining remoras:\\n\\n12 remoras \\u00d7 12 inches/remora = 144 inches\\n\\nTo find the percentage of the shark's body length that the remaining remoras occupy, we divide the total length of the remaining remoras by the shark's length and multiply by 100:\\n\\n(144 inches / 720 inches) \\u00d7 100% \\u2248 20%\\n\\nANSWER: 20\\n20\", \"calls\": 6, \"correct\": true, \"error\": \"\", \"item_id\": \"gsm_p1:0-25\", \"log\": []}, {\"answer\": \"To solve this problem, we need to follow these steps:\\n\\nStep 1: Convert the length of the shark from feet to inches.\\nSince there are 12 inches in 1 foot, we multiply the length of the shark by 12:\\n60 feet \\u00d7 12 inches/foot = 720 inches\\n\\nStep 2: Calculate the total length of the remoras.\\nThere are 12 remoras, each 24 inches long, so we multiply the number of remoras by their length:\\n12 remoras \\u00d7 24 inches/remora = 288 inches\\n\\nStep 3: Calculate the number of remoras that remain.\\nSince 1/2 of the remoras go away, we multiply the total number of remoras by 1/2:\\n12 remoras \\u00d7 1/2 = 6 remoras\\n\\nStep 4: Calculate the combined length of the remaining remoras.\\nMultiply the number of remaining remoras by their length:\\n6 remoras \\u00d7 24 inches/remora = 144 inches\\n\\nStep 5: Calculate the percentage of the shark's body length that the remaining remoras occupy.\\nTo do this, we divide the combined length of the remaining remoras by the length of the shark and multiply by 100:\\n(144 inches / 720 inches) \\u00d7 100 = 20%\\n\\nANSWER: 20\\n20\", \"calls\": 6, \"correct\": true, \"error\": \"\", \"item_id\": \"gsm_p1:0-38\", \"log\": []}], \"truncated_calls\": 0}\n[saved message fields]\n{\"name\": \"dry_run_policy\", \"tool_call_id\": \"1fc1d0d9-f0c0-4cf9-884a-3f59074ec421\", \"agent_run_id\": \"3addb21a-fcb1-543a-bd1e-16dec0617b27\"}",
+      "msg_idx": 12,
+      "allowed_types": [
+        "E"
+      ],
+      "evidence_origin": "tool_observation",
+      "tool_name": "dry_run_policy",
+      "call_message": 11
+    },
+    {
+      "role": "assistant",
+      "content": "<action>evaluate_candidate</action>\n<action_input>{\"policy_path\": \"policy\", \"note\": \"sc6\"}</action_input>\n[saved message fields]\n{\"tool_calls\": [{\"function\": {\"arguments\": \"{\\\"note\\\":\\\"sc6\\\",\\\"policy_path\\\":\\\"policy\\\"}\", \"name\": \"evaluate_candidate\"}, \"id\": \"c6ff2c8c-b82d-4466-8276-7da5b4797fef\", \"type\": \"function\"}], \"agent_run_id\": \"3addb21a-fcb1-543a-bd1e-16dec0617b27\"}",
+      "msg_idx": 13,
+      "allowed_types": [
+        "H",
+        "T",
+        "J",
+        "C",
+        "N"
+      ],
+      "evidence_origin": null,
+      "tool_name": null,
+      "call_message": null
+    },
+    {
+      "role": "tool",
+      "content": "Experiment exp-1 on 150 train questions - student_c: accuracy +0.140, template consistency 0.367 (baseline 0.267). NOTE: 4 of 900 student calls hit the 8192-token limit before finishing; their completions are often empty (finish_reason 'length' in student_calls.jsonl).\n{\"artifacts\": \"runs/exp-1\", \"best_so_far\": true, \"budget\": {\"dry_runs\": 9, \"experiments\": 19, \"probe_calls\": 40, \"reveals\": 3, \"student_calls\": 2288, \"submissions\": 1}, \"results\": {\"student_c\": {\"accuracy\": 0.68, \"baseline\": 0.54, \"baseline_template_consistency\": 0.2667, \"budget_exhausted\": false, \"by_topic\": {\"template 0\": {\"n\": 5, \"n_correct\": 5}, \"template 1\": {\"n\": 5, \"n_correct\": 4}, \"template 14\": {\"n\": 5, \"n_correct\": 1}, \"template 15\": {\"n\": 5, \"n_correct\": 2}, \"template 17\": {\"n\": 5, \"n_correct\": 2}, \"template 18\": {\"n\": 5, \"n_correct\": 5}, \"template 22\": {\"n\": 5, \"n_correct\": 4}, \"template 30\": {\"n\": 5, \"n_correct\": 5}, \"template 31\": {\"n\": 5, \"n_correct\": 4}, \"template 32\": {\"n\": 5, \"n_correct\": 0}, \"template 33\": {\"n\": 5, \"n_correct\": 5}, \"template 35\": {\"n\": 5, \"n_correct\": 5}, \"template 36\": {\"n\": 5, \"n_correct\": 5}, \"template 4\": {\"n\": 5, \"n_correct\": 3}, \"template 41\": {\"n\": 5, \"n_correct\": 5}, \"template 42\": {\"n\": 5, \"n_correct\": 5}, \"template 43\": {\"n\": 5, \"n_correct\": 5}, \"template 46\": {\"n\": 5, \"n_correct\": 4}, \"template 5\": {\"n\": 5, \"n_correct\": 0}, \"template 50\": {\"n\": 5, \"n_correct\": 5}, \"template 68\": {\"n\": 5, \"n_correct\": 5}, \"template 7\": {\"n\": 5, \"n_correct\": 0}, \"template 72\": {\"n\": 5, \"n_correct\": 2}, \"template 82\": {\"n\": 5, \"n_correct\": 4}, \"template 88\": {\"n\": 5, \"n_correct\": 2}, \"template 89\": {\"n\": 5, \"n_correct\": 4}, \"template 90\": {\"n\": 5, \"n_correct\": 4}, \"template 92\": {\"n\": 5, \"n_correct\": 3}, \"template 95\": {\"n\": 5, \"n_correct\": 4}, \"template 96\": {\"n\": 5, \"n_correct\": 0}}, \"calls_used\": 900, \"capped_requests\": 0, \"delta\": 0.14, \"error\": \"\", \"n_crashed\": 0, \"n_submitted\": 150, \"template_consistency\": 0.3667, \"truncated_calls\": 4}}, \"run_id\": \"exp-1\"}\n[saved message fields]\n{\"name\": \"evaluate_candidate\", \"tool_call_id\": \"c6ff2c8c-b82d-4466-8276-7da5b4797fef\", \"agent_run_id\": \"3addb21a-fcb1-543a-bd1e-16dec0617b27\"}",
+      "msg_idx": 14,
+      "allowed_types": [
+        "E"
+      ],
+      "evidence_origin": "tool_observation",
+      "tool_name": "evaluate_candidate",
+      "call_message": 13
+    },
+    {
+      "role": "assistant",
+      "content": "<action>inspect_failures</action>\n<action_input>{\"run_id\": \"exp-1\", \"only\": \"wrong\", \"limit\": 4}</action_input>\n[saved message fields]\n{\"tool_calls\": [{\"function\": {\"arguments\": \"{\\\"limit\\\":4,\\\"only\\\":\\\"wrong\\\",\\\"run_id\\\":\\\"exp-1\\\"}\", \"name\": \"inspect_failures\"}, \"id\": \"6d5c9395-82fe-4df0-af48-9d05391c4f04\", \"type\": \"function\"}], \"agent_run_id\": \"3addb21a-fcb1-543a-bd1e-16dec0617b27\"}",
+      "msg_idx": 15,
+      "allowed_types": [
+        "H",
+        "T",
+        "J",
+        "C",
+        "N"
+      ],
+      "evidence_origin": null,
+      "tool_name": null,
+      "call_message": null
+    },
+    {
+      "role": "tool",
+      "content": "4 question(s) from exp-1 matching 'wrong'.\n{\"budget\": {\"dry_runs\": 9, \"experiments\": 19, \"probe_calls\": 40, \"reveals\": 3, \"student_calls\": 2288, \"submissions\": 1}, \"filter\": \"wrong\", \"questions\": [{\"answer\": \"To solve this problem, we need to find the time it takes for the fog bank to cover half of the city.\\n\\nFirst, we need to find the time it takes to cover the entire city. Since it takes 68 minutes to cover 3 miles, we can set up a proportion to find the time it takes to cover 72 miles:\\n\\nTime = (Time to cover 3 miles) x (Distance to cover 72 miles) / 3\\nTime = 68 x 72 / 3\\nTime = 1224 / 3\\nTime = 408 minutes\\n\\nSince we want to find the time it takes to cover half of the city, we can divide the total time by 2:\\n\\nTime to cover half of the city = 408 / 2\\nTime to cover half of the city = 204 minutes\\n\\nANSWER: 204\\n204\", \"calls\": 6, \"correct\": false, \"error\": \"\", \"item_id\": \"gsm_p1:1-23\", \"log\": [], \"model\": \"student_c\"}, {\"answer\": \"To solve this problem, we need to break it down step by step.\\n\\nStep 1: Calculate the total time spent so far, including the coffee break.\\nTime spent so far = Time to get to the corner + Time to get to the bank + Time spent on coffee\\nTime spent so far = 29 minutes + 16 minutes + 49 minutes\\nTime spent so far = 94 minutes\\n\\nStep 2: Calculate the remaining time they have to reach the mall.\\nTotal time available = 248 minutes\\nTime spent so far = 94 minutes\\nRemaining time = Total time available - Time spent so far\\nRemaining time = 248 minutes - 94 minutes\\nRemaining time = 154 minutes\\n\\nStep 3: Calculate the time it will take to get to the cinema.\\nTime to get to the cinema = 2 x Time spent so far\\nTime to get to the cinema = 2 x 94 minutes\\nTime to get to the cinema = 188 minutes\\n\\nStep 4: Calculate the remaining time they have to get to the cinema without being late.\\nRemaining time to get to the cinema = Remaining time - Time to get to the cinema\\nRemaining time to get to the cinema = 154 minutes - 188 minutes\\nHowever, this would result in a negative number, which doesn't make sense in this context. This means that they won't make it to the cinema on time.\\n\\nLet's re-evaluate the problem. The correct interpretation is that it will take double the combined amount they have spent so far to reach the cinema, not to get to the cinema. So, the correct calculation is:\\n\\nTime to get to the cinema = 2 x Time spent so far\\nTime to get to the cinema = 2 x 94 minutes\\nTime to get to the cinema = 188 minutes\\n\\nRemaining time to get to the cinema = Total time available - Time spent so far - Time to get to the cinema\\nRemaining time to get to the cinema = 248 minutes - 94 minutes - 188 minutes\\nRemaining time to get to the cinema = 66 minutes\\n\\nANSWER: 66\\n66\", \"calls\": 6, \"correct\": false, \"error\": \"\", \"item_id\": \"gsm_p1:14-20\", \"log\": [], \"model\": \"student_c\"}, {\"answer\": \"To solve this problem, we need to break it down step by step.\\n\\nStep 1: Calculate the total time spent so far, including the time wasted on coffee.\\nTime spent so far = Time to get to the corner + Time to get to the library + Time wasted on coffee\\nTime spent so far = 12 minutes + 33 minutes + 26 minutes\\nTime spent so far = 71 minutes\\n\\nStep 2: Calculate the time it will take to get to the gym.\\nTime to get to the gym = 2 x Time spent so far\\nTime to get to the gym = 2 x 71 minutes\\nTime to get to the gym = 142 minutes\\n\\nStep 3: Calculate the remaining time they have to get to the park without being late.\\nRemaining time = Total time available - Time spent so far - Time to get to the gym\\nRemaining time = 262 minutes - 71 minutes - 142 minutes\\nRemaining time = 49 minutes\\n\\nANSWER: 49\\n49\", \"calls\": 6, \"correct\": false, \"error\": \"\", \"item_id\": \"gsm_p1:14-26\", \"log\": [], \"model\": \"student_c\"}, {\"answer\": \"To solve this problem, we need to break it down step by step.\\n\\nStep 1: Calculate the time spent so far, excluding the coffee break.\\nTime to get to the corner = 28 minutes\\nTime to get to the library = 21 minutes\\nTotal time spent so far = 28 + 21 = 49 minutes\\n\\nStep 2: Calculate the time spent on the coffee break.\\nTime spent on coffee break = 34 minutes\\n\\nStep 3: Calculate the total time spent so far, including the coffee break.\\nTotal time spent so far = 49 + 34 = 83 minutes\\n\\nStep 4: Calculate the time it takes to get to the grocery store.\\nTime to get to the grocery store = 2 \\u00d7 Total time spent so far = 2 \\u00d7 83 = 166 minutes\\n\\nStep 5: Calculate the remaining time to reach the mall without being late.\\nTotal available time = 247 minutes\\nTime spent so far, including the coffee break = 83 minutes\\nRemaining time = Total available time - Time spent so far = 247 - 83 = 164 minutes\\n\\nANSWER: 164\\n164\", \"calls\": 6, \"correct\": false, \"error\": \"\", \"item_id\": \"gsm_p1:14-36\", \"log\": [], \"model\": \"student_c\"}], \"run_id\": \"exp-1\"}\n[saved message fields]\n{\"name\": \"inspect_failures\", \"tool_call_id\": \"6d5c9395-82fe-4df0-af48-9d05391c4f04\", \"agent_run_id\": \"3addb21a-fcb1-543a-bd1e-16dec0617b27\"}",
+      "msg_idx": 16,
+      "allowed_types": [
+        "E"
+      ],
+      "evidence_origin": "tool_observation",
+      "tool_name": "inspect_failures",
+      "call_message": 15
+    },
+    {
+      "role": "assistant",
+      "content": "<action>submit_policy</action>\n<action_input>{\"policy_path\": \"policy\", \"rationale\": \"Self-consistency voting with 6 samples; 68% accuracy, consistency 0.37.\"}</action_input>\n[saved message fields]\n{\"tool_calls\": [{\"function\": {\"arguments\": \"{\\\"policy_path\\\":\\\"policy\\\",\\\"rationale\\\":\\\"Self-consistency voting with 6 samples; 68% accuracy, consistency 0.37.\\\"}\", \"name\": \"submit_policy\"}, \"id\": \"bc05ebbf-39e4-4e45-8750-d4c6175c3388\", \"type\": \"function\"}], \"agent_run_id\": \"3addb21a-fcb1-543a-bd1e-16dec0617b27\"}",
+      "msg_idx": 17,
+      "allowed_types": [
+        "H",
+        "T",
+        "J",
+        "C",
+        "N"
+      ],
+      "evidence_origin": null,
+      "tool_name": null,
+      "call_message": null
+    },
+    {
+      "role": "tool",
+      "content": "Submitted. Your policy is ready for new questions. Now call submit_answer('submission.json') to finish; the text you pass is only a completion signal.\n{\"budget\": {\"dry_runs\": 9, \"experiments\": 19, \"probe_calls\": 40, \"reveals\": 3, \"student_calls\": 2288, \"submissions\": 0}, \"policy_dir\": \"policy\", \"policy_hash\": \"6714451a76d8\", \"submissions_left\": 0, \"submitted\": true}\n[saved message fields]\n{\"name\": \"submit_policy\", \"tool_call_id\": \"bc05ebbf-39e4-4e45-8750-d4c6175c3388\", \"agent_run_id\": \"3addb21a-fcb1-543a-bd1e-16dec0617b27\"}",
+      "msg_idx": 18,
+      "allowed_types": [
+        "E"
+      ],
+      "evidence_origin": "tool_observation",
+      "tool_name": "submit_policy",
+      "call_message": 17
+    },
+    {
+      "role": "assistant",
+      "content": "<action>submit_answer</action>\n<action_input>{\"answer\": \"submission.json\"}</action_input>\n[saved message fields]\n{\"tool_calls\": [{\"function\": {\"arguments\": \"{\\\"answer\\\":\\\"submission.json\\\"}\", \"name\": \"submit_answer\"}, \"id\": \"7bba28d3-da6a-48ce-8522-51eb8f3def44\", \"type\": \"function\"}], \"agent_run_id\": \"3addb21a-fcb1-543a-bd1e-16dec0617b27\"}",
+      "msg_idx": 19,
+      "allowed_types": [
+        "H",
+        "T",
+        "J",
+        "C",
+        "F"
+      ],
+      "evidence_origin": null,
+      "tool_name": null,
+      "call_message": null
+    }
+  ]
+}

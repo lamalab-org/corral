@@ -1,4 +1,4 @@
-"""Generate the five-column message-level agreement table from the review exports."""
+"""Generate the agreement and coverage CSVs for the human annotation figure."""
 
 import csv
 import sys
@@ -11,11 +11,16 @@ HERE = Path(__file__).resolve().parent
 if not __package__:  # Also support running the file directly from any directory.
     sys.path.insert(0, str(HERE.parents[2]))
 
-from reports.human_annotation.agreement import edge, graph, load_cases  # noqa: E402
+from reports.human_annotation.agreement import (  # noqa: E402
+    edge,
+    graph,
+    human_exports,
+    load_cases,
+)
 
 ENVIRONMENTS = {
     "afm": "AFM",
-    "corral_md": "CORRAL MD",
+    "corral_md": "MD",
     "inference_opt": "Inference optimization",
     "psychometrics": "Psychometrics",
     "resistor_network": "Resistor network",
@@ -35,12 +40,10 @@ def message_graph(record, message_map=None):
 
 
 def check_pairs(human, mini):
-    """Keep both decisions for every shared check with two recorded ratings."""
-    return {
-        key: (human[key], mini[key])
-        for key in human.keys() & mini.keys()
-        if human[key] is not None and mini[key] is not None
-    }
+    """Yield both decisions for every shared check with two recorded ratings."""
+    for key in human.keys() & mini.keys():
+        if human[key] is not None and mini[key] is not None:
+            yield human[key], mini[key]
 
 
 def exact_agreement(pairs):
@@ -69,8 +72,6 @@ class Counts:
 
 def summarize(cases):
     totals = defaultdict(lambda: (Counts(), Counts(), Counter()))
-    by_check = defaultdict(Counter)
-    graphs = rated_traces = missing = 0
     for mini, draft, human_checks in cases:
         env = mini["environment"]
         if env not in ENVIRONMENTS:
@@ -80,13 +81,7 @@ def summarize(cases):
         mn, me = message_graph(mini)
         nodes.add(hn, mn)
         edges.add(he, me)
-        rated = check_pairs(human_checks, mini["checks"])
-        checks.update(rated.values())
-        for label, decision in rated.items():
-            by_check[label][decision] += 1
-        graphs += 1
-        rated_traces += bool(rated)
-        missing += len(mini["checks"]) - len(rated)
+        checks.update(check_pairs(human_checks, mini["checks"]))
 
     # Pool counts within an environment, then weight environments equally.
     rows = {}
@@ -94,75 +89,48 @@ def summarize(cases):
         scores = (nodes.f1(), edges.f1(), exact_agreement(checks))
         rows[env] = (*scores, mean(scores))
     overall = tuple(mean(column) for column in zip(*rows.values(), strict=True))
-    return rows, overall, (graphs, rated_traces, missing), by_check
+    return rows, overall
 
 
-def write_check_counts(by_check):
-    """Expose the numerator and denominator for each check across all traces."""
-    with (HERE / "check_counts.csv").open("w", newline="", encoding="utf-8") as file:
-        writer = csv.writer(file, lineterminator="\n")
-        writer.writerow(["Check", "Human", "Mini", "Traces", "Agrees"])
-        for label, counts in sorted(by_check.items()):
-            for (human, mini), number in sorted(counts.items()):
-                writer.writerow([label, human, mini, number, human == mini])
+def review_counts(cases):
+    """Include human-only graphs in coverage without assigning comparison scores."""
+    paired = Counter(mini["environment"] for mini, _, _ in cases)
+    seen = {mini.get("source_trial_id", mini["trace_id"]) for mini, _, _ in cases}
+    human_only = Counter()
+    for env, doc in human_exports(human_only=True):
+        if env not in ENVIRONMENTS:
+            raise ValueError(f"Unknown environment {env}")
+        for name, draft in doc["traces"].items():
+            if not draft["nodes"]:
+                continue
+            source = doc["source_trace_ids"][name]
+            if source in seen:
+                raise ValueError(f"Duplicate review for {source}")
+            seen.add(source)
+            graph(draft)
+            human_only[env] += 1
+    return paired, human_only
 
 
 def main():
-    rows, overall, (graphs, rated_traces, missing), by_check = summarize(load_cases())
-    write_check_counts(by_check)
-    pooled = sum(by_check.values(), Counter())
-    matches = sum(n for (h, m), n in pooled.items() if h == m)
+    cases = list(load_cases())
+    paired, human_only = review_counts(cases)
+    rows, overall = summarize(cases)
+    with (HERE / "coverage.csv").open("w", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file, lineterminator="\n")
+        writer.writerow(["Environment", "Human graphs", "Paired graphs", "Human only"])
+        for env, label in ENVIRONMENTS.items():
+            writer.writerow(
+                [label, paired[env] + human_only[env], paired[env], human_only[env]]
+            )
     table = [(label, rows.get(env)) for env, label in ENVIRONMENTS.items()]
     table.append(("Overall", overall))
-    markdown = [
-        "# Human and Mini agreement by environment",
-        "",
-        "| " + " | ".join(HEADERS) + " |",
-        "|---|---:|---:|---:|---:|",
-    ]
     with (HERE / "agreement.csv").open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file, lineterminator="\n")
         writer.writerow([HEADERS[0], *(f"{name} (%)" for name in HEADERS[1:])])
         for label, scores in table:
             values = [f"{100 * v:.2f}" for v in scores] if scores else [""] * 4
             writer.writerow([label, *values])
-            cells = [label, *(v + "%" if v else "—" for v in values)]
-            if label == "Overall":
-                cells = [f"**{v}**" for v in cells]
-            markdown.append("| " + " | ".join(cells) + " |")
-
-    markdown.append(f"""
-The comparison covers {graphs} human draft graphs, including the Stargazer
-supplement, and {pooled.total():,} shared check ratings across {rated_traces} traces.
-Inference optimization has no human graph and contributes no score.
-
-**Average** gives the three measures equal weight. **Overall** gives each of
-the {len(rows)} scored environments equal weight. All averages use unrounded scores.
-
-We match within each trace before pooling counts by environment. For nodes
-and edges, F1 is twice the number of matches divided by the combined human
-and Mini counts. Quotes and character offsets play no role.
-
-- **Nodes** count a type once per message, even if it appears several times.
-- **Edges** count a relation once per source and destination message pair.
-  Endpoint node types do not enter the edge score. Direction matters except
-  for `tests` and `competes_with`. Within-message links are included.
-- **Per-trace check agreement** is the percentage of identical decisions across
-  all {len(by_check)} shared checks. Each `absent`/`absent` or `present`/`present` pair
-  earns one match. Each disagreement earns zero. We exclude {missing} missing
-  ratings. The human-only `scientific_support` field has no Mini counterpart.
-
-Pooling all rated checks directly gives {matches:,} matches out of {pooled.total():,}
-({exact_agreement(pooled):.2%}), including {pooled["absent", "absent"]:,} shared absences
-and {pooled["present", "present"]:,} shared presences. This pooled rate weights individual
-ratings equally. The overall row weights environments equally.
-
-[Download the table](agreement.csv) · [Counts by check](check_counts.csv) · [Human exports](../human/) · [Mini graphs](../mini.jsonl) · [Data sources and scope](../README.md)
-
-Run `python reports/human_annotation/analysis/compute_agreement.py` from the
-repository root to regenerate this page and both CSVs using Python 3.10 or later.
-""")
-    (HERE / "README.md").write_text("\n".join(markdown), encoding="utf-8")
 
 
 if __name__ == "__main__":
