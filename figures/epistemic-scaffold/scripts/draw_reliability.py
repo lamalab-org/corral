@@ -15,7 +15,6 @@ import matplotlib as mpl
 from figure_style import SUPPLEMENT_WIDTH as WIDTH
 from figure_style import rule, supplement_canvas
 from matplotlib.patches import Circle, Wedge
-from prevalence import copy_to_paper
 from scientist_baselines import COLORS, LABELS, OPUS
 
 REFUSAL = "#bd402e"
@@ -236,7 +235,10 @@ def build(data_dir, output_dir, paper_dir=None):
         title,
         output_dir,
         paper_dir,
-        counts={"CircuitEmptyReplies": int(circuit["empty_replies"])},
+        counts={
+            "CircuitEmptyReplies": int(circuit["empty_replies"]),
+            "ComparisonTasks": len({task_key(t) for t in tasks}),
+        },
         percentages={
             "EpistemicPassAtFive": curves[-1, epi, 4, 0],
             "NativePassAtFive": curves[-1, native, 4, 0],
@@ -246,9 +248,6 @@ def build(data_dir, output_dir, paper_dir=None):
             "NativePassAllWithoutSpectroscopy": sensitivity[-1, native, 4, 1],
         },
     )
-    subdir = "data/figures/epistemic-scaffold"
-    if paper_dir is not None and data_dir.resolve() != (paper_dir / subdir).resolve():
-        copy_to_paper(paper_dir, subdir, data_dir / "agent_scientist_passes.csv")
 
 
 if __name__ == "__main__":

@@ -1,25 +1,20 @@
 """Audit every Mini v2 Epistemic trial used for the appendix, including empty traces.
 
-Run python figures/epistemic-scaffold/scripts/audit_trials.py --paper-dir corral-paper.
+Run python figures/epistemic-scaffold/scripts/audit_trials.py.
 Requires the same Git, LFS and HF snapshots as agent_appendix.py.
 The trial columns and the lists of missing indices use zero-based numbering.
 """
 
-import argparse
 import csv
 import io
 import logging
 import subprocess
 from collections import Counter, defaultdict
 from itertools import product
-from pathlib import Path
 
 import sources as s
 from agent_data import write_csv
 from responses import read_report
-
-# isort: split
-from prevalence import copy_to_paper
 
 KEY = ("environment", "level", "model", "task_id")
 
@@ -149,14 +144,10 @@ def audit():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--paper-dir", type=Path)
-    args = parser.parse_args()
     results = audit()
     s.DATA_DIR.mkdir(exist_ok=True)
     path = s.DATA_DIR / "agent_trial_audit.csv"
     write_csv(path, results)
-    copy_to_paper(args.paper_dir, "data/figures/epistemic-scaffold", path)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     logger = logging.getLogger(__name__)
     logger.info(

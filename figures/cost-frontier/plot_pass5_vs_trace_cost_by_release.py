@@ -120,6 +120,14 @@ def save_supplementary_figure(points, path, *, compare_to=None):
         plt.close(fig)
 
 
+def frontier_points():
+    """Return both series on the shared seven-environment task set."""
+    directory = Path(__file__).resolve().parent
+    results = pd.read_csv(directory / "agent_results.csv")
+    selected = results[results.cohort.eq("mini-v2-shared-seven") & results.selected]
+    return selected, pd.read_csv(directory / "average-across-agents.csv")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -129,10 +137,8 @@ def main():
     )
     args = parser.parse_args()
     directory = Path(__file__).resolve().parent
-    results = pd.read_csv(directory / "agent_results.csv")
-    selected = results[results.cohort.eq("mini-v2-shared-seven") & results.selected]
+    selected, means = frontier_points()
     if args.average_agents:
-        means = pd.read_csv(directory / "average-across-agents.csv")
         save_supplementary_figure(
             means, directory / "average-across-agents.pdf", compare_to=selected
         )

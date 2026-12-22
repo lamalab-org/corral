@@ -1,4 +1,8 @@
-"""Export an analysis to the paper's version 1 results JSON.
+"""Export the paper's version 1 results JSON and the figures it describes.
+
+Export main-figure values, S1-S8 and the prevalence table, or refresh a paper checkout.
+    python scripts/export_paper_results.py all --output-dir analysis/results/paper
+    python scripts/export_paper_results.py all --output-dir corral-paper
 
 Generate the OpenAlex snapshot with local counts or a pinned Hugging Face revision.
     python scripts/export_paper_results.py openalex
@@ -11,16 +15,23 @@ Import one analysis from any paper-format snapshot, preserving other results and
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from analysis.openalex.openalex_results import DATA, openalex_from_hf, openalex_results
 
 PROVENANCE = ("project", "git_commit", "run_id", "created_at")
+ROOT = Path(__file__).resolve().parents[1]
+RESULTS = Path("results/results.json")
 
 
 def load_results(path: Path) -> dict:
@@ -68,6 +79,8 @@ def export_results(
             )
         else:
             metadata.update({key: provenance[key] for key in PROVENANCE})
+            if "local_changes" in provenance:
+                metadata["local_changes"] = provenance["local_changes"]
     metadata[namespace] = source
     others = [r for r in document["results"] if not r["id"].startswith(prefix)]
 
@@ -95,10 +108,173 @@ def export_results(
     # Redrawing an unchanged figure should not reorder the paper's result commands.
     previous = [r for r in document["results"] if r["id"].startswith(prefix)]
     if entries != previous:
-        document["results"] = others + entries
+        # Keep each analysis in its original position, even when its values change.
+        index = next(
+            (
+                i
+                for i, r in enumerate(document["results"])
+                if r["id"].startswith(prefix)
+            ),
+            len(others),
+        )
+        document["results"] = others[:index] + entries + others[index:]
     payload = json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(payload, encoding="utf-8")
+
+
+def count(namespace, name, value, unit="count", description=None, *, prefix=""):
+    item = {
+        "id": f"{namespace}.{name}",
+        "command": prefix + name,
+        "value": value,
+        "formatted": f"{value:,}",
+        "unit": unit,
+    }
+    if description:
+        item["description"] = description
+    return item
+
+
+def percent(namespace, name, fraction, precision=1, description=None, *, prefix=""):
+    item = count(
+        namespace, name, float(fraction), "percent", description, prefix=prefix
+    )
+    item.update(
+        precision=precision, formatted=f"{fraction:.{precision}%}".replace("%", r"\%")
+    )
+    return item
+
+
+@contextmanager
+def paper_export(destination):
+    """Validate a complete update before installing it in a paper checkout."""
+    destination = destination.resolve()
+    builder = destination / "scripts/results_build.py"
+    if not builder.is_file():
+        # A standalone export (also used to assemble a multi-figure refresh).
+        destination.mkdir(parents=True, exist_ok=True)
+        yield destination
+        return
+    with TemporaryDirectory(dir=destination) as tmp:
+        stage = Path(tmp)
+        if (destination / RESULTS).exists():
+            (stage / RESULTS).parent.mkdir()
+            shutil.copyfile(destination / RESULTS, stage / RESULTS)
+        yield stage
+        subprocess.run(
+            [sys.executable, builder, "--from-dir", stage], cwd=destination, check=True
+        )
+
+
+def results_digest(entries):
+    return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
+
+
+def publish_figure(destination, namespace, script, entries, pdf, *artwork, source=None):
+    """Export the displayed estimates and artwork together. Inputs stay in Corral."""
+    metadata = dict(source or {})
+    metadata.update(
+        figure=Path(script).resolve().relative_to(ROOT).as_posix(),
+        pdf=pdf.name,
+        figure_sha256=hashlib.sha256(pdf.read_bytes()).hexdigest(),
+        results_sha256=results_digest(entries),
+    )
+    with paper_export(destination) as stage:
+        export_results(
+            stage / RESULTS,
+            namespace,
+            source=metadata,
+            entries=entries,
+            created_at=metadata.get("retrieved_on")
+            or datetime.now(timezone.utc).isoformat(),
+        )
+        appendix = stage / "figures/appendix"
+        appendix.mkdir(parents=True, exist_ok=True)
+        for path in (pdf, *artwork):
+            shutil.copyfile(path, appendix / path.name)
+
+
+def export_all(destination):
+    """Use the figure entry points so caption estimates and graphics share inputs."""
+    from scripts.main_figure_results import main_figures
+
+    numerical = list(main_figures())
+    figures = ROOT / "figures"
+    annotation = figures / "epistemic-annotation/five-panel-source-data"
+    scaffold = figures / "epistemic-scaffold"
+    scripts = [
+        (figures / "openalex/draw_publications.py",),
+        (annotation / "draw_prevalence.py",),
+        (annotation / "table_prevalence.py",),
+        (figures / "human-annotation/draw.py",),
+        (scaffold / "scripts/agent_appendix.py", "--data-dir", scaffold / "data"),
+        (figures / "hypothesis-falsification/scripts/draw_by_agent.py",),
+    ]
+    with paper_export(destination) as stage, TemporaryDirectory() as work:
+        for script, *args in scripts:
+            subprocess.run(
+                [
+                    sys.executable,
+                    script,
+                    *args,
+                    "--output-dir",
+                    work,
+                    "--paper-dir",
+                    stage,
+                ],
+                check=True,
+            )
+        path = stage / RESULTS
+        # Main plots contribute commands even before the paper includes their artwork.
+        for namespace, metadata, entries in numerical:
+            export_results(
+                path,
+                namespace,
+                source={**metadata, "results_sha256": results_digest(entries)},
+                entries=entries,
+                created_at=datetime.now(timezone.utc).isoformat(),
+            )
+        document = load_results(path)
+        revision = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+        ).strip()
+        modified = subprocess.check_output(
+            [
+                "git",
+                "diff",
+                "--name-only",
+                "HEAD",
+                "--",
+                "figures/*.py",
+                "figures/*.csv",
+                "analysis/openalex",
+                "reports/human_annotation",
+                "scripts/export_paper_results.py",
+                "scripts/main_figure_results.py",
+            ],
+            cwd=ROOT,
+        )
+        # Record the base commit and distinguish a local rebuild from a clean one.
+        source = document["source"]
+        source.update(
+            project="corral", git_commit=revision, local_changes=bool(modified)
+        )
+        fingerprint = {
+            key: value for key, value in source.items() if key not in PROVENANCE
+        }
+        digest = hashlib.sha256(
+            json.dumps(fingerprint, sort_keys=True).encode()
+        ).hexdigest()
+        run_id = f"figures-{revision[:12]}-{digest[:12]}"
+        if source.get("run_id") != run_id:
+            source.update(
+                run_id=run_id, created_at=datetime.now(timezone.utc).isoformat()
+            )
+        path.write_text(
+            json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -106,6 +282,10 @@ def main(argv: list[str] | None = None) -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     commands = parser.add_subparsers(dest="action", required=True)
+    bundle = commands.add_parser(
+        "all", help="Export main and supplementary results with S1-S8 artwork"
+    )
+    bundle.add_argument("--output-dir", type=Path, required=True)
     merge = commands.add_parser(
         "merge", help="Import one analysis from a paper results JSON"
     )
@@ -127,6 +307,9 @@ def main(argv: list[str] | None = None) -> None:
     oa.add_argument("--output", type=Path, default=DATA / "openalex.json")
 
     args = parser.parse_args(argv)
+    if args.action == "all":
+        export_all(args.output_dir)
+        return
     if args.action == "merge":
         snapshot = load_results(args.input)
         meta = snapshot["source"]

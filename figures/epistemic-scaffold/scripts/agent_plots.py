@@ -2,9 +2,7 @@
 
 import argparse
 import csv
-import subprocess
 import sys
-from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
 
@@ -17,8 +15,7 @@ sys.path.append(str(HERE.parents[1]))
 # Import draw first to locate the shared annotation figure style.
 from category_panels import HEADING, INK
 from matplotlib import pyplot as plt
-from prevalence import copy_to_paper
-from scripts.export_paper_results import export_results
+from scripts.export_paper_results import count, percent, publish_figure
 from vector_pdf import save_pdf
 
 NAVY = draw.symbol(2)["color"]
@@ -55,62 +52,29 @@ def read_csv(data_dir, name):
         return list(csv.DictReader(stream))
 
 
-def update_results(paper_dir, name, counts, percentages):
-    """Keep caption numbers in the paper's results snapshot and prose in the section."""
-    namespace = f"agent_{name}"
-    entries = [
-        {
-            "id": f"{namespace}.{key}",
-            "command": f"Agent{key}",
-            "value": value,
-            "formatted": f"{value:,}",
-            "unit": "count",
-        }
-        for key, value in counts.items()
-    ]
-    for key, pct in percentages.items():
-        precision = 0 if isinstance(pct, int) else 1
-        entries.append(
-            {
-                "id": f"{namespace}.{key}",
-                "command": f"Agent{key}",
-                "value": float(pct) / 100,
-                "formatted": rf"{pct:.{precision}f}\%",
-                "unit": "percent",
-                "precision": precision,
-            }
-        )
-    export_results(
-        paper_dir / "results/results.json",
-        namespace,
-        source={"figure": f"figures/epistemic-scaffold/scripts/draw_{name}.py"},
-        entries=entries,
-        created_at=datetime.now(timezone.utc).isoformat(),
-    )
-    subprocess.run(
-        [
-            sys.executable,
-            "scripts/results_generate_tex.py",
-            "results/results.json",
-            "generated/results_commands.tex",
-        ],
-        cwd=paper_dir,
-        check=True,
-    )
-
-
 def publish(name, fig, title, output_dir, paper_dir, *, counts, percentages=None):
     """Export the two vector formats and refresh results in a paper checkout."""
     stem = output_dir / f"agent_{name}"
     output_dir.mkdir(parents=True, exist_ok=True)
     save(fig, stem, title)
-    if paper_dir is not None and (paper_dir / "results/results.json").is_file():
-        update_results(paper_dir, name, counts, percentages or {})
-    copy_to_paper(
+    if paper_dir is None:
+        return
+    namespace = f"agent_{name}"
+    entries = [
+        count(namespace, key, value, prefix="Agent") for key, value in counts.items()
+    ]
+    for key, pct in (percentages or {}).items():
+        precision = 0 if isinstance(pct, int) else 1
+        entries.append(
+            percent(namespace, key, float(pct) / 100, precision, prefix="Agent")
+        )
+    publish_figure(
         paper_dir,
-        "figures/appendix",
-        stem.with_suffix(".svg"),
+        namespace,
+        HERE / "scripts" / f"draw_{name}.py",
+        entries,
         stem.with_suffix(".pdf"),
+        stem.with_suffix(".svg"),
     )
 
 

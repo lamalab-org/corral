@@ -2,14 +2,12 @@
 
 python figures/human-annotation/draw.py --paper-dir corral-paper
 
-Run reports/human_annotation/analysis/compute_agreement.py after changing
-annotations to refresh the agreement.csv and coverage.csv inputs.
+Compute the plot and paper results from the same paired annotations.
 """
 
 import argparse
-import csv
-import shutil
 import sys
+from functools import partial
 from io import StringIO
 from pathlib import Path
 
@@ -20,11 +18,28 @@ mpl.use("Agg")
 import lama_aesthetics as lama
 import matplotlib.pyplot as plt
 
-HERE = Path(__file__).resolve().parent
-sys.path.append(str(HERE.parent / "epistemic-annotation/five-panel-source-data"))
-from vector_pdf import save_pdf  # noqa: E402
+sys.path.append(
+    str(
+        Path(__file__).resolve().parents[1]
+        / "epistemic-annotation/five-panel-source-data"
+    )
+)
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-DATA = HERE.parents[1] / "reports/human_annotation/analysis"
+# isort: split
+from reports.human_annotation.analysis.compute_agreement import (
+    ENVIRONMENTS,
+    check_pairs,
+    load_cases,
+    review_counts,
+    summarize,
+)
+from scripts.export_paper_results import count, percent, publish_figure
+from vector_pdf import save_pdf
+
+HERE = Path(__file__).resolve().parent
+
+NAMESPACE = "human_annotation"
 FIRST_ROW = 22
 STEP = 18
 GUIDE_LEFT, GUIDE_WIDTH = 169, 123
@@ -40,9 +55,66 @@ METRICS = (
 )
 
 
-def read_rows(name):
-    with (DATA / name).open(encoding="utf-8") as stream:
-        return {row["Environment"]: row for row in csv.DictReader(stream)}
+def agreement():
+    cases = list(load_cases())
+    paired, unpaired = review_counts(cases)
+    rows, overall = summarize(cases)
+    pairs = [
+        pair for mini, _, human in cases for pair in check_pairs(human, mini["checks"])
+    ]
+    number = partial(count, NAMESPACE, prefix="Human")
+    rate = partial(percent, NAMESPACE, prefix="Human")
+    entries = [
+        number(
+            "PairedTraces",
+            len(cases),
+            "traces",
+            "Human-annotated traces with a matching automated graph in Corral Mini.",
+        ),
+        rate(
+            "NodeFOne",
+            overall[0],
+            description="Mean F1 across environments for node types within messages.",
+        ),
+        rate(
+            "EdgeFOne",
+            overall[1],
+            description="Mean F1 across environments for relations between messages.",
+        ),
+        rate(
+            "CheckAgreement",
+            overall[2],
+            description="Mean exact agreement across environments on per-trace checks rated by both.",
+        ),
+        number(
+            "BothPresent",
+            pairs.count(("present", "present")),
+            "ratings",
+            "Trace and behaviour pairs that both the reviewers and KnowLine rated as present.",
+        ),
+        number(
+            "EitherPresent",
+            sum("present" in pair for pair in pairs),
+            "ratings",
+            "Trace and behaviour pairs rated by both and marked present by at least one.",
+        ),
+        number("TotalTraces", len(cases) + unpaired.total(), "traces"),
+        number("PairedEnvironments", len(paired)),
+        number("UnpairedRetro", unpaired["retrosynthesis"], "traces"),
+    ]
+    counts = {
+        name: (paired[env] + unpaired[env], paired[env])
+        for env, name in ENVIRONMENTS.items()
+    }
+    counts["Overall"] = tuple(map(sum, zip(*counts.values(), strict=True)))
+    scores = {}
+    for env, name in [*ENVIRONMENTS.items(), ("Overall", "Overall")]:
+        values = overall if env == "Overall" else rows.get(env)
+        scores[name] = {
+            key: f"{100 * values[i]:.2f}" if values else ""
+            for i, (_, key, _, _) in enumerate(METRICS)
+        }
+    return counts, scores, entries
 
 
 def label(ax, x, y, text, *, size=7.4, color=INK, ha="center", **kwargs):
@@ -105,19 +177,7 @@ def score_row(ax, y, row, scale):
         marker(ax, GUIDE_LEFT + GUIDE_WIDTH * fraction, y + (i - 1) * 4.5, i)
 
 
-def draw():
-    scores = read_rows("agreement.csv")
-    coverage = read_rows("coverage.csv")
-    if set(scores) != {*coverage, "Overall"}:
-        raise ValueError(
-            "Coverage and score tables must describe the same environments"
-        )
-    counts = {
-        name: (int(row["Human graphs"]), int(row["Paired graphs"]))
-        for name, row in coverage.items()
-    }
-    counts["Overall"] = tuple(map(sum, zip(*counts.values(), strict=True)))
-
+def draw(counts, scores):
     values = (
         float(row[key])
         for row in scores.values()
@@ -138,7 +198,7 @@ def draw():
         }
     )
     # Coordinates are in points, with the origin at top left.
-    total_y = FIRST_ROW + STEP * len(coverage) + 5
+    total_y = FIRST_ROW + STEP * (len(counts) - 1) + 5
     height = total_y + 21
     fig = plt.figure(figsize=(WIDTH / 72, height / 72), dpi=144)
     ax = fig.add_axes((0, 0, 1, 1), xlim=(0, WIDTH), ylim=(height, 0))
@@ -149,8 +209,8 @@ def draw():
         overall = name == "Overall"
         y = total_y if overall else FIRST_ROW + STEP * i
         label(ax, 3, y, name, ha="left", size=7.7, **HEADING)
-        for x, count in zip((107, 141), (n, paired), strict=True):
-            label(ax, x, y, str(count), **(HEADING if overall else {}))
+        for x, total in zip((107, 141), (n, paired), strict=True):
+            label(ax, x, y, str(total), **(HEADING if overall else {}))
         score_row(ax, y, scores[name], scale)
     for tick, fraction in scale.items():
         x = GUIDE_LEFT + GUIDE_WIDTH * fraction
@@ -165,7 +225,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
     with mpl.rc_context():
-        fig = draw()
+        counts, scores, entries = agreement()
+        fig = draw(counts, scores)
         svg = StringIO()
         fig.savefig(
             svg,
@@ -190,6 +251,13 @@ if __name__ == "__main__":
         )
         plt.close(fig)
     if args.paper_dir is not None:
-        destination = args.paper_dir / "figures/appendix"
-        destination.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(pdf, destination / pdf.name)
+        publish_figure(
+            args.paper_dir,
+            NAMESPACE,
+            __file__,
+            entries,
+            pdf,
+            source={
+                "analysis": "reports/human_annotation/analysis/compute_agreement.py"
+            },
+        )

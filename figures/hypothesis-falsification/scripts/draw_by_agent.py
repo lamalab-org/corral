@@ -10,7 +10,6 @@ To refresh, run replay_ai_scientist.py, then pass the main figure's
 """
 
 import argparse
-import shutil
 import sys
 from io import StringIO
 from math import sqrt
@@ -33,7 +32,11 @@ from matplotlib import pyplot as plt
 from matplotlib.patches import Rectangle
 from vector_pdf import save_pdf
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from scripts.export_paper_results import count, percent, publish_figure
+
 HERE = Path(__file__).resolve().parents[1]
+CONFIDENCE_LEVEL = 0.95
 NAME = "falsification_by_agent"
 DATA = HERE / "data" / f"{NAME}.csv"
 AI_TRIALS = DATA.with_name("ai_scientist_trials.csv")
@@ -97,7 +100,7 @@ def aggregate(trials):
 
 def interval(k, n):
     """Submission-level 95% Wilson interval, as in the main figure."""
-    z = NormalDist().inv_cdf(0.975)
+    z = NormalDist().inv_cdf((1 + CONFIDENCE_LEVEL) / 2)
     centre = (k + z**2 / 2) / (n + z**2)
     radius = z * sqrt(k * (1 - k / n) + z**2 / 4) / (n + z**2)
     return max(0, centre - radius), min(1, centre + radius)
@@ -254,15 +257,17 @@ def main():
     save_pdf(fig, pdf, {"Creator": "Corral Mini · Matplotlib"})
     plt.close(fig)
     if args.paper_dir:
-        for path, target in [
-            (pdf, "figures/appendix"),
-            (svg, "figures/appendix"),
-            (DATA, "data/figures/hypothesis-falsification"),
-            (AI_TRIALS, "data/figures/hypothesis-falsification"),
-        ]:
-            folder = args.paper_dir / target
-            folder.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, folder / path.name)
+        namespace = "falsification"
+        agents = (
+            table.xs("claude-opus-5-5", level="model")
+            .index.get_level_values("agent")
+            .unique()
+        )
+        entries = [
+            percent(namespace, "FalsificationConfidenceLevel", CONFIDENCE_LEVEL, 0),
+            count(namespace, "FalsificationOpusScaffolds", len(agents)),
+        ]
+        publish_figure(args.paper_dir, namespace, __file__, entries, pdf, svg)
 
 
 if __name__ == "__main__":

@@ -4,8 +4,10 @@ From the Corral root, run
 python figures/epistemic-annotation/five-panel-source-data/draw_prevalence.py --paper-dir corral-paper
 """
 
+import sys
 from html import escape
 from io import StringIO
+from pathlib import Path
 
 import matplotlib as mpl
 
@@ -27,13 +29,15 @@ from figure_style import (
 from matplotlib.patches import Rectangle
 from prevalence import (
     GROUPS,
-    copy_to_paper,
     label,
     output_options,
     rates,
 )
-from scientist_baselines import COLORS, INDICATORS, LABELS, OPUS, matched_mini
+from scientist_baselines import COLORS, LABELS, OPUS, matched_mini
 from vector_pdf import save_pdf
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from scripts.export_paper_results import count, publish_figure
 
 NAME = "epistemic_prevalence_by_model"
 SCAFFOLDS = {
@@ -242,10 +246,41 @@ if __name__ == "__main__":
     with mpl.rc_context():
         fig, tips = draw(data)
         export(fig, tips, stem)
-    copy_to_paper(
-        args.paper_dir,
-        "figures/appendix",
-        stem.with_suffix(".pdf"),
-        stem.with_suffix(".svg"),
-    )
-    copy_to_paper(args.paper_dir, "data/figures/epistemic-annotation", INDICATORS)
+    if args.paper_dir is not None:
+        # The comparison excludes AFM. The environment table pools the two
+        # original scaffolds, so neither scientist arm enters this ratio.
+        rows = [
+            r for (_, arm), group in subsets.items() if arm not in LABELS for r in group
+        ]
+
+        def validation_rate(env):
+            return rates([r for r in rows if r["environment"] == env])[
+                "check_insufficient_validation"
+            ].percent
+
+        ratio = float(
+            validation_rate("corral_md") / validation_rate("resistor_network")
+        )
+        tasks = {(r["environment"], r["level"], r["task_id"]) for r in rows}
+        namespace = "epistemic_annotation"
+        entries = [
+            count(namespace, "MiniComparisonTasks", len(tasks)),
+            count(namespace, "MiniTracesPerBar", len(next(iter(subsets.values())))),
+            count(namespace, "MiniComparedModels", len(MODELS)),
+            count(namespace, "MiniChecks", len(GROUPS["Per-trace checks"])),
+            {
+                "id": f"{namespace}.MiniValidationRatio",
+                "command": "MiniValidationRatio",
+                "value": ratio,
+                "formatted": f"{ratio:.0f}",
+                "unit": "ratio",
+            },
+        ]
+        publish_figure(
+            args.paper_dir,
+            namespace,
+            __file__,
+            entries,
+            stem.with_suffix(".pdf"),
+            stem.with_suffix(".svg"),
+        )

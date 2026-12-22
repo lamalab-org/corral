@@ -1,4 +1,43 @@
+import sys
+
+
 PYTHON = "uv run --project .. python"
+
+PAPER = "results/paper"
+PAPER_JSON = f"{PAPER}/results/results.json"
+PAPER_ASSETS = [
+    f"{PAPER}/tables/epistemic_prevalence_by_environment.tex",
+    *expand(PAPER + "/figures/appendix/{name}.pdf", name=[
+        "yearly_strict_vs_expanded", "human_agreement",
+    ]),
+    *expand(PAPER + "/figures/appendix/{name}.{ext}", name=[
+        "epistemic_prevalence_by_model", "agent_reliability", "agent_contrasts",
+        "agent_hypotheses", "agent_responses", "falsification_by_agent",
+    ], ext=["pdf", "svg"]),
+]
+ANNOTATION = "../figures/epistemic-annotation/five-panel-source-data"
+SCAFFOLD = "../figures/epistemic-scaffold"
+HUMAN = "../reports/human_annotation"
+PAPER_SNAPSHOTS = {
+    "epistemic_annotation": "../figures/epistemic-annotation/epistemic_annotation.json",
+    "human_annotation": "../figures/human-annotation/human_annotation.json",
+    "agent_reliability": f"{SCAFFOLD}/agent_reliability.json",
+    "agent_contrasts": f"{SCAFFOLD}/agent_contrasts.json",
+    "agent_hypotheses": f"{SCAFFOLD}/agent_hypotheses.json",
+    "agent_responses": f"{SCAFFOLD}/agent_responses.json",
+    "falsification": "../figures/hypothesis-falsification/falsification.json",
+    "main_annotation": "../figures/epistemic-annotation/main_annotation.json",
+    "main_scaffold": f"{SCAFFOLD}/main_scaffold.json",
+    "main_frontier": "../figures/cost-frontier/main_frontier.json",
+    "main_falsification": "../figures/hypothesis-falsification/main_falsification.json",
+}
+PAPER_TARGETS = [
+    "../figures/openalex/openalex.json",
+    PAPER_JSON,
+    *PAPER_ASSETS,
+    *PAPER_SNAPSHOTS.values(),
+]
+
 
 rule all:
     input:
@@ -38,7 +77,7 @@ rule all:
         "results/figures/openalex/yearly_expanded_counts_cumulative.pdf",
         "results/figures/openalex/yearly_strict_vs_expanded.pdf",
         "results/figures/openalex/yearly_strict_vs_expanded_cumulative.pdf",
-        "../figures/openalex/openalex.json",
+        PAPER_TARGETS,
         # Panel 2 plots
         "results/figures/panel_2/panel2_coverage_heatmap.pdf",
         "results/figures/panel_2/panel2_coverage_heatmap.png",
@@ -548,6 +587,85 @@ rule generate_qa_latex_table:
         "python generate_qa_latex_table.py > {log} 2>&1"
 
 
+# Supplementary figures S1-S8 and numerical results for main and supplementary plots.
+rule paper_results:
+    input:
+        PAPER_TARGETS,
+
+
+rule export_paper_results:
+    input:
+        exporter="../scripts/export_paper_results.py",
+        main_results="../scripts/main_figure_results.py",
+        frontier=[
+            "../figures/cost-frontier/plot_pass5_vs_trace_cost_by_release.py",
+            "../figures/cost-frontier/agent_results.csv",
+            "../figures/cost-frontier/average-across-agents.csv",
+        ],
+        openalex=[
+            "../figures/openalex/yearly_counts.csv",
+            "../figures/openalex/draw_publications.py",
+            "openalex/openalex_results.py",
+            "openalex/plot_ai_scientists_yearly.py",
+        ],
+        annotation=[
+            "../figures/epistemic-annotation/data/scientist_indicators.csv",
+            *expand(ANNOTATION + "/{module}.py", module=[
+                "aggregate", "category_panels", "draw", "draw_prevalence", "figure_style",
+                "prevalence", "scientist_baselines", "table_prevalence", "vector_pdf",
+            ]),
+        ],
+        human=[
+            "../figures/human-annotation/draw.py",
+            f"{HUMAN}/agreement.py",
+            f"{HUMAN}/analysis/compute_agreement.py",
+            f"{HUMAN}/mini.jsonl",
+            f"{HUMAN}/human/earlier/wetlab-02.json",
+            *expand(HUMAN + "/human/{env}.json", env=[
+                "afm", "corral_md", "inference_opt", "psychometrics", "resistor_network",
+                "retrosynthesis", "spectra_elucidation", "stargazer", "wetlab",
+            ]),
+        ],
+        scaffold=expand(SCAFFOLD + "/scripts/{module}.py", module=[
+            "agent_appendix", "agent_data", "agent_plots", "audit_trials", "draw",
+            "draw_contrasts", "draw_hypotheses", "draw_reliability", "draw_responses",
+            "feedback", "metrics", "responses", "sources",
+        ]),
+        tables=expand(SCAFFOLD + "/data/agent_{name}.csv", name=[
+            "feedback_events", "hypotheses", "indicator_contrasts", "indicator_counts",
+            "matched_tasks", "react_flags", "refusal_exclusions", "scientist_passes",
+            "scientist_hypotheses", "trial_audit",
+        ]),
+        falsification=[
+            "../figures/hypothesis-falsification/scripts/draw_by_agent.py",
+            "../figures/hypothesis-falsification/data/falsification_by_agent.csv",
+            "../figures/hypothesis-falsification/data/challenge_summary.csv",
+        ],
+    output:
+        results=PAPER_JSON,
+        assets=PAPER_ASSETS,
+    log:
+        "results/logs/export_paper_results.log",
+    shell:
+        "{sys.executable:q} {input.exporter:q} all --output-dir {PAPER:q} > {log:q} 2>&1"
+
+
+# Only the bundle writes results.json. Each extraction can then run independently.
+for _namespace, _snapshot in PAPER_SNAPSHOTS.items():
+    rule:
+        name: f"export_{_namespace}_results"
+        input:
+            snapshot=PAPER_JSON,
+            exporter="../scripts/export_paper_results.py",
+        output:
+            _snapshot,
+        params:
+            namespace=_namespace,
+        shell:
+            "{sys.executable:q} {input.exporter:q} merge {params.namespace:q} "
+            "--input {input.snapshot:q} --output {output:q}"
+
+
 rule export_openalex_results:
     input:
         counts="../figures/openalex/yearly_counts.csv",
@@ -556,7 +674,7 @@ rule export_openalex_results:
     output:
         "../figures/openalex/openalex.json",
     shell:
-        "python {input.script:q} openalex --counts {input.counts:q} --output {output:q}"
+        "{sys.executable:q} {input.script:q} openalex --counts {input.counts:q} --output {output:q}"
 
 
 rule plot_ai_scientists_yearly:

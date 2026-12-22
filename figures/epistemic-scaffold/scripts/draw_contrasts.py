@@ -6,7 +6,7 @@ python figures/epistemic-scaffold/scripts/draw_contrasts.py --paper-dir corral-p
 import draw
 import metrics
 from agent_plots import NAVY, publish, read_csv, run, text
-from sources import AGENTS
+from sources import AGENTS, MODELS
 
 # isort: split
 import matplotlib as mpl
@@ -130,14 +130,16 @@ def build(data_dir, output_dir, paper_dir=None):
     if len(sizes) != 1:
         raise ValueError("The matched samples differ in size across scaffolds.")
     n = sizes.pop()
-    (multi,) = (
+    multi = [
         r
         for r in stats
-        if r["model"] == "mean"
+        if r["model"] != "mean"
         and r["indicator"] == "pattern_convergent_multi_test_evidence"
-    )
-    if multi["epistemic_pct"] <= max(multi["react_pct"], multi["native_pct"]):
-        raise ValueError("Check the comparison of repeated testing in the S5 caption.")
+    ]
+    if {r["model"] for r in multi} != set(MODELS) or any(
+        r["epistemic_pct"] <= 2 * max(r["react_pct"], r["native_pct"]) for r in multi
+    ):
+        raise ValueError("Check the twofold comparison for each model in S5.")
     retained = {
         r["trace_id"]
         for r in read_csv(data_dir, "feedback_events")
@@ -151,6 +153,7 @@ def build(data_dir, output_dir, paper_dir=None):
         output_dir,
         paper_dir,
         counts={
+            "ComparedModels": len(multi),
             "MatchedTraces": n,
             "BootstrapSamples": metrics.BOOTSTRAP_SAMPLES,
             "RetainedCommentsTraces": len(retained),

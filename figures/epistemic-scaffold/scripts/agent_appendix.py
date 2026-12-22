@@ -24,9 +24,6 @@ import draw_responses
 import responses
 import sources as s
 
-# isort: split
-from prevalence import copy_to_paper
-
 
 def refresh(data_dir):
     """Regenerate the nine CSV inputs for S4 to S7."""
@@ -44,12 +41,9 @@ def refresh(data_dir):
         "trial_audit": audit_trials.audit(),
         "feedback_events": list(responses.responses()),
     }
-    files = []
     for name, rows in tables.items():
         path = data_dir / f"agent_{name}.csv"
         agent_data.write_csv(path, rows)
-        files.append(path)
-    return files
 
 
 if __name__ == "__main__":
@@ -71,7 +65,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     data_dir = args.data_dir or args.output_dir / "data"
     if args.data_dir is None:
-        files = refresh(data_dir)
-        copy_to_paper(args.paper_dir, "data/figures/epistemic-scaffold", *files)
+        refresh(data_dir)
     for script in (draw_reliability, draw_contrasts, draw_hypotheses, draw_responses):
         script.build(data_dir, args.output_dir, args.paper_dir)
