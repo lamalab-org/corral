@@ -2,6 +2,7 @@
 
 from io import StringIO
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 import matplotlib as mpl
 
@@ -15,6 +16,49 @@ HERE = Path(__file__).resolve().parent
 FIG = HERE.parent
 W = 183 * 72 / 25.4
 REACT, CODING = "#166864", "#8b4266"
+
+# The supplement is laid out in a 385-point text column. Draw at the package's
+# two-column width so LaTeX scales the typography, marks and axes together.
+SUPPLEMENT_WIDTH = 385
+
+
+def supplement_canvas(height):
+    """Use the unmodified main style for S2 and S4 to S7, with editable vector text."""
+    lama.get_style("main")
+    mpl.rcParams.update(
+        {"svg.fonttype": "none", "svg.hashsalt": "corral-mini", "pdf.fonttype": 42}
+    )
+    width = lama.TWO_COL_WIDTH
+    fig = plt.figure(figsize=(width, width * height / SUPPLEMENT_WIDTH))
+    ax = fig.add_axes((0, 0, 1, 1), xlim=(0, SUPPLEMENT_WIDTH), ylim=(height, 0))
+    ax.set_axis_off()
+    return ax
+
+
+def plot_area(canvas, left, top, width, height):
+    """Place a native Matplotlib axis in the supplement's top-down layout."""
+    total = canvas.get_ylim()[0]
+    return canvas.figure.add_axes(
+        (
+            left / SUPPLEMENT_WIDTH,
+            1 - (top + height) / total,
+            width / SUPPLEMENT_WIDTH,
+            height / total,
+        ),
+        facecolor="none",
+    )
+
+
+def rule(ax, x1, x2, y, *, alpha=0.55):
+    """Use the main axis stroke for horizontal rules in text panels."""
+    ax.plot(
+        [x1, x2],
+        [y, y],
+        color=mpl.rcParams["axes.edgecolor"],
+        lw=mpl.rcParams["axes.linewidth"],
+        alpha=alpha,
+        solid_capstyle="butt",
+    )
 
 
 def figure(height_mm):
@@ -61,20 +105,36 @@ def letter(fig, char, x, top, *, colour="#192532"):
     )
 
 
-def export(fig, output_dir, formats):
+def save_svg(fig, path, title, description, tips):
+    """Provide an accessible description and hover text on individual marks."""
+    stream = StringIO()
+    fig.savefig(
+        stream,
+        format="svg",
+        metadata={"Title": title, "Description": description, "Date": None},
+    )
+    svg = stream.getvalue().replace(
+        "</title>", f"</title>\n <desc>{escape(description)}</desc>", 1
+    )
+    for gid, label in tips.items():
+        group = f'<g id="{gid}">'
+        if svg.count(group) != 1:
+            raise ValueError(f"Missing or ambiguous target {gid}")
+        svg = svg.replace(group, group + f"<title>{escape(label)}</title>")
+    path.write_text(
+        "\n".join(line.rstrip() for line in svg.splitlines()) + "\n", encoding="utf-8"
+    )
+
+
+def export(fig, output_dir, formats, description, tips):
     output_dir.mkdir(parents=True, exist_ok=True)
     name = output_dir / "epistemic-annotation-five-panel-categories"
-    info = {
-        "Title": "Epistemic patterns across models and scaffolds (reviewed, categories)",
-        "Creator": "Corral Mini · Matplotlib",
-    }
+    title = "Epistemic patterns across models and scaffolds with Opus 4.7 baselines"
+    info = {"Title": title, "Creator": "Corral Mini · Matplotlib"}
     if "svg" in formats:
-        svg = StringIO()
-        fig.savefig(svg, format="svg", metadata={**info, "Date": None})
-        lines = (line.rstrip() for line in svg.getvalue().splitlines())
-        name.with_suffix(".svg").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        save_svg(fig, name.with_suffix(".svg"), title, description, tips)
     if "png" in formats:
         fig.savefig(name.with_suffix(".png"), dpi=600, metadata=info)
     if "pdf" in formats:
-        save_pdf(fig, name.with_suffix(".pdf"), info)
+        save_pdf(fig, name.with_suffix(".pdf"), {**info, "Subject": description})
     plt.close(fig)

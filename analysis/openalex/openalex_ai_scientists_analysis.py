@@ -18,22 +18,22 @@ Outputs:
 - yearly_authors.csv         yearly unique-author counts
 - summary.json               metadata and query definitions used
 
-Example:
-    python openalex_ai_scientists_analysis.py \
-        --api-key YOUR_OPENALEX_KEY \
-        --start-year 2018 \
-        --end-year 2026 \
-        --outdir results_ai_scientists
+Refresh the calendar year in the figures from the repository root:
+    python analysis/openalex/openalex_ai_scientists_analysis.py \
+        --start-year 2026 --end-year 2026 --compact \
+        --outdir analysis/results/openalex_2026 --update-annual-dir figures/openalex
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 
 import pandas as pd
 import requests
+from dotenv import load_dotenv
 from loguru import logger
 
 BASE_URL = "https://api.openalex.org/works"
@@ -215,32 +216,33 @@ EXPANDED_PATTERNS = {
     ],
 }
 
+# Use stemmed terms. OpenAlex only permits wildcards in unstemmed search.exact.
 STRICT_QUERIES = [
     (
         "strict_ai_scientist",
         '"ai scientist" AND '
-        "(chemistry OR chemical OR molecular OR molecule* OR materials OR material* "
+        "(chemistry OR chemical OR molecular OR molecule OR materials OR material "
         "OR synthesis OR catalyst OR catalysis OR battery OR polymer OR semiconductor OR crystal OR alloy)",
     ),
     (
         "strict_agentic_science",
         '"agentic science" AND '
-        "(chemistry OR chemical OR molecular OR materials OR material* OR synthesis OR catalyst "
+        "(chemistry OR chemical OR molecular OR materials OR material OR synthesis OR catalyst "
         "OR battery OR polymer OR semiconductor OR crystal OR alloy)",
     ),
     (
         "strict_llm_agents",
         '(("llm agent" OR "large language model agent" OR "language model agent" '
         'OR "ai agent" OR "autonomous agent" OR "multi-agent") '
-        "AND (science OR scientific OR discovery OR experiment* OR planning) "
-        "AND (chemistry OR chemical OR molecular OR materials OR material* OR synthesis "
+        "AND (science OR scientific OR discovery OR experiment OR experimental OR experimentation OR planning) "
+        "AND (chemistry OR chemical OR molecular OR materials OR material OR synthesis "
         "OR catalyst OR battery OR polymer OR semiconductor OR crystal OR alloy))",
     ),
     (
         "strict_self_driving_labs",
         '(("self-driving lab" OR "self-driving laboratory" OR "autonomous experimentation" '
         'OR "closed-loop discovery" OR "closed-loop optimization") '
-        "AND (chemistry OR chemical OR molecular OR materials OR material* OR synthesis "
+        "AND (chemistry OR chemical OR molecular OR materials OR material OR synthesis "
         "OR catalyst OR battery OR polymer OR semiconductor OR crystal OR alloy))",
     ),
 ]
@@ -250,41 +252,41 @@ EXPANDED_QUERIES = [
         "expanded_autonomous_scientific_discovery",
         '(("autonomous scientific discovery" OR "scientific discovery") '
         'AND (agent OR agents OR autonomous OR "large language model" OR llm) '
-        "AND (chemistry OR chemical OR molecular OR materials OR material* OR synthesis "
+        "AND (chemistry OR chemical OR molecular OR materials OR material OR synthesis "
         "OR catalyst OR battery OR polymer OR semiconductor OR crystal OR alloy))",
     ),
     (
         "expanded_research_discovery_agents",
         '(("research agent" OR "scientific agent" OR "discovery agent" OR "tool-using agent") '
-        "AND (chemistry OR chemical OR molecular OR materials OR material* OR synthesis "
+        "AND (chemistry OR chemical OR molecular OR materials OR material OR synthesis "
         "OR catalyst OR battery OR polymer OR semiconductor OR crystal OR alloy))",
     ),
     (
         "expanded_llm_multi_agent_science",
         '(("foundation model" OR "large language model" OR llm OR transformer) '
         'AND (agent OR agents OR autonomous OR "multi-agent") '
-        "AND (science OR scientific OR discovery OR experiment* OR planning) "
-        "AND (chemistry OR chemical OR molecular OR materials OR material* OR synthesis "
+        "AND (science OR scientific OR discovery OR experiment OR experimental OR experimentation OR planning) "
+        "AND (chemistry OR chemical OR molecular OR materials OR material OR synthesis "
         "OR catalyst OR battery OR polymer OR semiconductor OR crystal OR alloy))",
     ),
     (
         "expanded_ml_chemistry",
         '(("machine learning" OR "deep learning" OR "neural network") '
-        "AND (chemistry OR chemical OR molecular OR molecule* OR materials OR material* "
+        "AND (chemistry OR chemical OR molecular OR molecule OR materials OR material "
         "OR synthesis OR catalyst OR catalysis OR battery OR polymer OR semiconductor "
         "OR crystal OR alloy OR electrolyte OR reaction))",
     ),
     (
         "expanded_gnn_molecules",
         '(("graph neural network" OR "message passing" OR "equivariant neural network") '
-        "AND (chemistry OR chemical OR molecular OR molecule* OR materials OR material* "
+        "AND (chemistry OR chemical OR molecular OR molecule OR materials OR material "
         "OR synthesis OR catalyst OR crystal OR alloy OR polymer))",
     ),
     (
         "expanded_generative_molecular",
         '(("generative model" OR "generative adversarial" OR "variational autoencoder" '
         'OR "diffusion model" OR "normalizing flow" OR "flow matching") '
-        "AND (chemistry OR chemical OR molecular OR molecule* OR materials OR material* "
+        "AND (chemistry OR chemical OR molecular OR molecule OR materials OR material "
         "OR synthesis OR catalyst OR drug OR polymer))",
     ),
     (
@@ -292,14 +294,14 @@ EXPANDED_QUERIES = [
         '(("machine learning potential" OR "neural network potential" OR "interatomic potential" '
         'OR "force field" OR "molecular dynamics") '
         'AND ("machine learning" OR "deep learning" OR "neural network") '
-        "AND (chemistry OR chemical OR molecular OR materials OR material* "
+        "AND (chemistry OR chemical OR molecular OR materials OR material "
         "OR crystal OR alloy OR semiconductor))",
     ),
     (
         "expanded_property_prediction",
         '(("property prediction" OR QSAR OR QSPR OR "structure-activity") '
         'AND ("machine learning" OR "deep learning" OR "neural network" OR "random forest" OR "AI") '
-        "AND (chemistry OR chemical OR molecular OR molecule* OR materials OR material* "
+        "AND (chemistry OR chemical OR molecular OR molecule OR materials OR material "
         "OR drug OR polymer OR catalyst))",
     ),
     (
@@ -307,7 +309,7 @@ EXPANDED_QUERIES = [
         '(("molecular design" OR "molecular generation" OR "inverse design" '
         'OR "de novo design" OR "drug discovery" OR "virtual screening" OR "molecular optimization") '
         'AND ("machine learning" OR "deep learning" OR "neural network" OR "generative" OR "AI" OR "reinforcement learning") '
-        "AND (chemistry OR chemical OR molecular OR molecule* OR materials OR material* "
+        "AND (chemistry OR chemical OR molecular OR molecule OR materials OR material "
         "OR drug OR catalyst OR polymer))",
     ),
     (
@@ -321,7 +323,7 @@ EXPANDED_QUERIES = [
         "expanded_ai_driven_chemistry",
         '(("artificial intelligence" OR "AI-driven" OR "AI-guided" OR "AI-assisted" '
         'OR "data-driven") '
-        "AND (chemistry OR chemical OR molecular OR molecule* OR materials OR material* "
+        "AND (chemistry OR chemical OR molecular OR molecule OR materials OR material "
         "OR synthesis OR catalyst OR catalysis OR battery OR polymer OR semiconductor "
         "OR crystal OR alloy OR electrolyte))",
     ),
@@ -329,7 +331,7 @@ EXPANDED_QUERIES = [
         "expanded_bayesian_optimization",
         '(("bayesian optimization" OR "gaussian process" OR "surrogate model" '
         'OR "active learning") '
-        "AND (chemistry OR chemical OR molecular OR materials OR material* "
+        "AND (chemistry OR chemical OR molecular OR materials OR material "
         "OR synthesis OR catalyst OR drug OR polymer OR crystal OR alloy))",
     ),
     (
@@ -337,14 +339,14 @@ EXPANDED_QUERIES = [
         '(("representation learning" OR "molecular representation" OR "molecular fingerprint" '
         'OR "learned representation") '
         'AND ("machine learning" OR "deep learning" OR "neural network") '
-        "AND (chemistry OR chemical OR molecular OR molecule* OR materials OR material* "
+        "AND (chemistry OR chemical OR molecular OR molecule OR materials OR material "
         "OR drug OR polymer OR catalyst))",
     ),
     (
         "expanded_nlp_text_mining",
         '(("text mining" OR "natural language processing" OR "information extraction" '
         'OR "named entity recognition") '
-        "AND (chemistry OR chemical OR molecular OR materials OR material* "
+        "AND (chemistry OR chemical OR molecular OR materials OR material "
         "OR synthesis OR catalyst OR reaction OR polymer))",
     ),
     (
@@ -352,20 +354,20 @@ EXPANDED_QUERIES = [
         '((robot OR robotic OR robotics OR "automated synthesis" OR "high-throughput" '
         'OR "automated experimentation") '
         'AND ("machine learning" OR "deep learning" OR "AI" OR "artificial intelligence") '
-        "AND (chemistry OR chemical OR molecular OR materials OR material* "
+        "AND (chemistry OR chemical OR molecular OR materials OR material "
         "OR synthesis OR catalyst OR drug OR polymer))",
     ),
     (
         "expanded_foundation_models",
         '(("foundation model" OR "large language model" OR "pre-trained model" '
         'OR "pretrained model" OR "fine-tuning" OR "fine-tune") '
-        "AND (chemistry OR chemical OR molecular OR molecule* OR materials OR material* "
+        "AND (chemistry OR chemical OR molecular OR molecule OR materials OR material "
         "OR synthesis OR catalyst OR drug OR polymer OR crystal))",
     ),
     (
         "expanded_reinforcement_learning",
         '(("reinforcement learning" OR "transfer learning") '
-        "AND (chemistry OR chemical OR molecular OR molecule* OR materials OR material* "
+        "AND (chemistry OR chemical OR molecular OR molecule OR materials OR material "
         "OR synthesis OR catalyst OR drug OR polymer OR crystal OR alloy))",
     ),
 ]
@@ -400,9 +402,35 @@ ALL_QUERY_SPECS: list[QuerySpec] = [
 ]
 
 
+def compact_queries(specs: Sequence[QuerySpec]) -> list[QuerySpec]:
+    """Reduce duplicate downloads within the expanded bucket, preserving its union."""
+    by_label = {spec.label: spec for spec in specs}
+    largest = ["expanded_ml_chemistry", "expanded_ai_driven_chemistry"]
+    ordered = [by_label[label] for label in largest] + [
+        spec for spec in specs if spec.label not in largest
+    ]
+    exclusions = []
+    result = []
+    for spec in ordered:
+        query = spec.query
+        if spec.bucket == "expanded" and exclusions:
+            query += " NOT (" + " OR ".join(exclusions) + ")"
+        result.append(QuerySpec(spec.bucket, spec.label, query))
+        if spec.label in largest:
+            exclusions.append(spec.query)
+    return result
+
+
+def query_checkpoint_dir(
+    root: Path, spec: QuerySpec, filter_str: str, retrieved: str
+) -> Path:
+    """Resume the same search without reusing older or partial-year snapshots."""
+    key = hashlib.sha256(f"{filter_str}\n{spec.query}".encode()).hexdigest()[:16]
+    return root / retrieved / key
+
+
 class OpenAlexClient:
     def __init__(self, api_key: str, sleep_seconds: float = 0.15, max_retries: int = 6):
-        self.api_key = api_key
         self.sleep_seconds = sleep_seconds
         self.max_retries = max_retries
         self.session = requests.Session()
@@ -410,12 +438,11 @@ class OpenAlexClient:
             {
                 "User-Agent": "openalex-ai-scientists-analysis/1.0",
                 "Accept": "application/json",
+                "Authorization": f"Bearer {api_key}",
             }
         )
 
     def get(self, params: dict[str, str]) -> dict:
-        params = dict(params)
-        params["api_key"] = self.api_key
         last_error: Exception | None = None
         for attempt in range(self.max_retries):
             try:
@@ -433,10 +460,16 @@ class OpenAlexClient:
                     continue
                 response.raise_for_status()
                 payload = response.json()
+                if payload["meta"].get("timed_out"):
+                    raise RuntimeError(
+                        "OpenAlex returned incomplete results (search timed out)"
+                    )
                 if self.sleep_seconds > 0:
                     time.sleep(self.sleep_seconds)
                 return payload
             except requests.RequestException as exc:
+                if exc.response is not None and exc.response.status_code < 500:
+                    raise
                 last_error = exc
                 wait = min(2**attempt, 30)
                 logger.warning("Request failed ({}); retrying in {}s", exc, wait)
@@ -445,24 +478,42 @@ class OpenAlexClient:
 
     def iterate_works(self, search_query: str, filter_str: str) -> Iterable[dict]:
         cursor = "*"
+        seen = set()
+        expected = None
         while cursor:
             params = {
                 "search": search_query,
                 "filter": filter_str,
                 "per_page": str(MAX_PER_PAGE),
                 "cursor": cursor,
+                "sort": "publication_date:asc",
+                "select": (
+                    "id,doi,display_name,publication_date,publication_year,type,"
+                    "cited_by_count,primary_location,primary_topic,topics,keywords,"
+                    "authorships,abstract_inverted_index"
+                ),
             }
             payload = self.get(params)
-            yield from payload.get("results", [])
+            if expected is None:
+                expected = payload["meta"]["count"]
+            for work in payload["results"]:
+                seen.add(work["id"])
+                yield work
+            if len(seen) == expected:
+                break
             cursor = payload.get("meta", {}).get("next_cursor")
             if not payload.get("results"):
                 break
+        if len(seen) != expected:
+            raise RuntimeError(
+                f"Incomplete OpenAlex search: {len(seen)} of {expected} works"
+            )
 
     def group_by_publication_year(self, filter_str: str) -> pd.DataFrame:
         params = {
             "filter": filter_str,
             "group_by": "publication_year",
-            "per_page": "200",
+            "per_page": str(MAX_PER_PAGE),
         }
         payload = self.get(params)
         rows = []
@@ -474,7 +525,9 @@ class OpenAlexClient:
             rows.append(
                 {"publication_year": year, "total_field_papers": int(group["count"])}
             )
-        return pd.DataFrame(rows)
+        if sum(row["total_field_papers"] for row in rows) != payload["meta"]["count"]:
+            raise RuntimeError("Incomplete publication-year totals from OpenAlex")
+        return pd.DataFrame(rows, columns=["publication_year", "total_field_papers"])
 
 
 def reconstruct_abstract(inverted_index: dict[str, Sequence[int]] | None) -> str:
@@ -605,7 +658,10 @@ def build_filter(
     field_ids: Sequence[str] | None,
     types: Sequence[str],
 ) -> str:
-    parts = [f"publication_year:{start_year}-{end_year}"]
+    parts = [
+        f"from_publication_date:{start_year}-01-01",
+        f"to_publication_date:{end_year}-12-31",
+    ]
     if types:
         parts.append("type:" + "|".join(types))
     if field_ids:
@@ -679,23 +735,24 @@ def fetch_and_classify(
     query_specs: Sequence[QuerySpec],
     filter_str: str,
     checkpoint_dir: Path | None = None,
+    retrieved: str | None = None,
 ) -> pd.DataFrame:
     aggregated: dict[str, dict] = {}
+    retrieved = retrieved or datetime.now(timezone.utc).date().isoformat()
 
     for idx, spec in enumerate(query_specs, start=1):
         logger.info("[{}/{}] Searching {}", idx, len(query_specs), spec.label)
 
-        # Try loading from checkpoint
-        cached_works: list[dict] | None = None
-        if checkpoint_dir is not None:
-            cached_works = _load_checkpoint(checkpoint_dir, spec.label)
-
-        if cached_works is not None:
-            works_list = cached_works
-        else:
+        cache = (
+            query_checkpoint_dir(checkpoint_dir, spec, filter_str, retrieved)
+            if checkpoint_dir is not None
+            else None
+        )
+        works_list = _load_checkpoint(cache, spec.label) if cache else None
+        if works_list is None:
             works_list = list(client.iterate_works(spec.query, filter_str))
-            if checkpoint_dir is not None:
-                _save_checkpoint(checkpoint_dir, spec.label, works_list)
+            if cache:
+                _save_checkpoint(cache, spec.label, works_list)
 
         n_seen = 0
         for work in works_list:
@@ -752,45 +809,22 @@ def fetch_and_classify(
 def compute_yearly_counts(
     df: pd.DataFrame, totals_by_year: pd.DataFrame
 ) -> pd.DataFrame:
-    all_years = pd.DataFrame(
-        {
-            "publication_year": sorted(
-                df["publication_year"].dropna().astype(int).unique()
-            )
-        }
+    if not df["publication_year"].isin(totals_by_year["publication_year"]).all():
+        raise ValueError("A paper has no matching publication-year denominator")
+    totals = totals_by_year.set_index("publication_year")["total_field_papers"]
+    out = (
+        df["tier"]
+        .eq("strict")
+        .groupby(df["publication_year"])
+        .agg(strict_papers="sum", expanded_papers="size")
+        .reindex(totals.index, fill_value=0)
     )
-
-    strict_counts = (
-        df[df["tier"] == "strict"]
-        .groupby("publication_year", as_index=False)
-        .size()
-        .rename(columns={"size": "strict_papers"})
-    )
-    expanded_counts = (
-        df.groupby("publication_year", as_index=False)
-        .size()
-        .rename(columns={"size": "expanded_papers"})
-    )
-
-    out = all_years.merge(strict_counts, on="publication_year", how="left")
-    out = out.merge(expanded_counts, on="publication_year", how="left")
-    out = out.merge(totals_by_year, on="publication_year", how="left")
-    out[["strict_papers", "expanded_papers", "total_field_papers"]] = out[
-        ["strict_papers", "expanded_papers", "total_field_papers"]
-    ].fillna(0)
-    out["strict_share_of_field"] = out.apply(
-        lambda r: (r["strict_papers"] / r["total_field_papers"])
-        if r["total_field_papers"]
-        else 0.0,
-        axis=1,
-    )
-    out["expanded_share_of_field"] = out.apply(
-        lambda r: (r["expanded_papers"] / r["total_field_papers"])
-        if r["total_field_papers"]
-        else 0.0,
-        axis=1,
-    )
-    return out.sort_values("publication_year").reset_index(drop=True)
+    out["total_field_papers"] = totals
+    for bucket in ("strict", "expanded"):
+        out[f"{bucket}_share_of_field"] = (
+            out[f"{bucket}_papers"] / totals.where(totals > 0)
+        ).fillna(0.0)
+    return out.sort_index().reset_index()
 
 
 def compute_yearly_authors(df: pd.DataFrame) -> pd.DataFrame:
@@ -833,7 +867,20 @@ def compute_yearly_authors(df: pd.DataFrame) -> pd.DataFrame:
     return out.sort_values("publication_year").reset_index(drop=True)
 
 
+def update_annual_table(path: Path, fresh: pd.DataFrame) -> None:
+    """Replace refreshed years while preserving the other years of the series."""
+    if path.exists():
+        previous = pd.read_csv(path, float_precision="round_trip")
+        keep = ~previous["publication_year"].isin(fresh["publication_year"])
+        fresh = pd.concat([previous.loc[keep], fresh], ignore_index=True)
+    if fresh["publication_year"].duplicated().any():
+        raise ValueError(f"Duplicate publication years in {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fresh.sort_values("publication_year").to_csv(path, index=False)
+
+
 def parse_args() -> argparse.Namespace:
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--api-key",
@@ -844,6 +891,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--end-year", type=int, default=2026)
     parser.add_argument(
         "--outdir", type=Path, default=Path("openalex_ai_scientists_output")
+    )
+    parser.add_argument(
+        "--update-annual-dir",
+        type=Path,
+        help="Also replace just the refreshed years in this directory's annual tables.",
+    )
+    parser.add_argument(
+        "--compact",
+        action="store_true",
+        help="Reduce overlapping expanded searches. Counts are unchanged, but matched_queries lists only the searches used to retrieve each paper.",
     )
     parser.add_argument(
         "--field-ids",
@@ -865,7 +922,7 @@ def parse_args() -> argparse.Namespace:
         "--checkpoint-dir",
         type=Path,
         default=None,
-        help="Directory to cache per-query API results. If set, completed queries are skipped on re-run. Defaults to <outdir>/checkpoints.",
+        help="Resume identical searches on the same UTC day. Defaults to <outdir>/checkpoints.",
     )
     parser.add_argument(
         "--no-checkpoint",
@@ -900,30 +957,51 @@ def main() -> int:
 
     logger.info("Using filter: {}", filter_str)
     client = OpenAlexClient(api_key=args.api_key, sleep_seconds=args.sleep_seconds)
-
+    retrieved = datetime.now(timezone.utc).date()
+    specs = compact_queries(ALL_QUERY_SPECS) if args.compact else ALL_QUERY_SPECS
+    years = range(args.start_year, args.end_year + 1)
+    summary = {
+        "filter": filter_str,
+        "retrieved_on": retrieved.isoformat(),
+        "provisional_years": [year for year in years if year >= retrieved.year],
+        "year_range": [args.start_year, args.end_year],
+        "field_ids": field_ids,
+        "types": types,
+        "compact": args.compact,
+        "queries": [spec.__dict__ for spec in specs],
+    }
     works_df = fetch_and_classify(
         client=client,
-        query_specs=ALL_QUERY_SPECS,
+        query_specs=specs,
         filter_str=filter_str,
         checkpoint_dir=checkpoint_dir,
+        retrieved=retrieved.isoformat(),
     )
     if works_df.empty:
         logger.warning(
             "No papers matched after classification. Consider loosening the year range or keyword set."
         )
-        summary = {
-            "status": "no_matches",
-            "filter": filter_str,
-            "queries": [spec.__dict__ for spec in ALL_QUERY_SPECS],
-        }
+        summary["status"] = "no_matches"
         (outdir / "summary.json").write_text(
             json.dumps(summary, indent=2), encoding="utf-8"
         )
         return 0
 
     totals_by_year = client.group_by_publication_year(filter_str=filter_str)
+    if (
+        not works_df["publication_date"]
+        .between(f"{args.start_year}-01-01", f"{args.end_year}-12-31")
+        .all()
+        or not works_df["publication_year"].isin(years).all()
+    ):
+        raise ValueError("OpenAlex returned records outside the requested years")
     yearly_counts = compute_yearly_counts(works_df, totals_by_year)
-    yearly_authors = compute_yearly_authors(works_df)
+    yearly_authors = (
+        yearly_counts[["publication_year"]]
+        .merge(compute_yearly_authors(works_df), how="left", on="publication_year")
+        .fillna(0)
+        .astype(int)
+    )
 
     strict_df = works_df[works_df["tier"] == "strict"].copy()
     expanded_df = works_df.copy()
@@ -931,20 +1009,32 @@ def main() -> int:
     works_df.to_csv(outdir / "works_all_hits.csv", index=False)
     strict_df.to_csv(outdir / "works_strict.csv", index=False)
     expanded_df.to_csv(outdir / "works_expanded.csv", index=False)
-    yearly_counts.to_csv(outdir / "yearly_counts.csv", index=False)
-    yearly_authors.to_csv(outdir / "yearly_authors.csv", index=False)
+    for filename, table in [
+        ("yearly_counts.csv", yearly_counts),
+        ("yearly_authors.csv", yearly_authors),
+    ]:
+        table["retrieved_on"] = retrieved.isoformat()
+        table["provisional"] = table["publication_year"] >= retrieved.year
+        table.to_csv(outdir / filename, index=False)
+        if args.update_annual_dir:
+            update_annual_table(args.update_annual_dir / filename, table)
 
-    summary = {
-        "status": "ok",
-        "filter": filter_str,
-        "n_total_retrieved": len(works_df),
-        "n_strict": len(strict_df),
-        "n_expanded": len(expanded_df),
-        "year_range": [args.start_year, args.end_year],
-        "field_ids": field_ids,
-        "types": types,
-        "queries": [spec.__dict__ for spec in ALL_QUERY_SPECS],
-    }
+    summary.update(
+        {
+            "status": "ok",
+            "n_total_retrieved": len(works_df),
+            "n_strict": len(strict_df),
+            "n_expanded": len(expanded_df),
+            "n_dated_after_retrieval": int(
+                (works_df["publication_date"] > retrieved.isoformat()).sum()
+            ),
+            "papers_by_month": works_df["publication_date"]
+            .str[:7]
+            .value_counts()
+            .sort_index()
+            .to_dict(),
+        }
+    )
     (outdir / "summary.json").write_text(
         json.dumps(summary, indent=2), encoding="utf-8"
     )

@@ -1,10 +1,15 @@
-"""Draw message-level human and Mini agreement by environment.
+"""Draw supplementary Figure S3 from human and automated annotations.
+
+python figures/human-annotation/draw.py --paper-dir corral-paper
 
 Run reports/human_annotation/analysis/compute_agreement.py after changing
 annotations to refresh the agreement.csv and coverage.csv inputs.
 """
 
+import argparse
 import csv
+import shutil
+import sys
 from io import StringIO
 from pathlib import Path
 
@@ -16,6 +21,9 @@ import lama_aesthetics as lama
 import matplotlib.pyplot as plt
 
 HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE.parent / "epistemic-annotation/five-panel-source-data"))
+from vector_pdf import save_pdf  # noqa: E402
+
 DATA = HERE.parents[1] / "reports/human_annotation/analysis"
 FIRST_ROW = 22
 STEP = 18
@@ -28,7 +36,7 @@ HEADING = {"weight": "bold", "stretch": "expanded"}
 METRICS = (
     ("Node F1", "Node F1 (%)", "o", "#91b5b7"),
     ("Edge F1", "Edge F1 (%)", "^", "#458789"),
-    ("Checks", "Per-trace check agreement (%)", "s", "#154e57"),
+    ("Per-trace checks", "Per-trace check agreement (%)", "s", "#154e57"),
 )
 
 
@@ -60,7 +68,7 @@ def headings(ax):
     label(ax, 3, 6, "Environment", ha="left", color=MUTED)
     label(ax, 107, 6, "Labeled", color=MUTED)
     label(ax, 141, 6, "Paired", color=MUTED)
-    for i, x in enumerate((GUIDE_LEFT, 215, 258)):
+    for i, x in enumerate((GUIDE_LEFT, 207, 244)):
         marker(ax, x, 6, i)
         label(ax, x + 5, 6, METRICS[i][0], ha="left", size=7.1)
 
@@ -125,12 +133,13 @@ def draw():
             "font.size": 6.25,
             "svg.fonttype": "none",
             "svg.hashsalt": "corral-mini",
+            "pdf.fonttype": 42,
             "lines.scale_dashes": False,
         }
     )
     # Coordinates are in points, with the origin at top left.
     total_y = FIRST_ROW + STEP * len(coverage) + 5
-    height = total_y + 35
+    height = total_y + 21
     fig = plt.figure(figsize=(WIDTH / 72, height / 72), dpi=144)
     ax = fig.add_axes((0, 0, 1, 1), xlim=(0, WIDTH), ylim=(height, 0))
     ax.set_axis_off()
@@ -146,19 +155,15 @@ def draw():
     for tick, fraction in scale.items():
         x = GUIDE_LEFT + GUIDE_WIDTH * fraction
         label(ax, x, total_y + 15, f"{tick}%", size=6.8, color=MUTED)
-    label(
-        ax,
-        3,
-        total_y + 29,
-        "Paired reviews have a Mini graph for the same trial. Overall scores weight paired environments equally.",
-        ha="left",
-        size=6.75,
-        color=MUTED,
-    )
     return fig
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, default=HERE)
+    parser.add_argument("--paper-dir", type=Path)
+    args = parser.parse_args()
+    args.output_dir.mkdir(parents=True, exist_ok=True)
     with mpl.rc_context():
         fig = draw()
         svg = StringIO()
@@ -171,5 +176,20 @@ if __name__ == "__main__":
             },
         )
         lines = (line.rstrip() for line in svg.getvalue().splitlines())
-        (HERE / "agreement.svg").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        (args.output_dir / "agreement.svg").write_text(
+            "\n".join(lines) + "\n", encoding="utf-8"
+        )
+        pdf = args.output_dir / "human_agreement.pdf"
+        save_pdf(
+            fig,
+            pdf,
+            {
+                "Title": "Agreement between human and automated annotations",
+                "Creator": "Corral Mini · Matplotlib",
+            },
+        )
         plt.close(fig)
+    if args.paper_dir is not None:
+        destination = args.paper_dir / "figures/appendix"
+        destination.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(pdf, destination / pdf.name)

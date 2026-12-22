@@ -1,85 +1,72 @@
-"""Rebuild the scaffold figure with python -B figures/epistemic-scaffold/feedback.py.
+"""Rebuild the scaffold figure with python -B figures/epistemic-scaffold/scripts/feedback.py.
 
 The project environment needs Matplotlib, fontTools, lama-aesthetics and CMU
 Sans Serif (including bold), numpy, pyarrow, huggingface_hub, requests and orjson.
 The first run needs access to the pinned Hugging Face releases and a GitHub CLI
 login with read access to lamalab-org/corral. Once cached, the figure can be
-rebuilt offline with HF_HUB_OFFLINE=1.
+rebuilt offline with HF_HUB_OFFLINE=1. The two Opus-only comparisons use
+data/agent_scientist_passes.csv and data/agent_scientist_hypotheses.csv.
+Pass --output-dir to save the SVG outside this directory.
 """
 
-from io import StringIO
-from xml.sax.saxutils import escape
+import argparse
+from pathlib import Path
 
 import draw
 import numpy as np
 import schematics
 from metrics import measurements
-from sources import AGENTS, ERRORS, HERE, MODELS
+from sources import AGENTS, ERRORS, HERE
 
 # isort: split
+import scientist_baselines as scientists
 from category_panels import HEADING, INK
-from figure_style import axes, letter
+from figure_style import axes, letter, save_svg
 from matplotlib import patheffects
 from matplotlib.colors import to_rgba
-from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.transforms import ScaledTranslation
 
 OUTPUT = HERE / "scaffold-and-trial-feedback.svg"
 
 
-def evidence_panel(fig, panels, titles):
-    """Align the same six models as panel c and use identical scales in both views."""
-    letter(fig, "d", 263.3, 139)
-    handles = [
-        Line2D([], [], **draw.symbol(j), ls="none", label=draw.LABELS[arm])
-        for j, arm in enumerate(AGENTS)
-    ]
-    draw.key(fig, handles, 393, 141, handlelength=1, fontsize=7.1)
-    # This backdrop covers both plots and their common row labels.
-    rows = axes(fig, 265, 155, 250, 116, "panel-d")
-    rows.set(xlim=(0, 250), ylim=(6.5, -0.5))
+def evidence_panel(fig, panels, extra, titles):
+    letter(fig, "d", 263.3, 145)
+    rows = axes(fig, 265, draw.TOP, 250, draw.HEIGHT, "panel-d")
+    rows.set(xlim=(0, 250), ylim=(draw.HEIGHT, 0))
     rows.set_axis_off()
-    for i, name in enumerate([*MODELS.values(), "Mean"]):
-        if i < len(MODELS) and i % 2 == 0:
-            rows.axhspan(
-                i - 0.5,
-                i + 0.5,
-                facecolor="#ebf1f4",
-                linewidth=0,
-                gid=f"panel-d-band-{i}",
-            )
+    draw.model_bands(rows)
+    for i, (name, y) in enumerate(zip(draw.MODEL_NAMES, draw.CENTRES, strict=True)):
         rows.text(
             55,
-            i,
+            y,
             name,
             ha="right",
             va="center",
             color=INK,
             size=7.1,
-            **(HEADING if name == "Mean" else {}),
+            **(HEADING if i == draw.MEAN_ROW else {}),
         )
-    rows.axhline(5.5, color="#b7cbd0", lw=0.55)
+    rows.axhline(draw.EDGES[draw.MEAN_ROW], color=draw.LINE, lw=0.55)
     rows.text(
         127,
-        7.62,
+        draw.HEIGHT + 18.55,
         "Mean share of hypotheses per trial (%)",
         ha="center",
         va="center",
         size=7.7,
     )
-
-    divider, width = 419.5, 88
-    for x, scope, label, comparison in (
-        (divider - width, "interpreted", "Test result interpreted", panels[0]),
-        (divider, "followup", "Led to a further test", panels[1]),
+    for x, scope, label, cmp in (
+        (331.5, "interpreted", "Test result interpreted", panels[0]),
+        (419.5, "followup", "Led to a further test", panels[1]),
     ):
-        ax = axes(fig, x, 155, width, 116, "panel-d-" + scope)
+        ax = axes(fig, x, draw.TOP, 88, draw.HEIGHT, "panel-d-" + scope)
         ax.patch.set_visible(False)
-        ax.set(xlim=(0, 100), xticks=range(0, 101, 25), ylim=(6.5, -0.5), yticks=[])
+        ax.set(
+            xlim=(0, 100), xticks=range(0, 101, 25), ylim=(draw.HEIGHT, 0), yticks=[]
+        )
         ax.spines["left"].set_visible(False)
         ax.tick_params(length=2.2, labelsize=6.7)
-        # Both axes meet at the divider. Keep the 100 and 0 labels on their own sides.
         left = scope == "interpreted"
         end = ax.get_xticklabels()[-1 if left else 0]
         end.set_ha("right" if left else "left")
@@ -87,37 +74,43 @@ def evidence_panel(fig, panels, titles):
             end.get_transform()
             + ScaledTranslation((-2 if left else 2) / 72, 0, fig.dpi_scale_trans)
         )
-        ax.text(50, -0.84, label, va="center", ha="center", size=7, **HEADING)
+        ax.text(50, -5.7, label, va="center", ha="center", size=7.1, **HEADING)
         for tick in ax.get_xticks():
             if tick == (100 if left else 0):
-                # Extend the shared edge through the tick labels.
-                top, bottom = (-0.5, 6.5) if left else (6.5, 7.23)
+                top, bottom = (
+                    (0, draw.HEIGHT) if left else (draw.HEIGHT, draw.HEIGHT + 12)
+                )
                 ax.vlines(tick, top, bottom, color="#91abb5", lw=0.6, clip_on=False)
             else:
-                ax.vlines(tick, -0.5, 6.5, color=draw.GRID, lw=0.4)
-        for i, name in enumerate([*MODELS.values(), "Mean"]):
-            for j, arm in enumerate(AGENTS):
-                rate, lo, hi = (s[i, j] for s in comparison.rates)
+                ax.vlines(tick, 0, draw.HEIGHT, color=draw.GRID, lw=0.4)
+        for i, (name, centre) in enumerate(
+            zip(draw.MODEL_NAMES, draw.CENTRES, strict=True)
+        ):
+            agents = list(AGENTS) + (
+                list(scientists.LABELS) if i == draw.OPUS_ROW else []
+            )
+            for j, arm in enumerate(agents):
+                if j < 3:
+                    rate, lo, hi = (s[i, j] for s in cmp.rates)
+                    style = draw.symbol(j)
+                    label_arm = draw.LABELS[arm]
+                else:
+                    rate, lo, hi = extra[scope][:, j - 3]
+                    style = scientists.symbol(arm)
+                    label_arm = scientists.LABELS[arm]
+                y = centre + (j - (len(agents) - 1) / 2) * (
+                    5.15 if i == draw.OPUS_ROW else 4.45
+                )
                 gid = f"panel-d-{scope}-{i}-{arm}"
                 titles[gid] = (
-                    f"{label}, {name}, {draw.LABELS[arm]} {rate:.1f}%, "
-                    f"95% interval {lo:.1f} to {hi:.1f}%"
+                    f"{label}, {name}, {label_arm} {rate:.1f}%, 95% interval {lo:.1f} to {hi:.1f}%."
                 )
-                titles[gid] += (
-                    " · Share of hypotheses tested with a result that informed a later judgment."
-                )
-                if scope == "followup":
-                    titles[gid] += (
-                        " Here the judgment must also guide another test that returned a result."
-                    )
                 if j < 2:
-                    delta, a, b = (draw.signed(v[i, j]) for v in comparison.gaps)
+                    delta, a, c = (draw.signed(v[i, j]) for v in cmp.gaps)
                     titles[gid] += (
-                        f" · Epistemic minus {draw.LABELS[arm]} {delta} pp, paired 95% interval {a} to {b} pp"
+                        f" Epistemic minus {label_arm} {delta} pp, paired 95% interval {a} to {c} pp."
                     )
-                style = draw.symbol(j)
-                y = i + (j - 1) * 0.27
-                if name == "Mean":
+                if i == draw.MEAN_ROW:
                     before = left and j < 2
                     ax.annotate(
                         f"{rate:.1f}",
@@ -129,7 +122,7 @@ def evidence_panel(fig, panels, titles):
                         size=6.5,
                         color=style["color"],
                         bbox={
-                            "boxstyle": "square,pad=0.01",
+                            "boxstyle": "square,pad=.01",
                             "fc": "white",
                             "ec": "none",
                         },
@@ -221,62 +214,38 @@ def validation_panel(fig, checks, titles):
 
 
 def preview():
-    performance, panels, checks, depth = measurements()
+    performance, panels, checks, depth, extra = measurements()
     fig = draw.canvas()
     titles = {}
     schematics.agent(fig)
     schematics.example(fig)
-    draw.performance_panel(fig, performance)
-    evidence_panel(fig, panels, titles)
+    draw.scaffold_key(fig)
+    draw.performance_panel(fig, performance, extra, titles)
+    evidence_panel(fig, panels, extra, titles)
     validation_panel(fig, checks, titles)
     draw.testing_depth(fig, depth)
     titles.update(draw.testing_titles(depth))
-    for i, name in enumerate([*MODELS.values(), "Mean"]):
-        for j, arm in enumerate(AGENTS[:2]):
-            delta, low, high = (draw.signed(v[i, j]) for v in performance)
-            titles[f"panel-c-interval-{i}-{j}"] = (
-                f"{name}, Epistemic minus {draw.LABELS[arm]} {delta} pp, "
-                f"paired 95% interval {low} to {high} pp"
-            )
     return fig, titles
 
 
-def save(fig, titles):
-    desc = (
-        "Panel d counts each hypothesis once if a test result informed a later judgment "
-        "(left) and if that judgment also led to another test that returned a result "
-        "(right). Trial fractions are averaged over 222 shared model-task pairs with "
-        "1,045 ReAct, 1,044 Native and 1,101 Epistemic trials containing hypotheses. "
-        "Alternating shading separates models. Panel e shows three selected validation "
-        "and submission checks from the 14 per-trial checks. Lower rates indicate fewer "
-        "flags on these checks. "
-        "Panel f shows the percentage of traces with at least the indicated number of tests "
-        "of one hypothesis, each with a distinct result that informed a later judgment. "
-        "Panels c, e and f include 1,160 trials per scaffold. All four panels weight "
-        "the six models equally. Whiskers and ribbons show pointwise 95% task bootstrap intervals."
-    )
-    stream = StringIO()
-    fig.savefig(
-        stream,
-        format="svg",
-        metadata={
-            "Date": None,
-            "Description": desc,
-            "Title": "Scaffold performance, hypothesis evaluation, submission checks and testing depth",
-        },
-    )
-    svg = stream.getvalue().replace(
-        "</title>", f"</title>\n <desc>{escape(desc)}</desc>", 1
-    )
-    for gid, label in titles.items():
-        group = f'<g id="{gid}">'
-        if svg.count(group) != 1:
-            raise ValueError(f"Missing or ambiguous target {gid}")
-        svg = svg.replace(group, group + f"<title>{escape(label)}</title>")
-    OUTPUT.write_text(
-        "\n".join(line.rstrip() for line in svg.splitlines()) + "\n", encoding="utf-8"
+def save(fig, titles, output_dir=None):
+    path = OUTPUT if output_dir is None else output_dir / OUTPUT.name
+    path.parent.mkdir(exist_ok=True, parents=True)
+    save_svg(
+        fig,
+        path,
+        "Scaffold performance, hypothesis evaluation, submission checks and testing depth",
+        "AI Scientist and Denario appear exclusively on the Claude Opus 4.7 row of c and d. "
+        "Panel c shows Epistemic minus each baseline on 42 shared tasks with five trials each. "
+        "Panel d counts each hypothesis once if a test result informed a later judgment and if the judgment also led to a further test with a result. "
+        "The Opus 4.7 estimates use 38 shared tasks with hypotheses in every scaffold. "
+        "Intervals are pointwise 95% task bootstrap intervals. The means and the six-model summaries in e and f exclude the two single-model baselines.",
+        titles,
     )
 
 
 if __name__ == "__main__":
-    save(*preview())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, default=HERE)
+    args = parser.parse_args()
+    save(*preview(), output_dir=args.output_dir)

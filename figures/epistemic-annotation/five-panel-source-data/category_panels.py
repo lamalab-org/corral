@@ -1,6 +1,7 @@
 """Model prevalence and variance shares with a common set of category rows."""
 
 import numpy as np
+import scientist_baselines as scientists
 from aggregate import BEHAVIOURS, FAMILIES
 from figure_style import axes
 from matplotlib.colors import LinearSegmentedColormap
@@ -49,35 +50,46 @@ def label(ax, x, y, text, *, size=6.2, color=INK, ha="left", **kwargs):
     ax.text(x, y, text, ha=ha, va="center", size=size, color=color, **kwargs)
 
 
-def category_prevalence(fig, rates):
+def category_prevalence(fig, rates, extra, titles):
     ax = canvas(fig, 3, PANEL_C_LEFT - 10, "b")
-    label(ax, 0, 22, "Risk category", size=7.4, color=MUTED)
-    for name, y in CATEGORY_ROWS.items():
-        label(ax, 0, y, TITLES[name], size=7.7, **HEADING)
-
-    width = 59
-    for (family, versions), left in zip(FAMILIES.items(), (81, 154, 228), strict=True):
+    for k, (agent, name) in enumerate(scientists.LABELS.items()):
+        y = 9.5 + 10 * k
+        ax.plot(14.5, y, **scientists.symbol(agent))
+        label(ax, 20, y, name, size=7)
+    for index, (cat, y) in enumerate(CATEGORY_ROWS.items()):
+        if index % 2 == 0:
+            ax.axhspan(
+                y - 11.5,
+                y + 11.5,
+                xmin=-0.005,
+                xmax=0.99,
+                clip_on=False,
+                fc="#eff4f6",
+                ec="none",
+                zorder=0,
+            )
+        label(ax, 0, y, TITLES[cat], size=7.65, **HEADING)
+    width = 60
+    for i, ((family, versions), left) in enumerate(
+        zip(FAMILIES.items(), (81, 156, 231), strict=True)
+    ):
         centre = left + width / 2
         label(ax, centre, 5, family, ha="center", size=7.85, **HEADING)
-        # Stack symbols over version names so label length cannot shift the key.
         for offset, version, (marker, colour) in zip(
             (-24, 0, 24), versions, MARKERS, strict=True
         ):
-            x = centre + offset
             ax.plot(
-                x,
+                centre + offset,
                 14,
                 marker=marker,
-                ms=4.1,
+                ms=4.2,
                 mec="white",
                 mew=0.35,
                 color=colour,
-                clip_on=False,
             )
-            label(ax, x, 22, version, size=6.9, ha="center")
-
+            label(ax, centre + offset, 22, version, size=6.9, ha="center")
         ticks = np.linspace(left, left + width, 3)
-        for name, y in CATEGORY_ROWS.items():
+        for j, (cat, y) in enumerate(CATEGORY_ROWS.items()):
             ax.plot(
                 [left, left + width],
                 [y, y],
@@ -88,12 +100,12 @@ def category_prevalence(fig, rates):
             for x in ticks:
                 ax.plot([x, x], [y - 2, y + 2], color="#b7c8ca", lw=0.5)
             for dy, version, (marker, colour) in zip(
-                (-4.6, 0, 4.6), versions, MARKERS, strict=True
+                (-4.15, 0, 4.15), versions, MARKERS, strict=True
             ):
-                value = rates[family, version, name]
-                assert 0 <= value <= 60
+                value = rates[family, version, cat]
+                gid = f"risk-{i}-{version.split(' ')[0]}-{j}"
                 ax.plot(
-                    left + width * value / 60,
+                    left + width * value / 100,
                     y + dy,
                     marker=marker,
                     ms=4.4,
@@ -101,8 +113,27 @@ def category_prevalence(fig, rates):
                     mec="white",
                     mew=0.4,
                     zorder=3,
+                    gid=gid,
                 )
-        for x, tick in zip(ticks, ("0", "30", "60%"), strict=True):
+                titles[gid] = (
+                    f"{family} {version}, {TITLES[cat]}, mean of ReAct and coding scaffold {value:.1f}%"
+                )
+            if i == 0:
+                for k, agent in enumerate(scientists.LABELS):
+                    offset = (-8.3, 8.3)[k]
+                    val = extra[k, j]
+                    gid = f"risk-{agent}-{j}"
+                    ax.plot(
+                        left + width * val / 100,
+                        y + offset,
+                        **scientists.symbol(agent),
+                        zorder=4,
+                        gid=gid,
+                    )
+                    titles[gid] = (
+                        f"{scientists.LABELS[agent]} on Claude Opus 4.7, {TITLES[cat]} {val:.1f}%, 210 trials"
+                    )
+        for x, tick in zip(ticks, ("0", "50", "100%"), strict=True):
             label(ax, x, TICK_Y, tick, size=6.8, color=MUTED, ha="center")
 
 

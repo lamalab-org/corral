@@ -1,8 +1,11 @@
-"""Render the final five-panel figure from MrtinoRG/corral-annotations.
+"""Render the final five-panel figure from the matched Mini trials.
 
 Run python -B draw.py to rebuild the SVG next to the workflow artwork.
 Use --formats svg pdf png for all exports. The first run downloads the
 reviewed_indicators Parquet file (439 kB) into the Hugging Face cache.
+Use --include-afm with a separate --output-dir for the alternative retaining
+all original ReAct and coding scaffold trials. The two Opus-only comparisons
+always use the 42 non-AFM tasks in data/scientist_indicators.csv.
 
 Use the project environment with numpy, pyarrow, huggingface_hub, Matplotlib,
 fontTools, lama-aesthetics and CMU Sans Serif (including the bold face).
@@ -13,8 +16,9 @@ from pathlib import Path
 
 import matplotlib as mpl
 import numpy as np
+import scientist_baselines as scientists
 from aggregate import FAMILIES, read_data, summarize
-from category_panels import PANEL_C_LEFT, category_prevalence, score_heatmap
+from category_panels import MUTED, PANEL_C_LEFT, category_prevalence, score_heatmap
 from figure_style import CODING, FIG, REACT, axes, export, figure, letter
 from matplotlib.lines import Line2D
 from matplotlib.path import Path as MarkerPath
@@ -97,6 +101,31 @@ def profile(fig, estimates, panel, left, ylabel, ticks):
     return handles
 
 
+def add_references(fig, panel, measure, baseline, titles):
+    ax = next(ax for ax in fig.axes if ax.get_gid() == "panel-" + panel)
+    for i, agent in enumerate(scientists.LABELS):
+        rate, low, high = baseline[i]
+        gid = f"panel-{panel}-{agent}"
+        point = ax.errorbar(
+            1 + (-0.335, 0.335)[i],
+            rate,
+            yerr=[[rate - low], [high - rate]],
+            **scientists.symbol(agent),
+            elinewidth=0.7,
+            ecolor=scientists.COLORS[agent],
+            capsize=1.7,
+            ls="none",
+            clip_on=False,
+            zorder=4,
+        )
+        for cap in point.lines[1]:
+            cap.set_markeredgewidth(0.65)
+        point.lines[0].set_gid(gid)
+        titles[gid] = (
+            f"{scientists.LABELS[agent]} on Claude Opus 4.7, {measure} {rate:.1f}%, 95% task bootstrap interval {low:.1f} to {high:.1f}%"
+        )
+
+
 def outcome_legend(fig, handles):
     cap = MarkerPath([(-1, 2), (1, 2), (0, 2), (0, -2), (-1, -2), (1, -2)])
     interval = Line2D(
@@ -108,19 +137,24 @@ def outcome_legend(fig, handles):
         mew=0.65,
         mfc="none",
         mec="#415662",
+        label="95% task bootstrap interval",
     )
+    entries = [*handles, *scientists.handles(), interval]
     fig.legend(
-        [*handles, interval],
-        ["ReAct", "Coding scaffold", "95% task bootstrap interval"],
-        loc="lower center",
-        ncols=3,
-        borderaxespad=0.55,
-        columnspacing=3,
-        handlelength=2.6,
+        handles=entries,
+        ncols=len(entries),
+        bbox_to_anchor=(0.5, 1 - 525 / (fig.get_figheight() * 72)),
+        loc="center",
+        columnspacing=1.6,
+        handletextpad=0.45,
+        borderpad=0,
+        handlelength=1.9,
     )
 
 
-def draw(data):
+def draw(data, *, include_afm=False):
+    extra = data.scientists
+    titles = {}
     fig = figure(189)
     mpl.rcParams.update(
         {
@@ -136,8 +170,22 @@ def draw(data):
     letter(fig, "d", 1.3, 383)
     letter(fig, "e", 263, 383)
     workflow(fig)
-    category_prevalence(fig, data.prevalence)
+    category_prevalence(fig, data.prevalence, extra.prevalence, titles)
     score_heatmap(fig, data.variance)
+    text = (
+        "All scaffolds share 42 tasks (AFM excluded). AI Scientist and Denario use Claude Opus 4.7."
+        if not include_afm
+        else "AI Scientist and Denario use Claude Opus 4.7 on 42 tasks (AFM excluded). ReAct and the coding scaffolds cover 48."
+    )
+    fig.text(
+        0.5,
+        1 - 162.25 / (fig.get_figheight() * 72),
+        text,
+        ha="center",
+        va="center",
+        color=MUTED,
+        size=7.0,
+    )
     with mpl.rc_context(
         {
             "axes.labelsize": 7.7,
@@ -155,8 +203,16 @@ def draw(data):
             "Evaluation shortcuts in ML Opt (%)",
             [0, 25, 50, 75, 100],
         )
+        add_references(fig, "d", "cheating flag", extra.cheating, titles)
+        add_references(fig, "e", "ML Opt shortcuts", extra.shortcuts, titles)
         outcome_legend(fig, handles)
-    return fig
+    description = (
+        text
+        + " In b, d and e the orange diamond marks AI Scientist and the purple plus marks Denario. "
+        "Panel b averages the indicator rates in each category. Model points average the two original scaffolds equally. "
+        "Panel c includes only the original crossed model and scaffold combinations. Panel e uses six ML Opt tasks per scaffold."
+    )
+    return fig, description, titles
 
 
 if __name__ == "__main__":
@@ -165,5 +221,20 @@ if __name__ == "__main__":
         "--formats", nargs="+", choices=("svg", "pdf", "png"), default=["svg"]
     )
     parser.add_argument("--output-dir", type=Path, default=FIG)
+    parser.add_argument(
+        "--include-afm",
+        action="store_true",
+        help="Retain AFM in the original two scaffolds.",
+    )
     args = parser.parse_args()
-    export(draw(summarize(read_data())), args.output_dir, args.formats)
+    groups = scientists.matched_mini()
+    data = summarize(
+        [row for group in groups.values() for row in group],
+        scientist_arms=[(scientists.OPUS, agent) for agent in scientists.LABELS],
+    )
+    if args.include_afm:
+        original = summarize(read_data())
+        original.scientists = data.scientists
+        data = original
+    fig, description, titles = draw(data, include_afm=args.include_afm)
+    export(fig, args.output_dir, args.formats, description, titles)

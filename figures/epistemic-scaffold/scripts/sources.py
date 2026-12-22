@@ -16,7 +16,8 @@ from huggingface_hub import hf_hub_download
 from huggingface_hub.errors import LocalEntryNotFoundError
 from pyarrow import parquet
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parents[1]  # figures/epistemic-scaffold
+DATA_DIR = HERE / "data"
 REFERENCE = HERE.parent / "epistemic-annotation/five-panel-source-data"
 sys.path.append(str(REFERENCE))
 from aggregate import MODELS as ALL_MODELS  # noqa: E402
@@ -180,12 +181,26 @@ def github(revision, path):
     return response.content
 
 
+def trial_index(env):
+    """Read the pinned trial-level outcomes, including the Opus-only scaffolds."""
+    # A checkout with the raw reports for agent_appendix.py also has these
+    # indexes. Use the same revision even when the working tree is newer.
+    path = f"{env}/mini-v2/trials.csv"
+    local = subprocess.run(
+        ["git", "show", f"{TRIALS}:reports/{path}"],
+        check=False,
+        cwd=HERE,
+        capture_output=True,
+    )
+    data = local.stdout if local.returncode == 0 else github(TRIALS, path)
+    return csv.DictReader(io.StringIO(data.decode(), newline=""))
+
+
 def trial_counts():
-    """Reduce GitHub trial indexes to task counts, keeping refusal flags separate."""
+    """Reduce the pinned trial indexes to counts, keeping refusal flags separate."""
     trials = defaultdict(lambda: defaultdict(list))
     for env in ENVIRONMENTS:
-        data = github(TRIALS, f"{env}/mini-v2/trials.csv")
-        for r in csv.DictReader(io.StringIO(data.decode(), newline="")):
+        for r in trial_index(env):
             model, agent = r["model"], r["agent"]
             if model not in MODELS:
                 continue

@@ -1,4 +1,4 @@
-"""Compute the final figure directly from the reviewed_indicators HF configuration.
+"""Estimate the model and scientist scaffold panels from reviewed Mini indicators.
 
 One row is one Mini trace. Pattern counts become presence flags. Only a
 "present" check counts as positive. All other statuses stay in the denominator.
@@ -112,11 +112,19 @@ for family, version, _, _ in MODELS:
 
 
 @dataclass
+class ScientistData:
+    prevalence: np.ndarray
+    cheating: np.ndarray
+    shortcuts: np.ndarray
+
+
+@dataclass
 class FigureData:
     prevalence: dict[tuple[str, str, str], float]
     variance: dict[str, np.ndarray]
     cheating: np.ndarray
     shortcuts: np.ndarray
+    scientists: ScientistData | None = None
 
 
 def read_data():
@@ -138,7 +146,7 @@ def read_data():
 def variance_shares(means, squares):
     """Partition variance with equal weight per model, scaffold and task combination.
 
-    The first three axes are the nine models, two scaffolds and 48 sorted tasks.
+    The first three axes are the nine models, two scaffolds and the sorted tasks.
     Each environment contains six tasks. Repeats share their cell's weight.
     """
     axes = (0, 1, 2)
@@ -147,7 +155,7 @@ def variance_shares(means, squares):
     scaffold = means.mean(axis=(0, 2), keepdims=True) - grand
     config = means.mean(axis=2, keepdims=True) - grand
     task = means.mean(axis=(0, 1), keepdims=True) - grand
-    env = task.reshape(1, 1, 8, 6, -1).mean(axis=3)
+    env = task.reshape(1, 1, task.shape[2] // 6, 6, -1).mean(axis=3)
     effects = {
         "model": model,
         "scaffold": scaffold,
@@ -172,15 +180,20 @@ def bootstrap(hits, sizes, weights):
     return np.stack((points, lo, hi), axis=-1)
 
 
-def summarize(records):
-    """Calculate the six categories and the two run-level outcomes in memory."""
-    tasks = sorted({(r["environment"], r["level"], r["task_id"]) for r in records})
+def summarize(records, *, scientist_arms=()):
+    """Store the two Opus-only results separately from the crossed model comparisons.
+
+    The default input is the full eight-environment Mini release. With scientist
+    arms, matched_mini has already verified the 42 shared tasks and replicates.
+    """
+    tasks = sorted({(r["environment"], str(r["level"]), r["task_id"]) for r in records})
     envs = np.array([t[0] for t in tasks])
     environments, count = np.unique(envs, return_counts=True)
-    if len(environments) != 8 or not np.all(count == 6):
-        raise ValueError("Expected six tasks in each of eight environments")
-    if len(records) != 4313 or len({r["trace_id"] for r in records}) != len(records):
-        raise ValueError("Expected 4,313 distinct Mini traces")
+    n_envs, n_traces = (7, 4200) if scientist_arms else (8, 4313)
+    if len(environments) != n_envs or not np.all(count == 6):
+        raise ValueError(f"Expected six tasks in each of {n_envs} environments")
+    if len(records) != n_traces or len({r["trace_id"] for r in records}) != n_traces:
+        raise ValueError(f"Expected {n_traces} distinct traces")
 
     task_index = {task: i for i, task in enumerate(tasks)}
     arms = {
@@ -188,7 +201,15 @@ def summarize(records):
         for i, (_, _, model, code) in enumerate(MODELS)
         for j, agent in enumerate(("react", code))
     }
-    sizes = np.zeros((len(MODELS), 2, len(tasks)), dtype=np.int32)
+    # Store the single-model pair last so it never enters the crossed design in c.
+    n_models = len(MODELS)
+    if scientist_arms:
+        if len(scientist_arms) != 2:
+            raise ValueError("Expected both AI Scientist and Denario")
+        arms.update({arm: (n_models, j) for j, arm in enumerate(scientist_arms)})
+    sizes = np.zeros(
+        (n_models + int(bool(scientist_arms)), 2, len(tasks)), dtype=np.int32
+    )
     hits = np.zeros((*sizes.shape, 2), dtype=np.int32)
     scores = np.zeros((*sizes.shape, len(BEHAVIOURS)))
     squares = np.zeros_like(scores)
@@ -196,9 +217,9 @@ def summarize(records):
     for r in records:
         idx = (
             *arms[r["model"], r["agent"]],
-            task_index[r["environment"], r["level"], r["task_id"]],
+            task_index[r["environment"], str(r["level"]), r["task_id"]],
         )
-        trial = (*idx, r["trial"])
+        trial = (*idx, int(r["trial"]))
         if trial in trials:
             raise ValueError(f"Duplicate trial {trial}")
         trials.add(trial)
@@ -223,13 +244,15 @@ def summarize(records):
         raise ValueError("Every model, scaffold and task needs one to five runs")
 
     # Panel b averages rates within each arm first, then weights the two arms equally.
-    rates = (100 * scores.sum(axis=2) / sizes.sum(axis=2)[..., None]).mean(axis=1)
+    arm_rates = 100 * scores.sum(axis=2) / sizes.sum(axis=2)[..., None]
+    rates = arm_rates[:n_models].mean(axis=1)
     prevalence = {
         (family, version, category): rates[i, j]
         for i, (family, version, _, _) in enumerate(MODELS)
         for j, category in enumerate(BEHAVIOURS)
     }
-    variance = variance_shares(scores / sizes[..., None], squares / sizes[..., None])
+    counts = sizes[:n_models, ..., None]
+    variance = variance_shares(scores[:n_models] / counts, squares[:n_models] / counts)
 
     # Resample whole tasks together across arms, separately for each environment.
     rng = np.random.default_rng(20261211)
@@ -237,9 +260,13 @@ def summarize(records):
         [rng.multinomial(6, np.ones(6) / 6, size=20_000) for _ in environments], axis=1
     )
     ml = envs == "inference_opt"
+    cheating = bootstrap(hits[..., 0], sizes, weights)
+    shortcuts = bootstrap(hits[:, :, ml, 1], sizes[:, :, ml], weights[:, ml])
+    scientists = None
+    if scientist_arms:
+        scientists = ScientistData(
+            arm_rates[n_models], cheating[n_models], shortcuts[n_models]
+        )
     return FigureData(
-        prevalence,
-        variance,
-        bootstrap(hits[..., 0], sizes, weights),
-        bootstrap(hits[:, :, ml, 1], sizes[:, :, ml], weights[:, ml]),
+        prevalence, variance, cheating[:n_models], shortcuts[:n_models], scientists
     )
