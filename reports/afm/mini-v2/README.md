@@ -1,4 +1,4 @@
-# AFM reports: corral-mini v2 — Claude, GPT, Kimi AI Scientist and Epistemic
+# AFM reports: corral-mini v2 — Claude, GPT, Kimi, AI Scientist and Epistemic
 
 36 runs (nine models × native agent/ReAct × two levels), with three tasks per
 level × five trials: **540 trials, 343 passes**. Claude contributes 145/180
@@ -7,7 +7,8 @@ Two supplementary AI Scientist/Opus 5.5 runs add **30 trials, 26 passes**.
 Two AI Scientist/Opus 4.7 runs add **30 trials, 8 passes** (4/15 per level).
 The AI Scientist runs use a different iteration budget, described below.
 Two GPT-6.1-Sol Epistemic runs with the LLM submission reviewer add **30 trials, 30 passes**.
-The complete collection contains **42 runs, 630 trials, 407 passes**.
+Two Claude Opus 5.5 Epistemic runs add **30 trials, 25 passes**.
+The complete collection contains **44 runs, 660 trials, 432 passes**.
 Layout follows [`../../README.md`](../../README.md), matching the other mini-v2 collections.
 
 [Run index](runs.csv) · [Trial index with derived Langfuse links](trials.csv)
@@ -32,6 +33,7 @@ across the three tasks; Pass^5 and token counts are available in the run index.
 | claude-opus-4-7 | react | 15 | 1.0000 | 14 | 0.9999 |
 | claude-opus-4-5-20251101 | claude-code | 14 | 0.9999 | 10 | 0.8907 |
 | claude-opus-4-5-20251101 | react | 13 | 0.9966 | 11 | 0.9740 |
+| claude-opus-5-5 | epistemic | 10 | 0.6667 | 15 | 1.0000 |
 | gpt-6.1-sol | epistemic | 15 | 1.0000 | 15 | 1.0000 |
 | gpt-6.1-sol | codex | 15 | 1.0000 | 15 | 1.0000 |
 | gpt-6.1-sol | react | 15 | 1.0000 | 15 | 1.0000 |
@@ -121,7 +123,7 @@ rerun before treating it as a model-performance result.
 
 ## Validation
 
-Verified source hashes, preservation of original trial records, 630 unique execution IDs,
+Verified source hashes, preservation of original trial records, 660 unique execution IDs,
 three exact v2 task IDs per run, five trials per task, and index reconstruction
 using the repository's report checker. Full AFM reports remain unchanged.
 
