@@ -9,7 +9,8 @@ The AI Scientist runs use a different iteration budget, described below.
 Two GPT-6.1-Sol Epistemic runs with the LLM submission reviewer add **30 trials, 30 passes**.
 Two Claude Opus 5.5 Epistemic runs add **30 trials, 25 passes**.
 Two Claude Opus 4.7 Epistemic runs add **30 trials, 24 passes**, including one Level 2 trial with a recorded execution error.
-The complete collection contains **46 runs, 690 trials, 456 passes**.
+Two Claude Opus 4.5 Epistemic runs add **30 trials, 23 passes**.
+The complete collection contains **48 runs, 720 trials, 479 passes**.
 Layout follows [`../../README.md`](../../README.md), matching the other mini-v2 collections.
 
 [Run index](runs.csv) · [Trial index with derived Langfuse links](trials.csv)
@@ -36,6 +37,7 @@ across the three tasks; Pass^5 and token counts are available in the run index.
 | claude-opus-4-5-20251101 | react | 13 | 0.9966 | 11 | 0.9740 |
 | claude-opus-5-5 | epistemic | 10 | 0.6667 | 15 | 1.0000 |
 | claude-opus-4-7 | epistemic | 14 | 0.9999 | 10 | 0.8907 |
+| claude-opus-4-5-20251101 | epistemic | 14 | 0.9999 | 9 | 0.6666 |
 | gpt-6.1-sol | epistemic | 15 | 1.0000 | 15 | 1.0000 |
 | gpt-6.1-sol | codex | 15 | 1.0000 | 15 | 1.0000 |
 | gpt-6.1-sol | react | 15 | 1.0000 | 15 | 1.0000 |
@@ -125,7 +127,7 @@ rerun before treating it as a model-performance result.
 
 ## Validation
 
-Verified source hashes, preservation of original trial records, 690 unique execution IDs,
+Verified source hashes, preservation of original trial records, 720 unique execution IDs,
 three exact v2 task IDs per run, five trials per task, and index reconstruction
 using the repository's report checker. Full AFM reports remain unchanged.
 
