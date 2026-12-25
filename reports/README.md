@@ -24,8 +24,8 @@ Mini versions identify subset releases, separate from the full benchmark:
 The main comparison in `<environment>/mini-v2/` has 36 runs / 540 trials for each of AFM, Corral MD,
 inference optimization, Psychometrics, resistor network,
 spectra elucidation and wetlab. AFM additionally includes four supplementary
-AI Scientist runs and eight Epistemic runs (180 supplementary trials), bringing its mini-v2 collection to 48 runs /
-720 trials. [Retrosynthesis mini-v2](retrosynthesis/mini-v2/) contains
+AI Scientist runs and ten Epistemic runs (210 supplementary trials), bringing its mini-v2 collection to 50 runs /
+750 trials. [Retrosynthesis mini-v2](retrosynthesis/mini-v2/) contains
 two Codex GPT-6.1 Sol runs on Retro v3, with 30 trials in total.
 The [Stargazer mini-v2 collection](stargazer/mini-v2/) uses the
 refreshed Level 1 bank and includes supplementary Epistemic Agent runs.
