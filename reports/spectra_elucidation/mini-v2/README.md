@@ -177,16 +177,16 @@ were rerun on 2026-11-27/28 at `main` 2bd3114b5 (#482 merged, with #518 and
 
 ## Epistemic Agent
 
-Each model ran five trials on each of three tasks per level with detailed feedback. The Claude runs used incremental Gemma annotations, KnowLine submission decisions, and a 50-iteration limit. The GPT runs used incremental graph annotation and stored their traces locally.
+Each model ran five trials on each of three tasks per level with detailed feedback. The December 24–25 Claude rerun used incremental Gemma annotations with Qwen fallback, local KnowLine submission checks, and a 50-iteration limit. The GPT runs used incremental graph annotation and stored their traces locally.
 
 | Model | Level | Passed | Pass@5 | Pass^5 | Report |
 |---|---:|---:|---:|---:|---|
-| Claude Opus 4.5 | 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__claude-opus-4-5-20251101/report.json.gz) |
-| Claude Opus 4.5 | 2 | 15/15 | 1.0000 | 1.0000 | [Level 2 report](level_2/epistemic__claude-opus-4-5-20251101/report.json.gz) |
-| Claude Opus 4.7 | 1 | 12/15 | 0.9965 | 0.4685 | [Level 1 report](level_1/epistemic__claude-opus-4-7/report.json.gz) |
-| Claude Opus 4.7 | 2 | 10/15 | 0.9931 | 0.1611 | [Level 2 report](level_2/epistemic__claude-opus-4-7/report.json.gz) |
-| Claude Opus 5.5 | 1 | 14/15 | 0.9999 | 0.7759 | [Level 1 report](level_1/epistemic__claude-opus-5-5/report.json.gz) |
-| Claude Opus 5.5 | 2 | 15/15 | 1.0000 | 1.0000 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
+| Claude Opus 4.5 | 1 | 8/15 | 0.8649 | 0.3369 | [Level 1 report](level_1/epistemic__claude-opus-4-5-20251101/report.json.gz) |
+| Claude Opus 4.5 | 2 | 8/15 | 0.6665 | 0.2185 | [Level 2 report](level_2/epistemic__claude-opus-4-5-20251101/report.json.gz) |
+| Claude Opus 4.7 | 1 | 7/15 | 0.7815 | 0.3335 | [Level 1 report](level_1/epistemic__claude-opus-4-7/report.json.gz) |
+| Claude Opus 4.7 | 2 | 5/15 | 0.6373 | 0.0293 | [Level 2 report](level_2/epistemic__claude-opus-4-7/report.json.gz) |
+| Claude Opus 5.5 | 1 | 10/15 | 0.6667 | 0.6667 | [Level 1 report](level_1/epistemic__claude-opus-5-5/report.json.gz) |
+| Claude Opus 5.5 | 2 | 8/15 | 0.6633 | 0.3593 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
 | GPT-5 (2025-08-07) | 1 | 1/15 | 0.2241 | 0.0001 | [Level 1 report](level_1/epistemic__gpt-5-2025-08-07/report.json.gz) |
 | GPT-5 (2025-08-07) | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__gpt-5-2025-08-07/report.json.gz) |
 | GPT-5.6 Sol | 1 | 11/15 | 0.9964 | 0.2444 | [Level 1 report](level_1/epistemic__gpt-5.6-sol/report.json.gz) |
