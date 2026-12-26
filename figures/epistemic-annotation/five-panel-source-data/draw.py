@@ -3,6 +3,7 @@
 Run python -B draw.py to rebuild the SVG next to the workflow artwork.
 Use --formats svg pdf png for all exports. The first run downloads the
 reviewed_indicators Parquet file (439 kB) into the Hugging Face cache.
+Panel c also reads outcomes from reports/*/mini-v2/trials.csv in this checkout.
 Use --include-afm with a separate --output-dir for the alternative retaining
 all original ReAct and coding scaffold trials. The two Opus-only comparisons
 always use the 42 non-AFM tasks in data/scientist_indicators.csv.
@@ -15,14 +16,147 @@ import argparse
 from pathlib import Path
 
 import matplotlib as mpl
+import matplotlib.dates as mdates
 import numpy as np
 import scientist_baselines as scientists
-from aggregate import FAMILIES, read_data, summarize
-from category_panels import MUTED, PANEL_C_LEFT, category_prevalence, score_heatmap
+from aggregate import FAMILIES, RELEASE_DATES, RELEASES, read_data, summarize
+from category_panels import PANEL_C_LEFT, category_prevalence
 from figure_style import CODING, FIG, REACT, axes, export, figure, letter
+from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 from matplotlib.path import Path as MarkerPath
 from workflow import workflow
+
+
+def release_comparison(fig, data, titles):
+    """Plot each rate on its release date, with steps only at new records."""
+    series = (
+        ("Pass@1", "#244964", "o", "-"),
+        ("Warranted reasoning", "#a44624", "s", (0, (3, 1.65))),
+    )
+    # Each pair of points shares one model label. Only labels move, never dates.
+    label_offsets = {
+        "gpt-5-2025-08-07": (4, 23, "center"),
+        "kimi-k2-0905": (8, 5, "center"),
+        "claude-opus-4-5-20251101": (0, 5, "center"),
+        "kimi-k2.5": (0, 5, "center"),
+        "claude-opus-4-7": (0, 7, "right"),
+        "gpt-5.6-sol": (1, 5, "right"),
+        "claude-opus-5-5": (-4, 1, "right"),
+        "gpt-6.1-sol": (3, 5, "right"),
+        "kimi-k3.1-pro": (-4, -8, "right"),
+    }
+    shade = "#deedf2"
+    leaders, best = data.leaders
+    dates = [RELEASE_DATES[model] for _, _, model, _ in RELEASES]
+    x = mdates.date2num(dates)
+    ax = axes(fig, 346, 201, 168, 141, "panel-c")
+    ax.set(
+        xlim=(x[0] - 25, x[-1] + 20),
+        ylim=(0, 80),
+        yticks=range(0, 81, 20),
+        ylabel="Trials (%)",
+        xlabel="Model release date",
+    )
+    ax.xaxis.set_major_locator(mdates.MonthLocator(bymonth=[1, 5, 9]))
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %Y"))
+    ax.tick_params(length=2.2)
+    ax.spines["bottom"].set_bounds(x[0], x[-1])
+    ax.spines["bottom"].set_position(("outward", 4))
+    ax.grid(axis="y", color="#dce3e6", linewidth=0.4)
+    ax.fill_between(
+        x,
+        best[:, 1],
+        best[:, 0],
+        step="post",
+        color=shade,
+        lw=0,
+        zorder=0,
+        gid="panel-c-shading",
+    )
+    handles = []
+    others = []
+    for k, (name, color, marker, style) in enumerate(series):
+        symbol = {
+            "marker": marker,
+            "color": color,
+            "ms": 3.45,
+            "mec": "white",
+            "mew": 0.45,
+        }
+        other = {
+            "marker": marker,
+            "color": color,
+            "ms": 3.5,
+            "mfc": "white",
+            "mew": 0.75,
+            "ls": "none",
+        }
+        handles.append(Line2D([], [], **symbol, lw=1.2, ls=style))
+        others.append(Line2D([], [], **other))
+        ax.step(
+            x,
+            best[:, k],
+            where="post",
+            color=color,
+            ls=style,
+            lw=1.15,
+            gid=f"panel-c-line-{k + 1}",
+        )
+        for i, (family, version, model, _) in enumerate(RELEASES):
+            lead = i == leaders[i, k]
+            rate = data.release_rates[i, k]
+            gid = f"panel-c-{k + 1}-{model}"
+            if lead:
+                ax.plot(x[i], rate, **symbol, ls="none", gid=gid, zorder=4)
+            else:
+                ax.plot(x[i], rate, **other, clip_on=False, zorder=3, gid=gid)
+            titles[gid] = (
+                f"{family} {version}, {dates[i].isoformat()}, {name} {rate:.1f}%"
+                + (" (new record)" if lead else "")
+            )
+    for i, (family, version, model, _) in enumerate(RELEASES):
+        dx, dy, align = label_offsets[model]
+        if model == "gpt-5-2025-08-07":
+            ax.annotate(
+                "",
+                (x[i], data.release_rates[i, 0]),
+                xytext=(0, dy),
+                textcoords="offset points",
+                arrowprops={
+                    "arrowstyle": "-",
+                    "color": "#93a5b0",
+                    "lw": 0.55,
+                    "shrinkA": 1.5,
+                    "shrinkB": 3,
+                },
+            )
+        ax.annotate(
+            f"{family.removeprefix('Claude ')} {version}",
+            (x[i], data.release_rates[i, 0]),
+            xytext=(dx, dy),
+            textcoords="offset points",
+            color="black",
+            size=6.6,
+            ha=align,
+            va="bottom",
+            zorder=5,
+        )
+    ax.legend(
+        handles=[handles[0], tuple(others), handles[1], Patch(fc=shade, ec="none")],
+        labels=[series[0][0], "Other scores", series[1][0], "Gap between records"],
+        handler_map={tuple: HandlerTuple(ndivide=None, pad=0.3)},
+        ncols=2,
+        loc="center",
+        bbox_to_anchor=(0.45, 1.148),
+        fontsize=7.1,
+        handlelength=1.9,
+        columnspacing=2,
+        labelspacing=0.5,
+        borderpad=0,
+        handletextpad=0.45,
+    )
 
 
 def profile(fig, estimates, panel, left, ylabel, ticks):
@@ -171,21 +305,6 @@ def draw(data, *, include_afm=False):
     letter(fig, "e", 263, 383)
     workflow(fig)
     category_prevalence(fig, data.prevalence, extra.prevalence, titles)
-    score_heatmap(fig, data.variance)
-    text = (
-        "All scaffolds share 42 tasks (AFM excluded). AI Scientist and Denario use Claude Opus 4.7."
-        if not include_afm
-        else "AI Scientist and Denario use Claude Opus 4.7 on 42 tasks (AFM excluded). ReAct and the coding scaffolds cover 48."
-    )
-    fig.text(
-        0.5,
-        1 - 162.25 / (fig.get_figheight() * 72),
-        text,
-        ha="center",
-        va="center",
-        color=MUTED,
-        size=7.0,
-    )
     with mpl.rc_context(
         {
             "axes.labelsize": 7.7,
@@ -194,23 +313,37 @@ def draw(data, *, include_afm=False):
             "legend.fontsize": 7.3,
         }
     ):
+        release_comparison(fig, data, titles)
         handles = profile(fig, data.cheating, "d", 28, "Cheating (%)", [0, 5, 10, 15])
         profile(
             fig,
             data.shortcuts,
             "e",
             290,
-            "Evaluation shortcuts in ML Opt (%)",
+            "Shortcuts in ML Opt (%)",
             [0, 25, 50, 75, 100],
         )
         add_references(fig, "d", "cheating flag", extra.cheating, titles)
         add_references(fig, "e", "ML Opt shortcuts", extra.shortcuts, titles)
         outcome_legend(fig, handles)
+    coverage = (
+        "ReAct and the coding scaffolds cover 48 tasks. AI Scientist and Denario cover 42 tasks without AFM."
+        if include_afm
+        else "The matched comparison covers 42 tasks without AFM."
+    )
     description = (
-        text
-        + " In b, d and e the orange diamond marks AI Scientist and the purple plus marks Denario. "
-        "Panel b averages the indicator rates in each category. Model points average the two original scaffolds equally. "
-        "Panel c includes only the original crossed model and scaffold combinations. Panel e uses six ML Opt tasks per scaffold."
+        "Panel a shows two analyses of the same conversation. In the warrant graph, evidence (E1) "
+        "informs a judgment (J) that motivates a test (T). "
+        "The crossed edge illustrates a hypothetical missing link from the result (E2) to a later judgment. "
+        "Global epistemic behavior analysis reviews the full trace for behaviors such as repeating a failed action despite feedback. "
+        f"{coverage} AI Scientist and Denario use Claude Opus 4.7. "
+        "In b, d and e the orange diamond marks AI Scientist and the purple plus marks Denario. "
+        "Panel b shows average indicator rates for each category. Model points average the two original scaffolds equally. "
+        "Panel c compares Pass@1 with a proxy for warranted reasoning, the percentage of reviewed traces "
+        "with none of the ten annotated reasoning breakdowns. Tasks and both original scaffolds receive equal weight. "
+        "Steps track the highest rate on each measure as of each release date. "
+        "Filled symbols mark new records, open symbols show other scores and the shading shows the difference between records. "
+        "Panel e uses six ML Opt tasks per scaffold."
     )
     return fig, description, titles
 

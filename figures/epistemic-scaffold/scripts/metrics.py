@@ -19,11 +19,14 @@ from sources import (
 
 # isort: split
 # sources locates the common annotation modules.
+from aggregate import BEHAVIOURS, CHEATING, GROUPS
 from scientist_baselines import LABELS as SCIENTISTS
 from scientist_baselines import OPUS
 
+CATEGORIES = (*BEHAVIOURS, "Cheating")
 OPUS_55 = "claude-opus-5-5"
 BOOTSTRAP_SAMPLES = 4000
+PERFORMANCE_SAMPLES = 50_000
 CONFIDENCE_LEVEL = 95
 TAIL = (100 - CONFIDENCE_LEVEL) / 2
 INTERVAL_PERCENTILES = [TAIL, 100 - TAIL]
@@ -40,11 +43,11 @@ def task(row):
     return row["environment"], str(row["level"]), row["task_id"]
 
 
-def matched_tasks():
-    """Return panel c's matched trials before checking annotation coverage."""
+def matched_tasks(*, performance=False):
+    """Match all three scaffolds and identify Opus refusals in the chosen release."""
     counts = defaultdict(dict)
     opus_refusals = set()
-    for row in task_scores():
+    for row in task_scores(performance=performance):
         key = task(row)
         model = row["model"]
         if model == OPUS_55 and any(int(row[f"{a}_refusals"] or 0) for a in AGENTS):
@@ -55,19 +58,20 @@ def matched_tasks():
     rates = np.array([[counts[t][m] for m in MODELS] for t in tasks]) / 5
     complete = np.isfinite(rates).all(axis=(1, 2))
     paired = [t for t, keep in zip(tasks, complete, strict=True) if keep]
-    if len(paired) != 42 or len(set(paired) - opus_refusals) != 22:
+    expected_opus = 21 if performance else 22
+    if len(paired) != 42 or len(set(paired) - opus_refusals) != expected_opus:
         raise ValueError("Check task coverage and Opus 5.5 refusals")
     return paired, opus_refusals, rates[complete]
 
 
-def task_samples(paired, opus_refusals, eligible=None):
+def task_samples(paired, opus_refusals, eligible=None, *, samples=BOOTSTRAP_SAMPLES):
     """Yield the same stratified task indices for shared and Opus-only comparisons."""
     rng = np.random.default_rng(554)
 
     @cache
     def resample(indices):
         # Share draws across models whenever the stratum has the same tasks.
-        return rng.choice(indices, (BOOTSTRAP_SAMPLES, len(indices)))
+        return rng.choice(indices, (samples, len(indices)))
 
     for i, model in enumerate(MODELS):
         strata = defaultdict(list)
@@ -87,11 +91,13 @@ def task_samples(paired, opus_refusals, eligible=None):
         )
 
 
-def task_bootstrap(paired, opus_refusals, scores, *, eligible=None):
+def task_bootstrap(
+    paired, opus_refusals, scores, *, eligible=None, samples=BOOTSTRAP_SAMPLES
+):
     """Return each model's mean and paired stratified task replicates, then their average."""
     means, replicates = [], []
     for i, (model, kept, draws) in enumerate(
-        task_samples(paired, opus_refusals, eligible)
+        task_samples(paired, opus_refusals, eligible, samples=samples)
     ):
         if not np.isfinite(scores[kept, i]).all():
             raise ValueError(f"Missing comparison data for {model}")
@@ -111,9 +117,92 @@ def estimates(paired, opus_refusals, scores, *, eligible=None):
     return means, lo, hi
 
 
+def performance_bounds(means, replicates):
+    """Panel c uses one bootstrap SE on each side of the observed mean."""
+    # Both arrays end in a baseline axis. Replicates immediately precede it.
+    se = replicates.std(axis=-2, ddof=1)
+    return means, means - se, means + se
+
+
 def differences(paired, opus_refusals, scores):
-    """Subtract ReAct and Native from Epistemic before resampling."""
-    return estimates(paired, opus_refusals, scores[:, :, 2:] - scores[:, :, :2])
+    """Subtract ReAct and Native from Epistemic before resampling paired tasks."""
+    gaps = scores[:, :, 2:] - scores[:, :, :2]
+    means, replicates = task_bootstrap(
+        paired, opus_refusals, gaps, samples=PERFORMANCE_SAMPLES
+    )
+    return performance_bounds(means, replicates)
+
+
+def trial_flags(row):
+    """Use the same presence rules as the annotation figure, including uncertain checks."""
+    present = {k for k in GROUPS["Graph breakdowns"] if row["pattern_" + k] > 0}
+    for k in GROUPS["Per-trace checks"]:
+        status = row["check_" + k]
+        if status == "present":
+            present.add(k)
+        elif status not in ("absent", "uncertain"):
+            raise ValueError(f"Unknown check status for {k} in {row['trace_id']}")
+    return present
+
+
+def category_scores(present):
+    """Average indicators within each panel b category. Cheating is an any-flag rate."""
+    return [
+        *(len(present.intersection(g)) / len(g) for g in BEHAVIOURS.values()),
+        not present.isdisjoint(CHEATING),
+    ]
+
+
+@dataclass
+class CategorySummary:
+    tasks: int
+    variance: dict[str, np.ndarray]
+    rates: np.ndarray
+
+
+def category_summary(scores, environments):
+    """Panel d uses complete tasks crossed with every model, scaffold and repeat.
+
+    Give each task the same weight. The refusal exclusions leave different
+    numbers of tasks in each environment. Use the environment mean at each
+    task, then measure the remaining differences between tasks within it.
+    """
+    environments = np.asarray(environments)
+    if environments.shape != (len(scores),):
+        raise ValueError("Expected one environment per task")
+    if not np.isfinite(scores).all():
+        raise ValueError("Missing trials in the balanced category comparison")
+    cells = scores.mean(axis=(0, 3))  # model x scaffold x category
+    grand = cells.mean(axis=(0, 1))
+    model = cells.mean(axis=1, keepdims=True) - grand
+    scaffold = cells.mean(axis=0, keepdims=True) - grand
+    effects = {
+        "model": model,
+        "scaffold": scaffold,
+        "interaction": cells - grand - model - scaffold,
+    }
+    parts = {k: (effect**2).mean(axis=(0, 1)) for k, effect in effects.items()}
+    total = scores.var(axis=(0, 1, 2, 3))
+    task_means = scores.mean(axis=(1, 2, 3))
+    env_means = np.empty_like(task_means)
+    for env in np.unique(environments):
+        group = environments == env
+        env_means[group] = task_means[group].mean(axis=0)
+    parts["environment"] = env_means.var(axis=0)
+    parts["task"] = ((task_means - env_means) ** 2).mean(axis=0)
+    # Interactions with tasks and differences among repeats are not plotted.
+    residual = (
+        scores
+        - cells[None, :, :, None, :]
+        - (task_means - grand)[:, None, None, None, :]
+    )
+    np.testing.assert_allclose(
+        sum(parts.values()) + (residual**2).mean(axis=(0, 1, 2, 3)), total
+    )
+    if (total == 0).any():
+        raise ValueError("Variance shares are undefined for a constant category")
+    shares = {k: 100 * part / total for k, part in parts.items()}
+    return CategorySummary(len(scores), shares, 100 * cells.mean(axis=0))
 
 
 def hypothesis_counts(nodes, edges):
@@ -145,7 +234,7 @@ def hypothesis_counts(nodes, edges):
             case "J", "tests", "T":
                 followups[src].add(dst)
 
-    # Panel d counts each hypothesis once. Panel f counts distinct interpreted
+    # Panel e counts each hypothesis once. Panel f counts distinct interpreted
     # result messages for the most thoroughly tested hypothesis in the trial.
     total = interpreted = further_tests = depth = 0
     for h, node in nodes.items():
@@ -163,7 +252,7 @@ def hypothesis_counts(nodes, edges):
 
 
 def hypothesis_measures(graph):
-    """Use the same qualifying tests and judgments for panels d and f."""
+    """Use the same qualifying tests and judgments for panels e and f."""
     count, used, depth = hypothesis_counts(
         orjson.loads(graph["nodes_json"]), orjson.loads(graph["edges_json"])
     )
@@ -179,7 +268,7 @@ class Comparison:
 
 
 def comparisons(tasks, refusals, values):
-    """Estimate panel d or e on model-task pairs represented in all three arms."""
+    """Estimate rates on model-task pairs represented in all three arms."""
     counts = np.isfinite(values[..., 0]).sum(axis=3)
     shared = (counts > 0).all(axis=2)
     rates = np.full((*counts.shape, values.shape[-1]), np.nan)
@@ -235,35 +324,49 @@ def scientist_estimates(tasks, refusals, pass_rates, coverage):
     if not np.isfinite(shares).all():
         raise ValueError("Missing Opus 4.7 hypothesis trials")
 
-    def interval(scores, eligible=None):
+    def interval(scores, eligible=None, *, performance=False):
         # Resample in model order to reuse the other scaffolds' exact task draws.
+        samples = PERFORMANCE_SAMPLES if performance else BOOTSTRAP_SAMPLES
         kept, draws = next(
             (ids, sample)
-            for m, ids, sample in task_samples(tasks, refusals, eligible)
+            for m, ids, sample in task_samples(
+                tasks, refusals, eligible, samples=samples
+            )
             if m == OPUS
         )
-        bounds = np.percentile(scores[draws].mean(axis=1), INTERVAL_PERCENTILES, axis=0)
-        return np.stack((scores[kept].mean(axis=0), *bounds))
+        mean = scores[kept].mean(axis=0)
+        replicates = scores[draws].mean(axis=1)
+        if performance:
+            return np.stack(performance_bounds(mean, replicates))
+        bounds = np.percentile(replicates, INTERVAL_PERCENTILES, axis=0)
+        return np.stack((mean, *bounds))
 
     # All scientist trials contain hypotheses. Require a trial with hypotheses
-    # in each of the other three arms as well for the two panel d measures.
+    # in each of the other three arms as well for the two panel e measures.
     shared = np.isfinite(coverage[..., 0]).any(axis=3).all(axis=2)
     if len(tasks) != 42 or shared[:, opus].sum() != 38:
-        raise ValueError("Check the task denominators in panels c and d")
+        raise ValueError("Check the task denominators in panels c and e")
     gaps = 100 * (pass_rates[:, opus, 2, None] ** 5 - (wins / 5) ** 5)
     results = interval(shares.mean(axis=2), shared)
     return {
-        "performance": interval(gaps),
+        "performance": interval(gaps, performance=True),
         "interpreted": results[..., 0],
         "followup": results[..., 1],
     }
 
 
 def measurements():
-    """Compute panels c through f from the same five matched trials per cell."""
-    tasks, refusals, pass_rates = matched_tasks()
+    """Use updated outcomes in c and the original reviewed traces in d through f."""
+    tasks, refusals, _ = matched_tasks()
+    performance_tasks, performance_refusals, pass_rates = matched_tasks(
+        performance=True
+    )
+    if performance_tasks != tasks:
+        raise ValueError("Panel c and the annotations must use the same task roster")
     shape = (*pass_rates.shape, 5)
     coverage = np.full((*shape, 2), np.nan)
+    scores = np.full((*shape, len(CATEGORIES)), np.nan)
+    # Retain the individual checks for the paper's numerical results.
     errors = np.full((*shape, len(ERRORS)), np.nan)
     depth = np.full(shape, -1, int)
     for row, graph in matched_traces():
@@ -278,10 +381,9 @@ def measurements():
         if not 0 <= row["trial"] < 5 or depth[idx] != -1:
             raise ValueError(f"Unexpected or duplicate trial {idx}")
         coverage[idx], depth[idx] = hypothesis_measures(graph)
-        status = [row["check_" + k] for k in ERRORS]
-        if not set(status) <= {"present", "absent", "uncertain"}:
-            raise ValueError(f"Unknown check status for {idx}")
-        errors[idx] = [100 if s == "present" else 0 for s in status]
+        present = trial_flags(row)
+        scores[idx] = category_scores(present)
+        errors[idx] = [100 if k in present else 0 for k in ERRORS]
 
     expected = np.array(
         [[m != OPUS_55 or t not in refusals for m in MODELS] for t in tasks]
@@ -289,10 +391,21 @@ def measurements():
     np.testing.assert_array_equal(
         depth >= 0, np.broadcast_to(expected[..., None, None], shape)
     )
-    performance = differences(tasks, refusals, 100 * pass_rates**5)
+    performance = differences(tasks, performance_refusals, 100 * pass_rates**5)
+    complete = expected.all(axis=1)
+    categories = category_summary(
+        scores[complete], np.array([t[0] for t in tasks])[complete]
+    )
     panels = comparisons(tasks, refusals, coverage)
     checks = comparisons(tasks, refusals, errors)
     hits = depth[..., None] >= THRESHOLDS
     by_model = estimates(tasks, refusals, 100 * hits.mean(axis=3))
     extra = scientist_estimates(tasks, refusals, pass_rates, coverage)
-    return performance, panels, checks, tuple(v[-1] for v in by_model), extra
+    return (
+        performance,
+        panels,
+        checks,
+        tuple(v[-1] for v in by_model),
+        extra,
+        categories,
+    )

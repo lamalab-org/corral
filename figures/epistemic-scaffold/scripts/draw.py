@@ -10,7 +10,7 @@ import numpy as np
 import scientist_baselines as scientists
 from category_panels import HEADING as BOLD
 from category_panels import INK, MUTED
-from figure_style import CODING, REACT, W, axes, figure, letter
+from figure_style import CODING, REACT, axes, figure, letter
 from matplotlib.lines import Line2D
 
 GRID = "#dce3e6"
@@ -20,8 +20,11 @@ LABELS = {"react": "ReAct", "native": "Native", "epistemic": "Epistemic"}
 OPUS_ROW = list(MODELS).index(scientists.OPUS)
 MODEL_NAMES = [*MODELS.values(), "Mean"]
 HEIGHT = 116
-TOP = 155
-# Reserve space for the two additional Opus 4.7 rows in both panels.
+# Add space after the spectroscopy example, keeping both plot rows at print size.
+EXTRA_GAP_MM = 4
+TOP = 155 + EXTRA_GAP_MM * 72 / 25.4
+LOWER_TOP = TOP + 167
+# Reserve space for the two additional Opus 4.7 rows in c and e.
 ROW_HEIGHTS = [27.2 if m == scientists.OPUS else 14.2 for m in MODELS]
 EDGES = np.r_[0, np.cumsum([*ROW_HEIGHTS, 17.8])]
 CENTRES = (EDGES[1:] + EDGES[:-1]) / 2
@@ -67,7 +70,7 @@ def signed(value):
 
 
 def model_bands(ax, xmin=0, xmax=1):
-    """Align the background behind each model's labels and estimates in c and d."""
+    """Align the background behind each model's labels and estimates in c and e."""
     for i in SHADED_ROWS:
         ax.axhspan(
             EDGES[i],
@@ -82,28 +85,48 @@ def model_bands(ax, xmin=0, xmax=1):
         )
 
 
-def scaffold_key(fig):
+def scaffold_line(arm):
+    return (0, (3, 1.65)) if arm == "native" else "-"
+
+
+def scaffold_key(fig, *, evidence=False):
+    indices = (2, 0, 1) if evidence else (0, 1)
     main = [
-        Line2D([], [], **symbol(j), ls="none", label=LABELS[arm])
-        for j, arm in enumerate(AGENTS)
+        Line2D(
+            [],
+            [],
+            **symbol(j),
+            ls=scaffold_line(AGENTS[j]) if evidence else "none",
+            lw=0.85,
+            label=LABELS[AGENTS[j]],
+        )
+        for j in indices
     ]
-    key(fig, [*main, *scientists.handles()], W / 2, 137, handlelength=1, fontsize=7.35)
+    key(
+        fig,
+        [*main, *scientists.handles()],
+        133,
+        LOWER_TOP - 17 if evidence else TOP - 18,
+        handlelength=1.5 if evidence else 1,
+        fontsize=7.25,
+    )
 
 
 def performance_panel(fig, performance, extra, titles):
-    letter(fig, "c", 1.3, 145)
+    letter(fig, "c", 1.3, TOP - 10)
     ax = axes(fig, 67, TOP, 168, HEIGHT, "panel-c")
     ax.set(
-        xlim=(-10, 50),
-        xticks=range(-10, 51, 10),
+        xlim=(-10, 40),
+        xticks=range(-10, 41, 10),
         ylim=(HEIGHT, 0),
         yticks=[],
         xlabel=r"Pass$\,^5$ difference (percentage points)",
     )
     ax.text(
-        20,
+        0.5,
         -5.7,
-        "Epistemic minus each baseline",
+        "Epistemic minus each baseline (mean ± 1 SE)",
+        transform=ax.get_yaxis_transform(),
         size=7.1,
         va="center",
         ha="center",
@@ -144,7 +167,8 @@ def performance_panel(fig, performance, extra, titles):
                 arm = scientists.LABELS[agent]
                 style = scientists.symbol(agent)
             y = centre + (j - (len(agents) - 1) / 2) * (6.45 if i == OPUS_ROW else 6.85)
-            if not -10 <= lo <= rate <= hi <= 50:
+            left, right = ax.get_xlim()
+            if not left <= lo <= rate <= hi <= right:
                 raise ValueError(f"Check axis limits for {name} in panel c")
             bar = ax.errorbar(
                 rate,
@@ -163,7 +187,8 @@ def performance_panel(fig, performance, extra, titles):
             gid = f"panel-c-interval-{i}-{j}"
             bar.lines[2][0].set_gid(gid)
             titles[gid] = (
-                f"{name}, Epistemic minus {arm} {signed(rate)} pp, paired 95% interval {signed(lo)} to {signed(hi)} pp"
+                f"{name}, Epistemic minus {arm}, mean Pass⁵ difference "
+                f"{signed(rate)} ± {hi - rate:.1f} pp (1 bootstrap SE)"
             )
             ax.annotate(
                 signed(rate),
@@ -218,7 +243,7 @@ def series(ax, j, x, y, low, high, label):
         y,
         **style,
         lw=0.94,
-        ls=(0, (3, 1.65)) if AGENTS[j] == "native" else "-",
+        ls=scaffold_line(AGENTS[j]),
         label=label,
         gid=f"panel-f-{AGENTS[j]}",
         clip_on=False,
@@ -231,8 +256,8 @@ def testing_depth(fig, estimates):
     """Show the fraction reaching each minimum on at least one hypothesis."""
     means, low, high = estimates
     left = 262
-    letter(fig, "f", left + 1.3, 306)
-    ax = axes(fig, left + 36, 329, 205, 100, "panel-f")
+    letter(fig, "f", left + 1.3, LOWER_TOP - 21)
+    ax = axes(fig, left + 36, LOWER_TOP, 205, 110, "panel-f")
     ax.set(
         xlim=(THRESHOLDS[0] - 0.35, THRESHOLDS[-1] + 0.35),
         ylim=(-2, 100),
@@ -247,15 +272,18 @@ def testing_depth(fig, estimates):
         handles.append(
             series(ax, j, THRESHOLDS, means[j], low[j], high[j], LABELS[agent])
         )
-    legend = key(fig, handles, left + 143, 311, handlelength=2.2, fontsize=7.25)
+    legend = key(
+        fig, handles, left + 143, LOWER_TOP - 17, handlelength=2.2, fontsize=7.25
+    )
     for agent, label in zip(AGENTS, legend.get_texts(), strict=True):
         label.set_gid(f"panel-f-label-{agent}")
 
 
 def canvas():
-    fig = figure(162)
+    fig = figure(162 + EXTRA_GAP_MM)
     mpl.rcParams.update(
         {
+            "mathtext.default": "regular",  # Use the label font for the Pass exponent.
             "text.color": "#273f4a",
             "axes.labelcolor": "#273f4a",
             "xtick.color": MUTED,

@@ -1,4 +1,4 @@
-"""Refresh the checked-in panel d counts for AI Scientist and Denario.
+"""Refresh the checked-in panel e counts for AI Scientist and Denario.
 
 Pass the reviewed-annotations.parquet export and the directory of per-trace
 observed-claim-coverage-v2 graph archives. Only the resulting CSV is needed

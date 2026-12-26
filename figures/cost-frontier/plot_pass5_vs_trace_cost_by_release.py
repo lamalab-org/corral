@@ -42,6 +42,7 @@ def save_supplementary_figure(points, path, *, compare_to=None):
 
     with mpl.rc_context():
         lama.get_style("main")
+        mpl.rcParams["mathtext.default"] = "regular"
         fig, ax = plt.subplots(
             figsize=(lama.TWO_COL_WIDTH, lama.TWO_COL_HEIGHT), layout="constrained"
         )

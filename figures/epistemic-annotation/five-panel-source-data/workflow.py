@@ -7,6 +7,7 @@ from fontTools.pens.recordingPen import RecordingPen
 from fontTools.svgLib.path import parse_path
 from matplotlib.patches import PathPatch
 from matplotlib.path import Path
+from matplotlib.transforms import Affine2D
 
 
 def svg_path(data):
@@ -29,6 +30,18 @@ def svg_path(data):
     return Path(vertices, codes)
 
 
+def artwork(root):
+    """Expand the shared SVG icons at their positions in the conversation and graph."""
+    icons = {g.get("id"): g for g in root.findall("./{*}defs/{*}g")}
+    for node in root.find("./{*}g[@id='panel-a']").iter():
+        if node.tag.endswith("}use"):
+            href = node.get("{http://www.w3.org/1999/xlink}href")
+            for part in icons[href.removeprefix("#")]:
+                yield part, float(node.get("x")), float(node.get("y"))
+        elif not node.tag.endswith("}g"):
+            yield node, 0, 0
+
+
 def workflow(fig):
     """Use the standalone artwork at print size. The figure adds its own letter."""
     root = ET.parse(FIG / "panel-a-wetlab-annotation-workflow.svg").getroot()
@@ -41,14 +54,12 @@ def workflow(fig):
     ax.set_axis_off()
 
     align = {"middle": "center", "start": "left", "end": "right"}
-    for node in root.find("./{*}g[@id='panel-a']").iter():
+    for node, dx, dy in artwork(root):
         tag = node.tag.split("}")[-1]
-        if tag == "g":
-            continue
         if tag == "text":
             ax.text(
-                float(node.get("x")),
-                float(node.get("y")),
+                float(node.get("x")) + dx,
+                float(node.get("y")) + dy,
                 node.text,
                 color=node.get("fill", root.get("fill")),
                 ha=align[node.get("text-anchor", "start")],
@@ -64,7 +75,7 @@ def workflow(fig):
             dashes = node.get("stroke-dasharray")
             ax.add_patch(
                 PathPatch(
-                    svg_path(node.get("d")),
+                    svg_path(node.get("d")).transformed(Affine2D().translate(dx, dy)),
                     facecolor=node.get("fill", "none"),
                     edgecolor=node.get("stroke", "none"),
                     linewidth=float(node.get("stroke-width", "1")),

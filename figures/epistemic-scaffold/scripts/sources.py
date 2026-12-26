@@ -20,6 +20,7 @@ HERE = Path(__file__).resolve().parents[1]  # figures/epistemic-scaffold
 DATA_DIR = HERE / "data"
 REFERENCE = HERE.parent / "epistemic-annotation/five-panel-source-data"
 sys.path.append(str(REFERENCE))
+from aggregate import GROUPS  # noqa: E402
 from aggregate import MODELS as ALL_MODELS  # noqa: E402
 
 MODELS = {
@@ -42,7 +43,8 @@ TRIAL_COLUMNS = [
     "agent",
     "model",
     "trial",
-    *("check_" + name for name in ERRORS),
+    *("pattern_" + name for name in GROUPS["Graph breakdowns"]),
+    *("check_" + name for name in GROUPS["Per-trace checks"]),
 ]
 CACHE = HERE.parents[1] / ".corral/epistemic-scaffold"
 MINI = (
@@ -57,9 +59,14 @@ EPI = (
     "manifest.json",
     "026d31a73ede127f905127e67d150bd56420b7efc05c567688d14652eef102f1",
 )
-# Panel c uses the same 90 GPT Spectra reruns as the reviewed Epistemic table.
+# The reviewed traces in panels d through f and the appendix predate the Claude reruns.
 TRIALS = "a7c91fcd08b1ba74dcf559cc105d6521f064fade"
 SCORES_SHA = "f0340e701dc1e33c96aecf66b3e8b8cba6c01aa93924931c0e7c3136ac9f2e8a"
+# Panel c includes the 90 Claude Spectra reruns on origin/epistemic_agent_runs.
+PERFORMANCE_TRIALS = "1c04e31458c05745f21b4b1310a331a3c0fabcc3"
+PERFORMANCE_SCORES_SHA = (
+    "adc8b456b658052c4f884cad0553877f84bcac4912adab5c66116609c979a477"
+)
 ENVIRONMENTS = (
     "corral_md",
     "inference_opt",
@@ -181,26 +188,28 @@ def github(revision, path):
     return response.content
 
 
-def trial_index(env):
-    """Read the pinned trial-level outcomes, including the Opus-only scaffolds."""
-    # A checkout with the raw reports for agent_appendix.py also has these
-    # indexes. Use the same revision even when the working tree is newer.
-    path = f"{env}/mini-v2/trials.csv"
+def pinned_report(path, revision=TRIALS):
+    """Read indexes and run reports from the same commit, even in a newer checkout."""
     local = subprocess.run(
-        ["git", "show", f"{TRIALS}:reports/{path}"],
+        ["git", "show", f"{revision}:reports/{path}"],
         check=False,
         cwd=HERE,
         capture_output=True,
     )
-    data = local.stdout if local.returncode == 0 else github(TRIALS, path)
+    return local.stdout if local.returncode == 0 else github(revision, path)
+
+
+def trial_index(env, revision=TRIALS):
+    """Read the pinned trial-level outcomes, including the Opus-only scaffolds."""
+    data = pinned_report(f"{env}/mini-v2/trials.csv", revision)
     return csv.DictReader(io.StringIO(data.decode(), newline=""))
 
 
-def trial_counts():
+def trial_counts(revision=TRIALS):
     """Reduce the pinned trial indexes to counts, keeping refusal flags separate."""
     trials = defaultdict(lambda: defaultdict(list))
     for env in ENVIRONMENTS:
-        for r in trial_index(env):
+        for r in trial_index(env, revision):
             model, agent = r["model"], r["agent"]
             if model not in MODELS:
                 continue
@@ -232,12 +241,17 @@ def trial_counts():
     return buffer.getvalue().encode()
 
 
-def task_scores():
-    path = CACHE / TRIALS / "task-scores.csv"
+def task_scores(*, performance=False):
+    revision, expected = (
+        (PERFORMANCE_TRIALS, PERFORMANCE_SCORES_SHA)
+        if performance
+        else (TRIALS, SCORES_SHA)
+    )
+    path = CACHE / revision / "task-scores.csv"
     data = path.read_bytes() if path.exists() else b""
-    if digest(data) != SCORES_SHA:
-        data = trial_counts()
-        if digest(data) != SCORES_SHA:
+    if digest(data) != expected:
+        data = trial_counts(revision)
+        if digest(data) != expected:
             raise ValueError("Unexpected GitHub trial counts")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)

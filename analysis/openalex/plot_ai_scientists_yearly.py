@@ -30,6 +30,7 @@ from matplotlib.ticker import MaxNLocator, NullLocator
 
 lama_aesthetics.get_style("main")
 plt.rcParams["font.size"] = 10
+plt.rcParams["mathtext.default"] = "regular"
 
 ROOT = Path(__file__).resolve().parents[2]
 COUNTS_PATH = ROOT / "figures/openalex/yearly_counts.csv"

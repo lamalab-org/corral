@@ -4,8 +4,10 @@ One row is one Mini trace. Pattern counts become presence flags. Only a
 "present" check counts as positive. All other statuses stay in the denominator.
 """
 
+import csv
 import hashlib
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -33,6 +35,24 @@ MODELS = [
     ("Kimi", "K2.5", "kimi-k2.5", "openhands"),
     ("Kimi", "K3.1 Pro", "kimi-k3.1-pro", "openhands"),
 ]
+
+# Public release dates match the x coordinates of Fig. 2d in corral-paper
+# 937350bdef6b81bc543b4ef38555465d6de5e40f, figures/fig2-performance.svg.
+# The two releases absent from that panel use Moonshot's announcements:
+# https://www.kimi.com/en/help/docs-and-sheets/docs-and-sheets-overview
+# https://forum.moonshot.ai/t/kimi-k3-1-pro-has-launched-start-exploring-now/629
+RELEASE_DATES = {
+    "gpt-5-2025-08-07": date(2025, 8, 7),
+    "kimi-k2-0905": date(2025, 9, 5),
+    "claude-opus-4-5-20251101": date(2025, 11, 24),
+    "kimi-k2.5": date(2026, 1, 27),
+    "claude-opus-4-7": date(2026, 4, 16),
+    "gpt-5.6-sol": date(2026, 7, 9),
+    "claude-opus-5-5": date(2026, 9, 22),
+    "gpt-6.1-sol": date(2026, 9, 29),
+    "kimi-k3.1-pro": date(2026, 10, 23),
+}
+RELEASES = sorted(MODELS, key=lambda row: RELEASE_DATES[row[2]])
 
 GROUPS = {
     "Productive patterns": {
@@ -122,9 +142,18 @@ class ScientistData:
 class FigureData:
     prevalence: dict[tuple[str, str, str], float]
     variance: dict[str, np.ndarray]
+    release_rates: np.ndarray
     cheating: np.ndarray
     shortcuts: np.ndarray
     scientists: ScientistData | None = None
+
+    @property
+    def leaders(self):
+        """Track the best model on each measure as of each release date."""
+        rates = self.release_rates
+        # argmax keeps the earlier record holder in the event of a tie.
+        holders = np.array([rates[: i + 1].argmax(axis=0) for i in range(len(rates))])
+        return holders, rates[holders, np.arange(rates.shape[1])]
 
 
 def read_data():
@@ -141,6 +170,31 @@ def read_data():
     if hashlib.sha256(path.read_bytes()).hexdigest() != SHA256:
         raise ValueError(f"Unexpected checksum for {path}")
     return parquet.ParquetFile(path).read().to_pylist()
+
+
+def trial_key(row):
+    return (
+        row["environment"],
+        str(row["level"]),
+        row["task_id"],
+        row["model"],
+        row["agent"],
+        int(row["trial"]),
+    )
+
+
+def trial_outcomes(environments):
+    """Match reviewed traces to the checked-in Mini reports by task, arm and repeat."""
+    outcomes = {}
+    for env in environments:
+        path = HERE.parents[2] / "reports" / env / "mini-v2" / "trials.csv"
+        with path.open(newline="", encoding="utf-8") as stream:
+            for row in csv.DictReader(stream):
+                key = trial_key(row)
+                if key in outcomes or row["environment"] != env:
+                    raise ValueError(f"Ambiguous trial {key} in {path}")
+                outcomes[key] = {"True": True, "False": False}[row["success"]]
+    return outcomes
 
 
 def variance_shares(means, squares):
@@ -201,7 +255,7 @@ def summarize(records, *, scientist_arms=()):
         for i, (_, _, model, code) in enumerate(MODELS)
         for j, agent in enumerate(("react", code))
     }
-    # Store the single-model pair last so it never enters the crossed design in c.
+    # Store the single-model pair last so it never enters the crossed comparisons.
     n_models = len(MODELS)
     if scientist_arms:
         if len(scientist_arms) != 2:
@@ -211,6 +265,8 @@ def summarize(records, *, scientist_arms=()):
         (n_models + int(bool(scientist_arms)), 2, len(tasks)), dtype=np.int32
     )
     hits = np.zeros((*sizes.shape, 2), dtype=np.int32)
+    outcomes = trial_outcomes(environments)
+    comparison = np.zeros((n_models, 2, len(tasks), 2), dtype=np.int32)
     scores = np.zeros((*sizes.shape, len(BEHAVIOURS)))
     squares = np.zeros_like(scores)
     trials = set()
@@ -225,6 +281,10 @@ def summarize(records, *, scientist_arms=()):
         trials.add(trial)
         sizes[idx] += 1
         present = {k for k in GROUPS["Graph breakdowns"] if r["pattern_" + k] > 0}
+        if idx[0] < n_models:
+            # Two marginal rates over the same trials. The second uses graph
+            # patterns alone, before adding whole-trace checks or filtering by pass.
+            comparison[idx] += (outcomes[trial_key(r)], not present)
         present.update(
             k for k in GROUPS["Per-trace checks"] if r["check_" + k] == "present"
         )
@@ -253,6 +313,10 @@ def summarize(records, *, scientist_arms=()):
     }
     counts = sizes[:n_models, ..., None]
     variance = variance_shares(scores[:n_models] / counts, squares[:n_models] / counts)
+    # Equal weight per task and scaffold, including cells with fewer than five
+    # reviewed AFM trials. Only panel c uses calendar order across all families.
+    by_model = 100 * (comparison / counts).mean(axis=(1, 2))
+    release_rates = by_model[[MODELS.index(row) for row in RELEASES]]
 
     # Resample whole tasks together across arms, separately for each environment.
     rng = np.random.default_rng(20261211)
@@ -268,5 +332,10 @@ def summarize(records, *, scientist_arms=()):
             arm_rates[n_models], cheating[n_models], shortcuts[n_models]
         )
     return FigureData(
-        prevalence, variance, cheating[:n_models], shortcuts[:n_models], scientists
+        prevalence,
+        variance,
+        release_rates,
+        cheating[:n_models],
+        shortcuts[:n_models],
+        scientists,
     )

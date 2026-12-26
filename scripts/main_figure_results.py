@@ -119,7 +119,7 @@ def annotation_results():
 def scaffold_results():
     """Panels c-f use feedback.py's paired task draws and model weighting."""
     ns = "main_scaffold"
-    performance, panels, checks, depth, extra = metrics.measurements()
+    performance, panels, checks, depth, extra, categories = metrics.measurements()
     models = [MODELS[m] for m in sources.MODELS] + ["Mean"]
     arms = [ARMS[a] for a in sources.AGENTS]
     baselines = [ARMS[a] for a in scientists.LABELS]
@@ -148,6 +148,14 @@ def scaffold_results():
             extra["performance"][:, j],
             gap=True,
         )
+
+    yield count(ns, "ScaffoldCategoryTasks", categories.tasks)
+    for i, category in enumerate(metrics.CATEGORIES):
+        label = "Scaffold" + category
+        for factor, shares in categories.variance.items():
+            yield percent(ns, label + "Variance" + factor.title(), shares[i] / 100)
+        for j, arm in enumerate(arms):
+            yield percent(ns, label + arm, categories.rates[j, i] / 100)
 
     for measure, result in zip(("interpreted", "followup"), panels, strict=True):
         label = "Scaffold" + measure.title()
@@ -254,7 +262,10 @@ def main_figures():
             "figure": "figures/epistemic-scaffold/scripts/feedback.py",
             "mini_revision": sources.MINI[1],
             "epistemic_revision": sources.EPI[1],
-            "trials_revision": sources.TRIALS,
+            "trials_revision": sources.PERFORMANCE_TRIALS,
+            "annotation_trials_revision": sources.TRIALS,
+            "panel_c_bootstrap_samples": metrics.PERFORMANCE_SAMPLES,
+            "panel_c_error_bars": "Mean ± 1 paired bootstrap SE, stratified by environment and level",
         },
         list(scaffold_results()),
     )
