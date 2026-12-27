@@ -149,8 +149,10 @@ def session_id(execution_id: str, run_id: str) -> str:
 
 
 def canonical(agent: str, model: str) -> tuple[str, str, str]:
+    # OpenRouter's undated openai/gpt-5 route serves the 2025-08-07 snapshot;
+    # keep the route as model_id and the dated slug for the folder name.
     if model == "openrouter/openai/gpt-5" and agent in AGENTS:
-        return AGENTS[agent], "gpt-5", model
+        return AGENTS[agent], "gpt-5-2025-08-07", model
     model_key = model.rsplit("/", 1)[-1]
     if agent not in AGENTS or model_key not in MODELS:
         raise ValueError(f"unknown agent/model: {agent!r} {model!r}")
