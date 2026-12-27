@@ -221,7 +221,11 @@ def test_roughness_units_tolerance_and_required_fields(acquisition):
         assert fn(report) == expected
     report["rms_roughness_1"] = 1
     report["extra"] = 42
-    assert fn(report) == 0
+    report["warning"] = "Additional context"
+    report["note"] = "Additional context"
+    assert fn(report) == 1
+    assert fn({k: v for k, v in report.items() if k != "rms_roughness_1"}) == 0
+    assert fn({**report, "rms_roughness_1": 2}) == 0
     assert fn('{"path_1":"a","path_1":"b","rms_roughness_1":1}') == 0
     afm = acquisition.afm
     afm.data["Image"]["Forward"]["Z-Axis"] *= 1e9
