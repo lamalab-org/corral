@@ -149,6 +149,8 @@ def session_id(execution_id: str, run_id: str) -> str:
 
 
 def canonical(agent: str, model: str) -> tuple[str, str, str]:
+    if model == "openrouter/openai/gpt-5" and agent in AGENTS:
+        return AGENTS[agent], "gpt-5", model
     model_key = model.rsplit("/", 1)[-1]
     if agent not in AGENTS or model_key not in MODELS:
         raise ValueError(f"unknown agent/model: {agent!r} {model!r}")
