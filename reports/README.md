@@ -27,6 +27,10 @@ spectra elucidation and wetlab. AFM additionally includes four supplementary
 AI Scientist runs and two Denario runs (90 trials), bringing its mini-v2
 collection to 42 runs / 630 trials. [Retrosynthesis mini-v2](retrosynthesis/mini-v2/) contains
 two Codex GPT-6.1 Sol runs on Retro v3, with 30 trials in total.
+AI Scientist runs (60 trials), bringing its mini-v2 collection to 40 runs /
+600 trials. [Retrosynthesis mini-v2](retrosynthesis/mini-v2/) includes
+36 Retro v3 runs (540 trials) across 18 agent and model combinations.
+All runs used the read-only PostgreSQL service.
 The [Stargazer mini-v2 collection](stargazer/mini-v2/) uses the
 refreshed Level 1 bank and includes supplementary Epistemic Agent runs.
 Run dates and source commits belong in metadata and provenance, not collection names.
