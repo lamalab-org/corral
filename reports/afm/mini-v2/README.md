@@ -7,12 +7,12 @@ Two supplementary AI Scientist/Opus 5.5 runs add **30 trials, 29 passes**.
 Two AI Scientist/Opus 4.7 runs add **30 trials, 8 passes** (4/15 per level).
 Two GPT-6.1-Sol Epistemic runs with the LLM submission reviewer add **30 trials, 30 passes**.
 Two Claude Opus 5.5 Epistemic runs add **30 trials, 25 passes**.
-Two Claude Opus 4.7 Epistemic runs add **30 trials, 24 passes**, including one Level 2 trial with a recorded execution error.
+Two Claude Opus 4.7 Epistemic runs add **30 trials, 25 passes**, including the Level 2 task 5 recovery trial.
 Two Claude Opus 4.5 Epistemic runs add **30 trials, 23 passes**.
-Two GPT-5.6-Sol Epistemic runs add **30 trials, 26 passes**.
+Two GPT-5.6-Sol Epistemic runs add **30 trials, 27 passes**, including the Level 2 task 5 recovery trial.
 Two GPT-5 Epistemic runs through OpenRouter add **30 trials, 4 passes**.
 Two Denario/Opus 4.7 runs add **30 trials, 11 passes**.
-The complete collection contains **54 runs, 810 trials, 523 passes**. The AI Scientist and Denario
+The complete collection contains **54 runs, 810 trials, 525 passes**. The AI Scientist and Denario
 supplementary runs use a different iteration budget, described below.
 Layout follows [`../../README.md`](../../README.md), matching the other mini-v2 collections.
 
@@ -36,13 +36,13 @@ across the three tasks; Pass^5 and token counts are available in the run index.
 | claude-opus-5-5 | react | 10 | 0.8907 | 13 | 0.9966 |
 | claude-opus-4-7 | claude-code | 15 | 1.0000 | 7 | 0.7815 |
 | claude-opus-4-7 | react | 15 | 1.0000 | 14 | 0.9999 |
-| claude-opus-4-5-20251101 | claude-code | 14 | 0.9999 | 10 | 0.8907 |
+| claude-opus-4-5-20251101 | claude-code | 14 | 0.9999 | 11 | 0.8908 |
 | claude-opus-4-5-20251101 | react | 13 | 0.9966 | 11 | 0.9740 |
 | claude-opus-5-5 | epistemic | 10 | 0.6667 | 15 | 1.0000 |
 | claude-opus-4-7 | epistemic | 14 | 0.9999 | 10 | 0.8907 |
 | claude-opus-4-5-20251101 | epistemic | 14 | 0.9999 | 9 | 0.6666 |
 | gpt-5 (OpenRouter) | epistemic | 3 | 0.5315 | 1 | 0.2241 |
-| gpt-5.6-sol | epistemic | 13 | 0.9966 | 13 | 0.9966 |
+| gpt-5.6-sol | epistemic | 13 | 0.9966 | 14 | 0.9999 |
 | gpt-6.1-sol | epistemic | 15 | 1.0000 | 15 | 1.0000 |
 | gpt-6.1-sol | codex | 15 | 1.0000 | 15 | 1.0000 |
 | gpt-6.1-sol | react | 15 | 1.0000 | 15 | 1.0000 |
