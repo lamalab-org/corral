@@ -155,6 +155,9 @@ def task_prompt(source, row, tasks_root, core_environment):
     env = SimpleNamespace(
         current_task=public_task,
         task_id=row["task_id"],
+        # Renderers may branch on tool names (retrosynthesis checks "terminal").
+        # Only the task's declared tools are known here; runtime-added tools are not.
+        tools=dict.fromkeys(task.get("tools", [])),
         workspace_path="/workspace",
         group_tasks={},
         resolve_inputs=lambda _state: {},
