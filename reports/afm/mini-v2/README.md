@@ -36,10 +36,10 @@ across the three tasks; Pass^5 and token counts are available in the run index.
 | claude-opus-5-5 | react | 10 | 0.8907 | 13 | 0.9966 |
 | claude-opus-4-7 | claude-code | 15 | 1.0000 | 7 | 0.7815 |
 | claude-opus-4-7 | react | 15 | 1.0000 | 14 | 0.9999 |
-| claude-opus-4-5-20251101 | claude-code | 14 | 0.9999 | 11 | 0.8908 |
+| claude-opus-4-5-20251101 | claude-code | 14 | 0.9999 | 10 | 0.8907 |
 | claude-opus-4-5-20251101 | react | 13 | 0.9966 | 11 | 0.9740 |
 | claude-opus-5-5 | epistemic | 10 | 0.6667 | 15 | 1.0000 |
-| claude-opus-4-7 | epistemic | 14 | 0.9999 | 10 | 0.8907 |
+| claude-opus-4-7 | epistemic | 14 | 0.9999 | 11 | 0.8908 |
 | claude-opus-4-5-20251101 | epistemic | 14 | 0.9999 | 9 | 0.6666 |
 | gpt-5 (OpenRouter) | epistemic | 3 | 0.5315 | 1 | 0.2241 |
 | gpt-5.6-sol | epistemic | 13 | 0.9966 | 14 | 0.9999 |
