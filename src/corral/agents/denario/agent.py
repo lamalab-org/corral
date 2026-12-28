@@ -510,7 +510,9 @@ class DenarioAgent(BaseAgent):
                     if (
                         not completed_context(context)
                         or not report.is_file()
-                        or not report.read_text().strip()
+                        # Bytes, not text: the default locale codec (cp1252 on
+                        # Windows) cannot decode every UTF-8 report.
+                        or not report.read_bytes().strip()
                     ):
                         return outcome(
                             "protocol_failure",

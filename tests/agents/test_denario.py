@@ -561,6 +561,32 @@ raise RuntimeError("must stop at accepted submission")
 
 
 @pytest.mark.anyio
+async def test_non_cp1252_report_does_not_block_submission(
+    monkeypatch, sandbox_workspace
+):
+    # "₁" is E2 82 81 in UTF-8; byte 0x81 is undefined in cp1252, which made
+    # Windows runs fail after a confirmed answer.
+    agent = DenarioAgent()
+    fake_worker(
+        monkeypatch,
+        agent,
+        r"""
+from pathlib import Path
+rpc("proposal", arguments={"answer":"final"}, id="final", role="researcher", step=2)
+report = Path(config["project_dir"], "input_files", "results.md")
+report.parent.mkdir()
+report.write_bytes("R\u2081 = 1.2 nm \u2014 done".encode("utf-8"))
+rpc("done", context={"current_status":"completed", "current_plan_step_number":2,
+    "number_of_steps_in_plan":2, "n_attempts":0, "max_n_attempts":10})
+""",
+    )
+    session, _ = await make_session(agent)
+    result = await agent.run_session(session)
+    assert result.status == "completed", result.error
+    assert result.answer == "final"
+
+
+@pytest.mark.anyio
 async def test_budget_stops_native_loop_before_next_request(
     monkeypatch, sandbox_workspace
 ):

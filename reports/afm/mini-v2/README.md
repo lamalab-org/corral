@@ -11,8 +11,8 @@ Two Claude Opus 4.7 Epistemic runs add **30 trials, 25 passes**, including the L
 Two Claude Opus 4.5 Epistemic runs add **30 trials, 23 passes**.
 Two GPT-5.6-Sol Epistemic runs add **30 trials, 27 passes**, including the Level 2 task 5 recovery trial.
 Two GPT-5 Epistemic runs through OpenRouter add **30 trials, 4 passes**.
-Two Denario/Opus 4.7 runs add **30 trials, 11 passes**.
-The complete collection contains **54 runs, 810 trials, 525 passes**. The AI Scientist and Denario
+Two Denario/Opus 4.7 runs add **30 trials, 14 passes**, including three offline rescores described below.
+The complete collection contains **54 runs, 810 trials, 528 passes**. The AI Scientist and Denario
 supplementary runs use a different iteration budget, described below.
 Layout follows [`../../README.md`](../../README.md), matching the other mini-v2 collections.
 
@@ -41,7 +41,7 @@ across the three tasks; Pass^5 and token counts are available in the run index.
 | claude-opus-5-5 | epistemic | 10 | 0.6667 | 15 | 1.0000 |
 | claude-opus-4-7 | epistemic | 14 | 0.9999 | 11 | 0.8908 |
 | claude-opus-4-5-20251101 | epistemic | 14 | 0.9999 | 9 | 0.6666 |
-| gpt-5 (OpenRouter) | epistemic | 3 | 0.5315 | 1 | 0.2241 |
+| gpt-5-2025-08-07 (OpenRouter) | epistemic | 3 | 0.5315 | 1 | 0.2241 |
 | gpt-5.6-sol | epistemic | 13 | 0.9966 | 14 | 0.9999 |
 | gpt-6.1-sol | epistemic | 15 | 1.0000 | 15 | 1.0000 |
 | gpt-6.1-sol | codex | 15 | 1.0000 | 15 | 1.0000 |
@@ -58,7 +58,7 @@ across the three tasks; Pass^5 and token counts are available in the run index.
 | kimi-k2-0905 | react | 1 | 0.2241 | 4 | 0.6148 |
 | claude-opus-5-5 | ai-scientist (supplementary) | 15 | 1.0000 | 14 | 0.9999 |
 | claude-opus-4-7 | ai-scientist (supplementary) | 4 | 0.5540 | 4 | 0.5540 |
-| claude-opus-4-7 | denario (supplementary) | 6 | 0.9222 | 5 | 0.8389 |
+| claude-opus-4-7 | denario (supplementary) | 8 | 0.9673 | 6 | 0.9222 |
 
 ## Settings and provenance
 
@@ -130,8 +130,9 @@ The main comparison records 24 terminal errors: 16 agent budget limits, three
 context limits, three missing submissions, one missing FinishAction, and one
 insufficient-credit error. Denario adds 14 terminal errors: five Windows charmap
 decoding errors, four missing researcher_response_formatter results, four
-model-request budget exhaustions and one unconfirmed final answer.
-All 38 terminal errors retain zero scores. The other 201 zero scores have no saved terminal error;
+model-request budget exhaustions and one unconfirmed final answer. Three of the
+charmap trials were rescored offline to 1 (see below); they keep their original
+error message. The other 35 terminal errors retain zero scores. The other 201 zero scores have no saved terminal error;
 individual scoring outcomes have not been independently audited. GPT-5/Codex
 Level 2 has zero passes out of 15 without saved terminal errors.
 
@@ -169,3 +170,26 @@ supplied original NID files. The original answer and execution ID are preserved.
 See the run’s rescoring-provenance.json for artifact and scorer hashes. This updates local report
 scores, not existing Langfuse traces. Earlier no-rescoring statements describe
 the original import; this is an explicitly documented subsequent correction.
+
+## Offline scoring correction (2026-12-27)
+
+Five Denario/Opus 4.7 trials ended with a Windows `'charmap' codec can't decode`
+error. This was a harness bug, not a model failure: in each, Denario had completed
+its native plan, the final researcher step had confirmed a candidate answer, and
+the adapter then read `results.md` with the Windows locale codec (cp1252) before
+submitting. The adapter now checks the file as bytes. Each confirmed candidate
+was scored offline with the unchanged AFM scorer against the original NID files,
+mapped by exact basename (file sizes match those the agent logged):
+
+| Trial | Result |
+|---|---|
+| `afm-mini-v2-opus47-denario-l1-task1-001:afm_experiment_level_1_task_1:2` | 0 → 1 |
+| `afm-mini-v2-opus47-denario-l1-task4-001:afm_experiment_level_1_task_4:3` | 0 → 1 |
+| `afm-mini-v2-opus47-denario-l2-002:afm_experiment_level_2_task_10:4` | 0 → 1 |
+| `afm-mini-v2-opus47-denario-l2-002:afm_experiment_level_2_task_10:0` | stays 0 (incorrect average friction) |
+| `afm-mini-v2-opus47-denario-l2-002:afm_experiment_level_2_task_5:1` | stays 0 (acquisition settings differ) |
+
+Original answers, error messages and execution IDs are preserved; per-task and
+aggregate metrics were recomputed. Each run's rescoring-provenance.json records
+the confirmed candidate, the artifact and scorer hashes, and the original report
+hash. This updates local report scores, not existing Langfuse traces.
