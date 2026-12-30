@@ -1,7 +1,7 @@
 # Retrosynthesis reports for Corral Mini v2
 
-The collection covers **36 runs and 540 trials** on Retro v3. Each of the
-18 agent and model combinations ran five trials on each of six tasks.
+The collection covers **40 runs and 600 trials** on Retro v3. Each of the
+20 agent and model combinations ran five trials on each of six tasks.
 
 [Results by model](../README.md) · [Run index](runs.csv) · [Trial index with Langfuse links](trials.csv)
 
@@ -9,8 +9,8 @@ The collection covers **36 runs and 540 trials** on Retro v3. Each of the
 
 Every trial provided direct access to the read-only PostgreSQL service
 `retro` through the terminal or Python. The service connects as
-`retro_reader` on the `corral-retro`
-network. The pinned catalog image was
+`retro_reader` on the `corral-retro` network or via localhost for the Kimi
+K2-0905 reruns. The pinned catalog image was
 `ghcr.io/lamalab-org/corral-retro-db:v3@sha256:41c53f20cb32d52941a38df4f192e9a2e8a431dea0799c2a9b3dbe65f462349f`.
 
 The logs, receipts, final snapshots and reports showed no PostgreSQL
@@ -30,6 +30,7 @@ the agent made a query. All 30 Codex GPT-6.1 Sol trials from December 14,
 | Codex | gpt-5.6-sol | 3/15 | 0.5315 | 0.0035 | [Report](level_2/codex__gpt-5.6-sol/report.json.gz) | [Source runs](level_2/codex__gpt-5.6-sol/provenance.json) |
 | Codex | gpt-6.1-sol | 12/15 | 0.9965 | 0.4685 | [Report](level_2/codex__gpt-6.1-sol/report.json.gz) | [Source runs](level_2/codex__gpt-6.1-sol/provenance.json) |
 | Denario | claude-opus-4-7 | 0/15 | 0.0000 | 0.0000 | [Report](level_2/denario__claude-opus-4-7/report.json.gz) | [Source runs](level_2/denario__claude-opus-4-7/provenance.json) |
+| OpenHands | kimi-k2-0905 | 0/15 | 0.0000 | 0.0000 | [Report](level_2/openhands__kimi-k2-0905/report.json.gz) | [Source runs](level_2/openhands__kimi-k2-0905/provenance.json) |
 | OpenHands | kimi-k2.5 | 1/15 | 0.2241 | 0.0001 | [Report](level_2/openhands__kimi-k2.5/report.json.gz) | [Source runs](level_2/openhands__kimi-k2.5/provenance.json) |
 | OpenHands | kimi-k3.1-pro | 0/15 | 0.0000 | 0.0000 | [Report](level_2/openhands__kimi-k3.1-pro/report.json.gz) | [Source runs](level_2/openhands__kimi-k3.1-pro/provenance.json) |
 | ReAct | claude-opus-4-5-20251101 | 0/15 | 0.0000 | 0.0000 | [Report](level_2/react__claude-opus-4-5-20251101/report.json.gz) | [Source runs](level_2/react__claude-opus-4-5-20251101/provenance.json) |
@@ -38,6 +39,7 @@ the agent made a query. All 30 Codex GPT-6.1 Sol trials from December 14,
 | ReAct | gpt-5-2025-08-07 | 0/15 | 0.0000 | 0.0000 | [Report](level_2/react__gpt-5-2025-08-07/report.json.gz) | [Source runs](level_2/react__gpt-5-2025-08-07/provenance.json) |
 | ReAct | gpt-5.6-sol | 4/15 | 0.5540 | 0.0260 | [Report](level_2/react__gpt-5.6-sol/report.json.gz) | [Source runs](level_2/react__gpt-5.6-sol/provenance.json) |
 | ReAct | gpt-6.1-sol | 9/15 | 0.9706 | 0.1386 | [Report](level_2/react__gpt-6.1-sol/report.json.gz) | [Source runs](level_2/react__gpt-6.1-sol/provenance.json) |
+| ReAct | kimi-k2-0905 | 0/15 | 0.0000 | 0.0000 | [Report](level_2/react__kimi-k2-0905/report.json.gz) | [Source runs](level_2/react__kimi-k2-0905/provenance.json) |
 | ReAct | kimi-k2.5 | 2/15 | 0.3074 | 0.0034 | [Report](level_2/react__kimi-k2.5/report.json.gz) | [Source runs](level_2/react__kimi-k2.5/provenance.json) |
 | ReAct | kimi-k3.1-pro | 0/15 | 0.0000 | 0.0000 | [Report](level_2/react__kimi-k3.1-pro/report.json.gz) | [Source runs](level_2/react__kimi-k3.1-pro/provenance.json) |
 
@@ -53,6 +55,7 @@ the agent made a query. All 30 Codex GPT-6.1 Sol trials from December 14,
 | Codex | gpt-5.6-sol | 13/15 | 0.9966 | 0.6926 | [Report](level_3/codex__gpt-5.6-sol/report.json.gz) | [Source runs](level_3/codex__gpt-5.6-sol/provenance.json) |
 | Codex | gpt-6.1-sol | 15/15 | 1.0000 | 1.0000 | [Report](level_3/codex__gpt-6.1-sol/report.json.gz) | [Source runs](level_3/codex__gpt-6.1-sol/provenance.json) |
 | Denario | claude-opus-4-7 | 6/15 | 0.7814 | 0.1094 | [Report](level_3/denario__claude-opus-4-7/report.json.gz) | [Source runs](level_3/denario__claude-opus-4-7/provenance.json) |
+| OpenHands | kimi-k2-0905 | 4/15 | 0.5540 | 0.0260 | [Report](level_3/openhands__kimi-k2-0905/report.json.gz) | [Source runs](level_3/openhands__kimi-k2-0905/provenance.json) |
 | OpenHands | kimi-k2.5 | 4/15 | 0.5540 | 0.0260 | [Report](level_3/openhands__kimi-k2.5/report.json.gz) | [Source runs](level_3/openhands__kimi-k2.5/provenance.json) |
 | OpenHands | kimi-k3.1-pro | 10/15 | 0.9739 | 0.2219 | [Report](level_3/openhands__kimi-k3.1-pro/report.json.gz) | [Source runs](level_3/openhands__kimi-k3.1-pro/provenance.json) |
 | ReAct | claude-opus-4-5-20251101 | 14/15 | 0.9999 | 0.7759 | [Report](level_3/react__claude-opus-4-5-20251101/report.json.gz) | [Source runs](level_3/react__claude-opus-4-5-20251101/provenance.json) |
@@ -61,6 +64,7 @@ the agent made a query. All 30 Codex GPT-6.1 Sol trials from December 14,
 | ReAct | gpt-5-2025-08-07 | 9/15 | 0.8906 | 0.2186 | [Report](level_3/react__gpt-5-2025-08-07/report.json.gz) | [Source runs](level_3/react__gpt-5-2025-08-07/provenance.json) |
 | ReAct | gpt-5.6-sol | 8/15 | 0.9673 | 0.0553 | [Report](level_3/react__gpt-5.6-sol/report.json.gz) | [Source runs](level_3/react__gpt-5.6-sol/provenance.json) |
 | ReAct | gpt-6.1-sol | 15/15 | 1.0000 | 1.0000 | [Report](level_3/react__gpt-6.1-sol/report.json.gz) | [Source runs](level_3/react__gpt-6.1-sol/provenance.json) |
+| ReAct | kimi-k2-0905 | 6/15 | 0.8614 | 0.0294 | [Report](level_3/react__kimi-k2-0905/report.json.gz) | [Source runs](level_3/react__kimi-k2-0905/provenance.json) |
 | ReAct | kimi-k2.5 | 4/15 | 0.5540 | 0.0260 | [Report](level_3/react__kimi-k2.5/report.json.gz) | [Source runs](level_3/react__kimi-k2.5/provenance.json) |
 | ReAct | kimi-k3.1-pro | 5/15 | 0.6373 | 0.0293 | [Report](level_3/react__kimi-k3.1-pro/report.json.gz) | [Source runs](level_3/react__kimi-k3.1-pro/provenance.json) |
 
@@ -79,6 +83,7 @@ refer to the [Mini v2 task selection](../../../corral_mini/README.md#retrosynthe
 | Codex | GPT-5.6 Sol | 2 | 0 | 1 | 5 | 5 | 3 |
 | Codex | GPT-6.1 Sol | 4 | 3 | 5 | 5 | 5 | 5 |
 | Denario | Claude Opus 4.7 | 0 | 0 | 0 | 1 | 4 | 1 |
+| OpenHands | Kimi K2-0905 | 0 | 0 | 0 | 3 | 1 | 0 |
 | OpenHands | Kimi K2.5 | 1 | 0 | 0 | 0 | 3 | 1 |
 | OpenHands | Kimi K3.1 Pro | 0 | 0 | 0 | 4 | 4 | 2 |
 | ReAct | Claude Opus 4.5 | 0 | 0 | 0 | 5 | 4 | 5 |
@@ -87,6 +92,7 @@ refer to the [Mini v2 task selection](../../../corral_mini/README.md#retrosynthe
 | ReAct | GPT-5 | 0 | 0 | 0 | 4 | 4 | 1 |
 | ReAct | GPT-5.6 Sol | 1 | 0 | 3 | 3 | 3 | 2 |
 | ReAct | GPT-6.1 Sol | 2 | 4 | 3 | 5 | 5 | 5 |
+| ReAct | Kimi K2-0905 | 0 | 0 | 0 | 1 | 2 | 3 |
 | ReAct | Kimi K2.5 | 2 | 0 | 0 | 0 | 3 | 1 |
 | ReAct | Kimi K3.1 Pro | 0 | 0 | 0 | 2 | 3 | 0 |
 
@@ -114,6 +120,18 @@ Bedrock in `us-east-2` and Kimi K3.1 Pro through Modal.
 The provider rejected the prompts in seven ReAct GPT-5.6 Sol trials.
 These count as failures. No trial had an evaluation error.
 
+### Kimi K2-0905 reruns
+
+On December 29–30, 2026, OpenHands and ReAct ran at `4772f61252` with
+temperature 1 and surrender disabled. Local vLLM served
+`moonshotai/Kimi-K2-Instruct-0905` in FP8 with a 262,144-token context
+window. The run index uses the canonical Kimi model ID from
+`build_index.py` for these local runs.
+
+OpenHands reached the 50-iteration limit in 11 of 30 trials. One other
+trial ended without an answer submission. ReAct reached the 50-interaction
+limit in 14 of 30 trials. All 60 trials have scores.
+
 ### AI Scientist and Denario
 
 The December 14–16, 2026 runs used Claude Opus 4.7 with medium reasoning
@@ -128,11 +146,12 @@ and a 100-call limit per trial.
 
 ## Provenance
 
-Each report merges 15 single-trial runs. The
-[merge script](../../../scripts/merge_trial_reports.py) preserves the
-execution IDs from the source runs in the trial index. The adjacent
-`run-metadata.json` files record the Langfuse project and session for each
-report.
+Each report merges 15 single-trial runs and preserves their execution IDs
+in the trial index. The December 14–16 runs used the
+[merge script](../../../scripts/merge_trial_reports.py). The Kimi K2-0905
+reruns used Corral to recompute metrics from the retained trials.
+Langfuse tracing was disabled for these local runs, so their
+`run-metadata.json` files mark links as unavailable.
 
 The indexes count each trial once. The AI Scientist and Denario provenance
 files identify the attempts kept after credit interruptions. Usage totals
