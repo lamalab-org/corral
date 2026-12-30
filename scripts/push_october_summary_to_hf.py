@@ -117,12 +117,20 @@ def _pass_metrics(metrics: dict, prefix: str) -> dict[str, float | None]:
 
 def _collect(
     envs: tuple[str, ...] = ENVIRONMENTS,
+    *,
+    run_ids: set[str] | None = None,
 ) -> tuple[list[dict], list[dict], list[dict]]:
     runs, tasks, trials = [], [], []
     for env in envs:
         env_dir = report_dir(env)
-        index = {row["execution_id"]: row for row in _read_csv(env_dir / "trials.csv")}
+        index = {
+            row["execution_id"]: row
+            for row in _read_csv(env_dir / "trials.csv")
+            if run_ids is None or row["run_id"] in run_ids
+        }
         for run in _read_csv(env_dir / "runs.csv"):
+            if run_ids is not None and run["run_id"] not in run_ids:
+                continue
             logger.info(f"  {env} L{run['level']} {run['agent']} / {run['model']}")
             report = _load_report(env_dir / run["report_file"])
             key = {
@@ -203,7 +211,9 @@ def _collect(
                     "wall_clock_s": metrics.get("total_benchmark_duration"),
                     **_usage(metrics.get("Total Token Usage"), "total_"),
                     "generated_at": run["generated_at"],
-                    "report_file": f"reports/{env}/{run['report_file']}",
+                    "report_file": (env_dir / run["report_file"])
+                    .relative_to(WORKSPACE)
+                    .as_posix(),
                     "report_sha256": run["report_sha256"],
                     "langfuse_session_url": run["langfuse_session_url"],
                 }

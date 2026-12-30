@@ -1,0 +1,258 @@
+**Unseen rank reversals persist across recent models, while earlier traces rarely record comparable circuit shortlists.**
+
+The top row shows how often a circuit alternative predicts unseen readings better than the circuit in the same logged batch with the lowest published RMSE. The bottom row shows how many of the 30 trials per model and scaffold yielded a usable batch. Earlier, middle, and latest refer to generation order within each family. [PNG](outputs/v2_model_generations_circuit_selection_generations.png) · [PDF](outputs/v2_model_generations_circuit_selection_generations.pdf) · [Model summary](outputs/v2_model_generations_circuit_selection_generations.csv) · [Trial data](outputs/v2_model_generations_circuit_selection_generations_trials.csv)
+
+Technical notes
+
+- The analysis screens 540 traces from nine models, two scaffolds, six Mini v2 Circuits tasks, and five repetitions. It uses the same batch recovery, RMSE ratios, and weighting as the density figure. Each qualifying trial receives equal weight, divided equally among its eligible batches and then among a batch’s distinct rival wirings. Intermediate fits may use resistance values outside the benchmark pool.
+- The model summary includes sensitivity estimates with equal weight per task on tasks shared across all three generations and on tasks shared with the preceding generation. Those estimates still describe eligible recorded trials. A missing rate means no recoverable logged batch for that model and scaffold. Points based on one to three trials are marked with their sample size.
+- From GPT-5.6 Sol to GPT-6.1 Sol, the rate falls from 32% to 26% on ReAct and rises from 16% to 22% on Codex. Both directions persist when restricting those two generations to the five shared tasks. Earlier Claude and Kimi traces have too few qualifying trials for a comparable three-generation trend.
+
+**The best fit to published circuit readings can be outperformed on unseen readings.**
+
+Panel a shows the probability that a random set of published or unseen node-pair readings distinguishes a passing submission from a logged rival. Two circuits are distinguishable when their predictions differ by more than twice the scoring tolerance on at least one sampled pair. The analysis covers 21 trials across six Circuits tasks and 114 recorded rivals. Panel b shows the distribution across trials of the share of within-batch comparisons in which a rival predicts unseen readings more accurately than the lowest-published-RMSE circuit. Dashed lines show trial-weighted means of 28% for ReAct (45 trials) and 23% for native coding (48 trials). The simulator supplied unseen reference values for pairs absent from the prompt. [Paper PNG](outputs/v2_model_generations_circuit_reasoning_audit_paper.png) · [Paper PDF](outputs/v2_model_generations_circuit_reasoning_audit_paper.pdf)
+
+Technical notes
+
+- The single-column version stacks both panels at 3.35 inches wide. Panel a is an offline discrimination baseline. Circuit tools use either the agent’s proposed circuit or readings already supplied to the agent. The offline replay compares fixed predictions and does not record newly acquired measurements during agent runs. [Single-column PNG](outputs/v2_model_generations_circuit_reasoning_audit_paper_one_column.png) · [Single-column PDF](outputs/v2_model_generations_circuit_reasoning_audit_paper_one_column.pdf) · [Side-by-side PNG](outputs/v2_model_generations_circuit_reasoning_audit_paper_row.png) · [Side-by-side PDF](outputs/v2_model_generations_circuit_reasoning_audit_paper_row.pdf)
+- Panel a samples node pairs uniformly without replacement, averages over rivals within trial, then averages over trials. Panel b gives each printed batch equal weight within a trial and each distinct rival equal weight within its batch. Intermediate candidates can use off-pool resistor values. The public-fit ranks are recomputed offline from the logged candidates.
+
+**Exact follow-up and submission matches were recoverable for a small subset of circuit trials.**
+
+The top panel counts screened trials, trials with a printed shortlist, and trials with a verifiable follow-up or submission matching a prior shortlist circuit. The match categories overlap. The lower panel compares each matched decision with the distinct rival that had the lowest published RMSE in the same shortlist. Values below one favor the chosen circuit. [Supplement PNG](outputs/v2_model_generations_circuit_observed_choices.png) · [Supplement PDF](outputs/v2_model_generations_circuit_observed_choices.pdf) · [Frozen choices](outputs/v2_model_generations_circuit_observed_choices_frozen.jsonl) · [Pairwise data](outputs/v2_model_generations_circuit_observed_choices.csv) · [Submission data](outputs/v2_model_generations_circuit_observed_choices_submissions.csv)
+
+Technical notes
+
+- All 180 trials were screened across six Mini v2 Circuits tasks and the three latest families. The matching pass uses published task inputs and trace messages to identify the first recoverable follow-up and exact accepted submissions. It records full netlists, message indices, and competing alternatives before generating withheld reference measurements. The file-backed Kimi match was verified against the values printed by the reload and scored using its refitted values.
+- Shortlists were recoverable in 45 ReAct and 49 native trials under this parser, including prefixed JSON netlists. Follow-ups matched in two ReAct and four native coding trials, and submissions matched in six ReAct and four native coding trials. Restricting both circuits to allowed resistor values leaves zero follow-ups and five submissions.
+- In the verified Kimi follow-up, all 14 rivals had lower unseen RMSE, including 11 with higher published RMSE than the reloaded circuit. The reloaded fit used off-pool values and the trial had no submission. Every matched submission had lower unseen RMSE than every rival in its matched shortlist. Across the full screened cohort, all 125 benchmark passes met the same measurement tolerance on every unseen pair (61 ReAct and 64 native coding).
+
+**Published readings distinguish logged circuit rivals, but the public-fit ranking can change on unseen readings.**
+
+Panel a compares passing submissions with the valid alternative wirings recovered from their traces. It shows the chance that a random set of published or unseen node pairs would distinguish the submission from a rival. Panel b shows how often a logged rival predicted unseen readings better than the public-fit winner in the same batch. Panel c accounts for all screened trials and shows where a better eligible public fit was recovered before submission. [PNG](outputs/v2_model_generations_circuit_reasoning_audit.png) · [PDF](outputs/v2_model_generations_circuit_reasoning_audit.pdf) · [Discrimination data](outputs/v2_model_generations_circuit_reasoning_audit_severity.csv) · [Ranking data](outputs/v2_model_generations_circuit_reasoning_audit_rank_reversals.csv) · [Submission data](outputs/v2_model_generations_circuit_evidence_decisions.csv)
+
+Technical notes
+
+- Panel a uses 21 passing trials across all six Circuits tasks and 114 logged rivals. For each distinct wiring, it uses the eligible resistor assignment with the smallest recorded maximum error on published readings. Two fixed candidates are distinguishable on a reading if their predicted resistances differ by more than twice the scoring tolerance, so their tolerance intervals cannot overlap. For each sample size, the probability of including at least one such pair is computed exactly for uniform sampling without replacement. Curves average over rivals within each trial, then over trials. They characterize these fixed rival circuits and depend on the trace recovery and public-fit selection.
+- Panel b uses 45 ReAct and 48 native-coding trials that printed multiple distinct circuits in at least one output. Each batch ranks the circuits by published RMSE. The trial-level fraction weighs eligible batches equally, then weighs their rivals equally. An unseen rank reversal means a rival has lower offline RMSE than that batch’s public-fit winner. Intermediate circuits may include off-pool resistor values.
+- Panel c screens all 180 trials. It requires a recoverable, eligible submission and a different eligible wiring recorded before submission. For qualifying trials, the gap compares the submission with the smallest maximum public error across all eligible recovered fits. Both observed worse-fit submissions had a better recovered fit that still failed the scoring tolerance. Panels a, b and c use different cohorts according to the comparison available in each trace.
+
+**The published readings ruled out every rival wiring recovered in the submission comparison.**
+
+Panel a shows which of 55 node-pair readings each of 15 candidate circuits predicted accurately in one logged Kimi K3.1 Pro ReAct shortlist. The outline marks the circuit the agent carried forward. Panel b shows how many recovered rival wirings the published readings ruled out and how much larger the submitted circuit’s maximum error was than the smallest observed maximum error. [PNG](outputs/v2_model_generations_circuit_evidence_decisions.png) · [PDF](outputs/v2_model_generations_circuit_evidence_decisions.pdf) · [Trial data](outputs/v2_model_generations_circuit_evidence_decisions.csv) · [Reading data](outputs/v2_model_generations_circuit_evidence_decisions_readings.csv)
+
+Technical notes
+
+- Panel a uses the initial fit for each candidate in the Level 1 task 5 shortlist. It compares predictions with 21 published readings and 34 offline reference readings for pairs absent from the prompt. The offline readings use the same three-decimal precision. Color shows absolute error divided by the scorer tolerance of 0.000500001 Ω.
+- Panel b screens 180 trials across six Circuits tasks and the latest Claude, OpenAI, and Kimi models on ReAct and native coding. Inclusion requires a recoverable, structurally valid submission and at least one different eligible wiring printed before submission. Each rival wiring is represented by its smallest recovered maximum error on the published readings. A rival is ruled out when that fit fails at least one reading. The vertical gap uses the submission and all eligible pre-submission fits, including value changes on the submitted wiring. Both axes use a log(1 + x) scale. Slight horizontal offsets and counts identify coincident trials.
+- Nineteen ReAct and five native-coding trials qualify. Of these, 22 tied the best recovered fit. Two ReAct submissions had worse fits than a recovered candidate, and both of those better candidates still exceeded the scoring tolerance. The counts measure discrimination among logged alternatives and leave unexplored or unrecoverable wirings unassessed.
+
+**How often did alternative wirings predict unseen readings better?**
+
+The density plot compares each alternative wiring with the best published fit in the same logged batch. The axes are ratios, with the public-fit winner as the denominator on both. Points below one on the vertical axis predict unseen readings better than the public-fit winner. Darker cells represent more trial-weighted comparisons. [PNG](outputs/v2_model_generations_circuit_selection_density.png) · [PDF](outputs/v2_model_generations_circuit_selection_density.pdf) · [Comparison data](outputs/v2_model_generations_circuit_selection_density.csv)
+
+Technical notes
+
+- The search screened all 90 latest-model ReAct trials across six Circuits tasks. Forty-five trials had at least one tool output with two distinct, complete wirings. After deduplicating identical output batches, 144 batches provided 1,123 comparisons. Within a batch, each wiring is represented by its best recoverable resistor values on published RMSE.
+- The public-fit comparator is selected retrospectively from the recorded candidates, and may differ from the circuit the agent carried forward. The same candidate is used as the denominator for public and unseen error. Unseen readings are simulated on node pairs absent from the task prompt. No new agent runs were made.
+- Each trial has equal weight, divided equally among its eligible batches and then among a batch's alternatives. About 28% of weighted comparisons favor the alternative on unseen RMSE. The aggregate describes the recoverable batches.
+- The native coding version applies the same comparison to the latest Claude Code, Codex, and OpenHands runs. Of 90 trials screened, 48 qualify (19 Claude Code, 16 Codex, 13 OpenHands). The 149 eligible batches provide 787 comparisons, of which about 23% favor the alternative on unseen RMSE after weighting. The two figures use the same axes and density color scale. [Native PNG](outputs/v2_model_generations_circuit_selection_density_native.png) · [Native PDF](outputs/v2_model_generations_circuit_selection_density_native.pdf) · [Native comparison data](outputs/v2_model_generations_circuit_selection_density_native.csv)
+- The combined density figure puts ReAct and native coding in one row using identical bins, axes, and a shared color scale. Each scaffold’s weighted density sums to 100%. [Combined PNG](outputs/v2_model_generations_circuit_selection_density_both.png) · [Combined PDF](outputs/v2_model_generations_circuit_selection_density_both.pdf)
+
+**The circuit ranked first in the initial screen had the highest error on unseen readings.**
+
+One logged two-edge replacement round in Kimi K3.1 Pro ReAct, Circuits Level 1 task 5 repeat 3. The left panel shows the 15 circuits the solver shortlisted by published RMSE. The right panel scores the same wirings after the solver refitted their resistor values. The star marks the wiring the agent explicitly loaded for follow-up, and the diamond marks the circuit with the lowest unseen RMSE in each panel. [PNG](outputs/v2_model_generations_circuit_selection_round.png) · [PDF](outputs/v2_model_generations_circuit_selection_round.pdf) · [Candidate data](outputs/v2_model_generations_circuit_selection_round.csv)
+
+Technical notes
+
+- The saved round logs the initial resistor values, refitted values, and published RMSE for each shortlisted circuit. We recompute RMSE on the 21 published pairs and offline on 34 unseen pairs simulated from the benchmark reference circuit. Recomputed published RMSE matches the recorded solver RMSE in both panels. The figure excludes the tested circuits outside the shortlist because their netlists were unavailable, and shows one selected example.
+- The carried-forward circuit had the lowest initial published RMSE (1.58 Ω) and the highest unseen RMSE (20.15 Ω). After refitting, it still had the highest unseen RMSE (20.04 Ω), and several alternatives had lower published RMSE. The subsequent trace loads the file corresponding to initial rank one.
+
+**Published and unseen error as each trial finds a better public fit.**
+
+The three panels cover the latest ReAct models on all six Corral-Mini v2 circuit tasks, with five repeats per task and model. Faint lines show individual trials, and bold lines show the task-balanced arithmetic means. At each point, both errors come from the same circuit, the best published fit recoverable by that point in the saved trace. The unseen error is evaluated on simulator readings for node pairs absent from the prompt. [PNG](outputs/v2_model_generations_circuit_hypothesis_updates_all_trials.png) · [PDF](outputs/v2_model_generations_circuit_hypothesis_updates_all_trials.pdf) · [Trial-by-bin data](outputs/v2_model_generations_circuit_hypothesis_updates_all_trials.csv)
+
+Technical notes
+
+- Progress is normalized by recorded steps and sampled at 5% intervals. Each trial starts contributing when its first complete circuit is recoverable. Its current best public candidate carries forward until a better public fit is recorded. The displayed means average trials within tasks, then give each represented task equal weight. Counts at 10%, 50%, and 100% show changing coverage, so an aggregate increase can reflect newly contributing trials. The 90-trial cohort has recoverable candidates for 82 trials. No new agent runs were made.
+
+**The best public fit can improve while the unseen fit worsens.**
+
+One GPT-6.1 Sol ReAct repeat on Circuits Level 2 task 3 shows every recovered update that set a new minimum in published error. Diamonds indicate a change in the set of connections, and the square indicates a value change on the same wiring. The unseen measurements are simulated from the benchmark reference circuit for node pairs absent from the task prompt. [PNG](outputs/v2_model_generations_circuit_hypothesis_updates.png) · [PDF](outputs/v2_model_generations_circuit_hypothesis_updates.pdf)
+
+Technical notes
+
+- Each tool output or submission contributes its best recoverable circuit by published error. The point sequence is constructed from logged candidates, and it may omit optimizer states that were never printed. It uses no new agent runs. The dashed line marks one error tolerance.
+
+**Do candidates that fit the published circuit readings also predict unseen readings?**
+
+The top panels compare each distinct pre-submission circuit recovered from a trace with the submitted circuit. For each task, the held-out readings are generated from the benchmark reference circuit on every node pair absent from the published readings. The bottom panels compare the first recoverable candidate with the submission in trials where those circuits differ. A ratio below 1 means the submission improved on that set of readings. Shading highlights a fit to the published readings alone in the top panels, and public improvement with held-out worsening in the bottom panels. [PNG](outputs/v2_model_generations_circuit_candidate_selection.png) · [PDF](outputs/v2_model_generations_circuit_candidate_selection.pdf) · [Candidate data](outputs/v2_model_generations_circuit_candidate_selection.csv)
+
+Technical notes
+
+- The cohort covers the 90 latest-model ReAct trials across the six Corral-Mini v2 circuit tasks. Each task contributes 25–39 held-out pairs. The reference circuit reproduces the published readings at three decimals, and the same rounding is applied to the held-out readings. Both axes in the top panels show the maximum absolute error divided by the task scoring tolerance. The held-out threshold is an analysis choice.
+- Snapshots come from complete recoverable netlists, including candidates with values outside the allowed pool. They are deduplicated within each trial. The accepted answer is marked separately. The bottom panels include 50 trials with two distinct, recoverable endpoints. Candidate records are incomplete because solvers can evaluate many proposals without printing their netlists.
+- Twenty-four intermediate netlists in 16 trials fit the published readings within tolerance and missed the held-out tolerance. All 24 used at least one resistor value outside the allowed pool. All 61 passing submissions also met the held-out tolerance. Both errors improved in 46 of the 50 paired trials. Three worsened on both sets, and one improved its public fit while worsening on the held-out set.
+
+**Circuit fit and search actions across all six Corral-Mini v2 tasks.**
+
+The three rows cover GPT-6.1 Sol, Opus 5.5, and Kimi K3.1 Pro with ReAct, five trials per task and model. Faint lines show individual trials. The bold line averages the best recoverable error within tasks and then weights the represented tasks equally. Stacked areas show the share of recorded steps by action. [PNG](outputs/v2_model_generations_circuit_search_all_tasks.png) · [PDF](outputs/v2_model_generations_circuit_search_all_tasks.pdf) · [Trial-by-bin data](outputs/v2_model_generations_circuit_search_all_tasks.csv)
+
+Technical notes
+
+- Each recovered circuit is resimulated against its task's published measurements. The error is the largest absolute residual divided by the scorer tolerance for that task. A ratio of 1 meets the measurement-error threshold. The plot includes intermediate candidates using continuous resistor values, so fitting the readings is only one part of passing.
+- Progress is normalized by recorded steps. Each assistant tool call or assistant message with content and no calls contributes one step. Tool replies attach recovered circuit states to progress and add zero steps. The trial curve starts when a complete candidate first becomes recoverable from terminal output or a submission. Its best observed error carries forward thereafter. The counts at 10%, 50%, and 100% show how many trials contribute. The mean may rise when new trials first contribute. Fits are recoverable by the end for 30 GPT, 28 Opus, and 24 Kimi trials.
+- Each step occupies an equal interval within its trial and contributes to the 5% bins it overlaps. Trial shares carry equal weight. Submission and explicit circuit verification use tool names. Search labels use command and saved-script patterns. Pruning removes candidate edges. Pinning keeps chosen edges or resistor values fixed while exploring the rest. A step receives one primary label, with pinning and pruning prioritized when a command combines methods. File operations, log polling, and unmatched tool calls appear as Other tool. A tool call can contain many internal optimizer iterations. No held-out measurements were used.
+
+**How three latest ReAct models searched for a circuit on the same task.**
+
+Each row follows one selected Corral-Mini v2 replay on Circuits Level 2 task 5. Dots show distinct 21-edge candidates recoverable from terminal output. The step line shows the best of those recovered candidates up to each plotted message. The lower tracks mark selected executed search methods. Stars show the submitted circuits. [PNG](outputs/v2_model_generations_circuit_search_timeline.png) · [PDF](outputs/v2_model_generations_circuit_search_timeline.pdf) · [Trace events and recovered circuits](outputs/v2_model_generations_circuit_search_timeline.csv)
+
+Technical notes
+
+- One trace per model is shown for illustration. GPT-6.1 Sol is repeat 4, Opus 5.5 is repeat 2, and Kimi K3.1 Pro is repeat 4. Message indices are zero-based and include tool records. The vertical line marks the last message.
+- A nodal solve recomputes the maximum absolute error against all 32 published readings for each recovered circuit. Some trace prints round the resistor values. Filled points use only the permitted resistor values. The scorer allows a maximum error of 0.000500001 Ω and also checks the circuit structure and resistor values. Candidate states that the trace did not print are unavailable.
+- The plot reports fit to public measurements. It uses no held-out measurements and does not estimate a strategy's effect on success.
+
+**Pass@5 rose and mean steps fell across all nine environments after averaging the three model families.**
+
+The one-column figure compares the earliest and latest models in ReAct and native coding. Each dot is one environment, with AFM included. The two panels report the Pearson correlation across their nine environments. [PNG](outputs/v2_model_generations_generation_steps_tradeoff_family_average.png) · [PDF](outputs/v2_model_generations_generation_steps_tradeoff_family_average.pdf) · [Data](outputs/v2_model_generations_generation_steps_tradeoff_family_average.csv)
+
+Technical notes
+
+- Each environment gives Claude, OpenAI, and Kimi equal weight within each scaffold and release group. The x-axis shows the relative change in the family-averaged mean step count. The y-axis shows the change in family-averaged Pass@5 in percentage points, which retains environments with zero baseline Pass@5.
+- The matched task sets, Pass@5 estimator, and step definition are the same as in the family-specific figures below. Correlations describe the nine environment averages for each scaffold.
+
+**Pass@5 and recorded steps from the earliest to the latest model in each family.**
+
+One figure covers ReAct and one covers native coding. Each has three family panels with one mark per environment. The upper-left quadrant of the main panel indicates higher Pass@5 with fewer recorded steps. The shaded band uses latest Pass@5 for environments where the earliest model scored zero and a relative change is undefined. [ReAct PNG](outputs/v2_model_generations_generation_steps_tradeoff_react.png) · [ReAct PDF](outputs/v2_model_generations_generation_steps_tradeoff_react.pdf) · [Native coding PNG](outputs/v2_model_generations_generation_steps_tradeoff_native.png) · [Native coding PDF](outputs/v2_model_generations_generation_steps_tradeoff_native.pdf) · [Data](outputs/v2_model_generations_generation_steps_tradeoff.csv)
+
+Technical notes
+
+- The comparisons are Opus 4.5 to 5.5, GPT-5 to GPT-6.1 Sol, and Kimi K2-0905 to K3.1 Pro. Native coding uses Claude Code, Codex, and OpenHands, respectively. Within each family, scaffold, and environment, both models use the same six tasks across both levels, with five attempts per task.
+- Each task contributes `1 − (1 − p)^5` to Pass@5, where `p` is the observed success fraction. The environment value averages the six tasks. Steps count recorded tool calls and assistant messages without tool calls that contain text or reasoning. The mean is over all 30 attempts, including failed and zero-step attempts. Relative change is `100 × (latest / earliest − 1)` on both axes. Both figures share scales and the CSV includes absolute Pass@5 and percentage-point changes.
+
+**Pass@5 with a detected evidence link and no detected contradiction of a submitted hypothesis.**
+
+The three model-family panels share one Pass@5 scale. Open circles require at least one passing attempt in five that has a detected evidence link and clears the contradiction screen. Filled circles show ordinary Pass@5. Native coding and ReAct receive equal weight. [PNG](outputs/v2_model_generations_submission_evidence_by_release_scaffold_average_by_family_contradiction_screen.png) · [PDF](outputs/v2_model_generations_submission_evidence_by_release_scaffold_average_by_family_contradiction_screen.pdf) · [Trial data](outputs/v2_model_generations_submission_evidence_by_release_contradiction_screen.csv)
+
+Technical notes
+
+- The screen starts at claims in the last recorded submission and follows quote-verified `informs` and `submitted_as` paths back to hypotheses. A quote-verified `contradicts` edge from an evidence or judgment node to one of these hypotheses disqualifies the attempt from the open-circle metric. The traversal uses graph material available by submission. Earlier hypotheses count only when a qualifying path carries them into the final claims.
+- A direct link from evidence to a final claim can qualify without an annotated hypothesis. Such cases contribute to the no-detected-contradiction score and expose a coverage limit, since the ontology attaches contradictions to hypotheses. Missing graphs and unassessed evidence links receive no credit. Graph edges report detected annotations, and the screen cannot establish the absence of contradictory evidence.
+- The figure uses the same December 8 annotation snapshot, eight environments, and per-task Pass@5 estimator as the evidence-link-only figure. It uses no behavioral checks or uncertainty intervals.
+- Of 589 passing attempts with a detected evidence link, 16 have a detected contradiction of a hypothesis on a final-claim path. The other 573 receive credit, including 275 with no annotated hypothesis on a final-claim path.
+
+**Occasional and consistent success for the latest Corral-Mini models.**
+
+Each row shows the estimated probability of success on one attempt, on at least one of five attempts, and on all five attempts. Opus 5.5, GPT-6.1 Sol, and Kimi K3.1 Pro each appear with ReAct and their native coding scaffold. [PNG](outputs/v2_model_generations_latest_scaffold_success.png) · [PDF](outputs/v2_model_generations_latest_scaffold_success.pdf)
+
+Technical notes
+
+- Each point averages the reported metric across both levels within an environment, then gives the nine environments equal weight. For a task with observed success fraction `p`, the reported metrics average `p`, `1 − (1 − p)^5`, and `p^5`. The connectors show the span across metrics.
+- The comparison includes AFM. AI Scientist has latest-generation coverage in AFM only. Denario lacks latest-generation coverage. Both research scaffolds are omitted from this matched comparison.
+- Both figures use the same model-family colors. Claude is blue, GPT is dark violet, and Kimi is plum.
+
+**Native coding gains vary by environment for the latest Corral-Mini models.**
+
+Each dot is the difference in single-attempt success between native coding and ReAct for the same model in one environment. The vertical tick and the value above each row show the equal-weight mean difference across environments. Positive values favor native coding. [PNG](outputs/v2_model_generations_latest_scaffold_environment_deltas.png) · [PDF](outputs/v2_model_generations_latest_scaffold_environment_deltas.pdf)
+
+Technical notes
+
+- The same six model and scaffold combinations cover all nine environments, with both levels averaged within each environment. The horizontal segment spans the smallest and largest environment deltas, and labels identify the environments at both endpoints. Dots tied at the displayed precision are stacked vertically. The figure reports descriptive differences without uncertainty intervals.
+
+**Benchmark performance across the two task levels by model generation.**
+
+The Earlier, Middle, and Latest panels compare benchmark performance at the two levels in all nine Corral-Mini environments. The endpoints show the score at each level, and the length of the connector is the gap in percentage points. Native coding and ReAct appear separately. The Pass@5 version estimates at least one successful attempt in five. The Pass⁵ version estimates success on all five attempts and uses the same scale. [Pass@5 PNG](outputs/v2_model_generations_pass_at_5_level_dumbbells.png) · [Pass@5 PDF](outputs/v2_model_generations_pass_at_5_level_dumbbells.pdf) · [Pass⁵ PNG](outputs/v2_model_generations_pass_pow_5_level_dumbbells.png) · [Pass⁵ PDF](outputs/v2_model_generations_pass_pow_5_level_dumbbells.pdf)
+
+Technical notes
+
+- Each endpoint averages the three family scores (OpenAI, Claude, and Kimi) with equal weight within its environment, level, generation, and scaffold. Each family score uses three tasks with five attempts per task. The level comparison uses the reported estimates for each metric.
+- Wet lab and Retrosynthesis compare Levels 2 and 3. The other seven environments compare Levels 1 and 2. Levels use different tasks, so the figure describes performance gaps between the two task sets. It shows point estimates without uncertainty intervals.
+
+**Benchmark performance by model and scaffold across CORRAL experiments.**
+
+Each row shows the environments, trials, Pass@1, Pass@5, and Pass⁵ for one model and scaffold combination within an experiment. The figure covers 38 entries across the same seven cohorts as the coverage, runtime, and cost figure. [Figure](outputs/v2_model_generations_experiment_performance.png)
+
+Technical notes
+
+- Each environment × run × task group supplies one success fraction `p` from its recorded attempts. The table averages `p`, `1 − (1 − p)^5`, and `p^5` across those groups with equal weight within each row. The last two metrics estimate at least one success and all five successes, respectively. Trial counts include failed attempts.
+- Corral-Full uses the October snapshot and Corral-Mini uses the Mini v2 benchmark. The supplementary Corral-Mini Opus 5.5 AI Scientist row covers AFM only. The two benchmarks each include their own records, including the 20 reused Stargazer executions. The five intervention groups use their recorded trials. Task mixes and environment coverage vary across rows, so the table is descriptive and cannot isolate an intervention effect. The table reports no uncertainty intervals.
+
+**Pass@5 with and without the evidence-link requirement across model releases.**
+
+The Native coding and ReAct panels each show two release frontiers. Filled circles mark new records for Pass@5, the estimated probability of at least one successful attempt in five. Open circles mark new records for the probability of at least one attempt in five that both passes and has a detected evidence link. Solid gray segments connect successive records at their release dates. Vertical bars show ±1 sample standard deviation across the eight environment scores. [Figure](outputs/v2_model_generations_submission_evidence_by_release.png) · [Trial data](outputs/v2_model_generations_submission_evidence_by_release.csv)
+
+Technical notes
+
+- Each metric maintains a separate frontier and can choose a different model. A later release must strictly improve on the previous record to join its frontier.
+- The two-column figure uses the Lama Aesthetics publication style and a custom family palette. [Lama Aesthetics](https://github.com/lamalab-org/lama-aesthetics)
+- The figure uses the same 240 assignments for every model and scaffold combination, covering eight Corral-Mini environments including AFM. Each assignment is one attempt, and equal task and trial counts give each environment and level equal weight. The December 8 revised export has no Stargazer graphs for ReAct or the native coding scaffolds. AI Scientist component graphs and Denario are outside this comparison. [Annotation export](https://huggingface.co/datasets/MrtinoRG/corral-annotations/tree/cdcde80e2f10fb89f9766eaceddd27d9f1da67f8/corral-mini/20261208-reannotated)
+- An evidence link is a quote-verified path from task-given or tool-observed evidence through `informs` or `submitted_as` edges to an individual claim at the last recorded `submit_answer`. Where the graph stops at an earlier submission, the final submission stays unassessed. A detected path measures traceability. Domain assessment is required to determine whether the evidence is adequate, resolves contradictions, and supports all parts of an answer. The score therefore differs from the case-specific evidence distributions in the Replay examples. [Replay PR](https://github.com/lamalab-org/corral-replay/pull/2)
+- Both metrics use the benchmark's per-task estimator, `1 − (1 − k/5)^5`, where `k` counts all passing trials for Pass@5 and counts passing trials with a detected link for evidence-linked Pass@5. The environment score averages its six tasks, with three from each level. The plotted point averages the eight environment scores, and the bars use the sample standard deviation of those same scores, in percentage points. Bars show between-environment variation and extend to their full endpoints, which can fall outside 0–100%. Unassessed trials stay in the denominator and receive no evidence-link credit, so the evidence-linked curve is conservative with respect to missing assessments.
+- Of 4,320 plotted assignments, 1,235 have a detected link and 135 are classified with no detected link. Among the 1,496 benchmark passes, 589 have a detected link, 53 are classified with no detected link, and 854 remain unassessed. Seven AFM assignments have no graph in the revised export.
+- The trial data includes unique linked evidence node counts from all sources, from tool observations, and from tool observations with a quote-verified `observes` edge from an annotated test. Dividing either observation count by the total linked evidence count gives its share for trials with a detected path. These provenance shares do not measure scientific adequacy or the evidential probability of the submitted answer.
+
+**Pass@5 with and without the evidence-link requirement, averaged across scaffolds.**
+
+One panel shows the two release frontiers after giving Native coding and ReAct equal weight. A second version shows all three model releases in each family, with lines connecting successive records within that family. For each model and metric, both figures average the scaffold scores within each of the eight environments, then average those environment scores. The figures show point estimates and use the same assignments and revised annotation export as the two-panel figure. [Combined panel](outputs/v2_model_generations_submission_evidence_by_release_scaffold_average.png) · [Single-column PNG](outputs/v2_model_generations_submission_evidence_by_release_scaffold_average_single_column.png) · [Single-column PDF](outputs/v2_model_generations_submission_evidence_by_release_scaffold_average_single_column.pdf) · [Family panels](outputs/v2_model_generations_submission_evidence_by_release_scaffold_average_by_family.png)
+
+**Pass⁵ with and without the evidence-link requirement across model releases.**
+
+Filled circles mark new records for the estimated probability that all five attempts pass. Open circles mark new records for the estimated probability that all five attempts both pass and have a detected evidence link. The Native coding and ReAct panels use the same Corral-Mini assignments and release dates as the Pass@5 frontiers. [Figure](outputs/v2_model_generations_submission_evidence_by_release_pass_pow_5.png) · [Trial data](outputs/v2_model_generations_submission_evidence_by_release.csv)
+
+Technical notes
+
+- Each task's score is `(k/5)^5`, where `k` counts all passing trials for Pass⁵ and passing trials with a detected link for evidence-linked Pass⁵. The task scores are averaged within environments, then across the eight environments. Unassessed trials stay in the denominator and receive no evidence-link credit. The figure shows point estimates without standard-deviation bars.
+
+**Corral-Mini performance by model, scaffold, and environment.**
+
+The two tables show estimated probabilities of at least one success in five (Pass@5) and success on all five attempts (Pass⁵). The tables use the same row order, environment order, and 0–100% color scale. Dashes mark combinations without runs in an environment. [Pass@5](outputs/v2_model_generations_pass_at_5_performance_table.png) · [Pass⁵](outputs/v2_model_generations_pass_pow_5_performance_table.png)
+
+Technical notes
+
+- The tables cover 20 model–scaffold combinations and all nine Corral-Mini environments. They omit the AFM-only Opus 5.5 AI Scientist row. The Opus 4.7 AI Scientist row covers nine environments, and the Opus 4.7 Denario row covers eight.
+- Each cell averages the two reported level scores equally and displays the percentage to one decimal place. The source metrics are `pass_at_k` and `pass_hat_k` at k = 5. The tables show no standard deviations or uncertainty intervals.
+
+**Pass@5 and Pass⁵ relative to each environment’s mean.**
+
+Each marker shows how many percentage points a model and scaffold combination scored above or below the mean of the displayed systems in that environment. Colored vertical lines span the lowest and highest scaffold scores for each model in an environment. Both panels use the same vertical scale and a gray zero line. [Figure](outputs/v2_model_generations_scaffold_score_dots_relative_to_mean.png)
+
+Technical notes
+
+- Each score is the arithmetic mean across the two Corral-Mini levels. Each panel subtracts the arithmetic mean of the displayed systems separately for each environment. AFM has seven systems because Denario has no run there. The other environments have eight. No standard deviations or uncertainty intervals are shown.
+- The ranges group scores by the model used for the run, so Opus 4.7 has its own range wherever it was used. The range line is centered horizontally among that model’s markers.
+
+**CORRAL Mini v2 run coverage and estimated token cost.**
+
+The figure covers 358 runs and 5,370 trials across nine models, six agents, and nine environments. Each cell shows the estimated token cost for one model and agent pair in one environment. Color encodes the same cost on a logarithmic scale. Estimated token cost across the included runs is $18,168. Dashes indicate pairs without a run in that environment. [Figure](outputs/v2_model_generations_run_coverage_cost.png)
+
+Technical notes
+
+- Each cell sums costs across all included trials at both task levels. The bars on the right sum across environments, and the figures below the matrix sum across model and agent pairs. Labels are rounded to the nearest dollar after aggregation.
+- The estimate multiplies each run's reported input and output token totals by the corresponding uncached reference API rates. GPT-5.6 Sol uses its run-period promotional rate. Kimi K2 0905 uses Novita's list rate, K2.5 uses the common Novita and Amazon Bedrock list rate before any routing discounts, and K3.1 Pro uses Modal's OpenRouter rate. [Reference rates and sources](data/model_token_prices.csv)
+- The estimate excludes cache adjustments, long-context surcharges, subscriptions, and infrastructure. The figure omits the two AFM-only Opus 5.5 AI Scientist runs and covers the Mini v2 benchmark cohort. The cells report sums, with no means, standard deviations, or uncertainty intervals.
+- A read-only Langfuse check on 2026-12-04 retrieved two complete traces per model and agent pair. Positive costs appeared in 10 of 40 traces. The 24 Claude Code, Codex, and OpenHands traces had no reported usage or cost in the observation usage fields. Six ReAct Kimi traces had usage with no positive cost. Some costed traces reported different token totals from the trial indexes, including both sampled Denario traces. These gaps limit calibration against Langfuse, which can record ingested or inferred cost. [Langfuse cost-tracking documentation](https://langfuse.com/docs/observability/features/token-and-cost-tracking)
+
+**Coverage, token usage, runtime, estimated API cost, and interactions across CORRAL experiments.**
+
+The three tables compare Corral-Full, Corral-Mini, the three evaluation-awareness and guardrail ablation arms, and both Epistemic Agent feedback conditions. The bars show total trial time and estimated API cost on separate linear scales. The last table reports agent and environment coverage and interaction totals for each experiment. [Figure](outputs/v2_model_generations_experiment_coverage_runtime_cost.png)
+
+Technical notes
+
+- Runs are saved benchmark reports. Trials are individual task attempts. Scaffolds count distinct agent implementations, and pairs count distinct primary model and scaffold combinations within each experiment. Corral-Full uses the October snapshot at `d2882940c`. Corral-Mini uses the Mini v2 benchmark and includes the two supplementary AFM AI Scientist runs.
+- Corral-Full and Corral-Mini share 20 Stargazer executions. Each row describes its own cohort and the figure reports no pooled total. The three awareness and guardrail rows count their own trials. Their matched baseline is part of Corral-Mini. The Epistemic feedback row uses saved reports, including the checkpoint continuation for the replaced Retrosynthesis trial.
+- Input and output tokens are the reported totals. Total trial time sums recorded durations across attempts, including failed attempts. Parallel trials contribute separately. Mean trial time is the arithmetic mean across attempts. Cost per trial and cost per trial hour divide total estimated cost by the trial count and summed trial hours, respectively. The figure reports no standard deviations or confidence intervals.
+- Cost uses the recorded primary model's uncached API reference rate. Cache reads and writes, provider surcharges, subscriptions, infrastructure, and separately metered auxiliary models are outside the estimate. The reports lack a consistent cache-read breakdown across experiments. [Reference rates and sources](data/model_token_prices.csv)
+- Agent × environment combinations count distinct pairs with at least one trial. Tool calls, LLM calls, and recorded steps use the definitions below. The third table uses each cohort's own records, including the 20 reused Stargazer trials in both benchmark rows.
+
+**Recorded agent activity and trial hours by environment.**
+
+The four panels show total reported tool calls, LLM calls, recorded interaction steps, and trial hours for each agent and environment across Corral-Full, Corral-Mini, and the ablation cohorts. Darker cells indicate larger totals within each panel. Dashes indicate no trials. [Figure](outputs/v2_model_generations_agent_environment_activity.png) · [Exact values](outputs/v2_model_generations_agent_environment_activity.csv)
+
+Technical notes
+
+- The table covers 13,500 unique executions, including failed attempts. For the 20 Stargazer trials shared by Corral-Full and Corral-Mini, it uses the Mini v2 record.
+- Tool and LLM calls use the per-trial usage counters. LLM calls count model requests where available and SDK-reported turns for native coding agents. The CSV includes the number of trials missing each usage counter.
+- A recorded step is a structured assistant tool invocation or a nonempty assistant message without a tool call. AI Scientist's separately logged internal tools are also counted, with duplicate untimed calls removed. This measures transcript activity. Reported `agent_steps` counts whole agent outcomes and cannot serve as a shared iteration count.
+- Trial hours sum recorded wall-clock durations, including concurrent trials separately. Several archived ReAct records report individual durations of 44–94 hours and lack message timestamps that could independently verify those durations. The reports provide no common measure of CPU consumption. The figure uses an independent log color scale in each panel and rounds labels for display.
