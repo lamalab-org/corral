@@ -170,14 +170,24 @@ class Checkpoint:
         for name, fingerprint in labels["labels"].items():
             label = self.artifact(batch, labels, "labels", fingerprint)
             explanation = ""
+            support = label.get("support") or []
             if name in evidence_keys:
                 evidence = self.artifact(
                     batch, evidence_receipt, "evidence", evidence_keys[name]
                 )
                 explanation = evidence.get("explanation", "")
-            checks.append(
-                {"name": name, "status": label["status"], "explanation": explanation}
-            )
+                support = evidence.get("evidence") or support
+            check = {
+                "name": name,
+                "status": label["status"],
+                "explanation": explanation,
+            }
+            # Check and graph transcripts can differ. Carry the quoted text so
+            # the reader can verify it against the conversation on display.
+            quotes = [s for s in support if isinstance(s, dict) and s.get("quote")]
+            if quotes:
+                check["support"] = quotes
+            checks.append(check)
 
         nodes, edges, graph_messages, motifs = None, [], None, {}
         if graph_receipt:

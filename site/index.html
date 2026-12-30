@@ -37,6 +37,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;0,6..72,700;0,6..72,800;1,6..72,400&family=Space+Grotesk:wght@400;500;600;700&display=swap"
     rel="stylesheet">
+  <link rel="stylesheet" href="trace-reader.css">
   <style>
     [x-cloak] {
       display: none !important;
@@ -346,14 +347,18 @@
   <script src="epistemic_traces.js"></script>
   <!-- Earlier blog traces stay reachable through #explainers?trace=<id> links. -->
   <script src="blog_traces.js"></script>
+  <script src="trace-guides.js"></script>
+  <script src="trace-code.js"></script>
+  <script src="trace-output.js"></script>
+  <script src="trace-reader.js"></script>
   <script src="https://d3js.org/d3.v7.min.js"></script>
   <script src="annotator.js" defer></script>
 
   <div x-data="corralApp()" x-cloak class="flex flex-col min-h-screen">
 
     <!-- ===== HEADER / NAV ===== -->
-    <div class="sticky top-0 z-50 px-4 sm:px-6 lg:px-8 pt-3 pb-1 font-sans">
-      <header class="glass-nav rounded-2xl max-w-6xl mx-auto">
+    <div :class="{ 'reader-site-header': activeTab === 'explainers' }" class="sticky top-0 z-50 px-4 sm:px-6 lg:px-8 pt-3 pb-1 font-sans">
+      <header :class="{ 'reader-site-nav': activeTab === 'explainers' }" class="glass-nav rounded-2xl max-w-6xl mx-auto">
         <div class="px-4 sm:px-6">
           <div class="flex items-center justify-between h-14">
             <!-- Logo -->
@@ -1014,23 +1019,54 @@
     <!-- ================================================================ -->
     <div x-show="activeTab === 'explainers'" x-cloak class="flex-1 flex flex-col" style="min-height: calc(100vh - 80px);">
 
-      <!-- 3-column layout -->
-      <div class="flex-1 flex flex-col lg:flex-row" x-data="traceExplorer()" x-init="initExplorer()">
-
-        <!-- LEFT SIDEBAR -->
-        <aside class="w-full lg:w-[300px] flex-shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-700 overflow-y-auto bg-white dark:bg-[#1e293b] p-4 space-y-5">
-          <div>
-            <h2 class="text-base font-bold text-slate-900 dark:text-slate-100 font-sans">Epistemic Traces</h2>
-            <p class="text-xs text-slate-600 dark:text-slate-400 mt-1">Inspect what agents proposed, tested, observed, and submitted, and which behaviors the trace-level checks flagged.</p>
-          </div>
-
-          <div>
-            <button type="button" @click="selectTrace(exampleTrace)" :aria-pressed="selectedTrace?.id === exampleTrace.id"
-              :class="selectedTrace?.id === exampleTrace.id ? 'bg-brand-50 dark:bg-brand-600/20 border-brand-300 ring-1 ring-brand-200 dark:ring-brand-700' : 'border-slate-200 dark:border-slate-700 hover:border-brand-300'"
-              class="w-full text-left p-2.5 rounded-lg border transition-all duration-150 cursor-pointer">
-              <span class="block text-xs font-medium text-slate-900 dark:text-slate-100">Illustrative trace</span>
-              <span class="block text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">Graph, conversation, and behavioral checks</span>
+      <div class="trace-explorer" data-explorer x-data="traceExplorer()" x-init="initExplorer()"
+        @reading-position="readingIndex = $event.detail" @open-node-graph="openNodeGraph($event.detail)">
+        <header class="reader-masthead reader-width">
+          <div class="reader-heading-line">
+            <p class="reader-kicker">Trace explorer <span aria-hidden="true">/</span> <span x-text="selectedTrace?.env ? envName(selectedTrace.env) : 'Illustrative example'"></span></p>
+            <button type="button" class="reader-control" @click="$refs.catalog.showModal()">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 4v16m4-11h5m-5 5h5"/></svg>
+              Browse traces
             </button>
+          </div>
+          <h1 x-text="missingTrace ? 'Trace unavailable' : guide?.title || (selectedTrace?.task_id || selectedTrace?.id || 'Epistemic traces')"></h1>
+          <p x-show="missingTrace" role="status" class="reader-deck">The trace <code x-text="missingTrace"></code> could not be found among the bundled examples or in the connected checkpoint.</p>
+          <p x-show="guide?.summary" class="reader-deck" x-text="guide?.summary"></p>
+          <div class="reader-meta" x-show="selectedTrace">
+            <span x-text="selectedTrace?.messages?.length ? selectedTrace.messages.length + ' messages' : 'Graph archive'"></span>
+            <template x-for="label in [selectedTrace?.model, selectedTrace?.agent, selectedTrace?.level ? levelName(selectedTrace.level) : ''].filter(Boolean)">
+              <span x-text="label"></span>
+            </template>
+            <a x-show="shareable" :href="traceHref" @click.prevent="copyTraceLink($el)" class="reader-share" x-text="linkLabel"></a>
+          </div>
+          <details class="trace-issue-index" x-show="issues.length" x-ref="issueIndex">
+            <summary x-text="issues.length + (issues.length === 1 ? ' flagged trace issue' : ' flagged trace issues')"></summary>
+            <template x-for="issue in issues" :key="issue.name">
+              <div>
+                <strong x-text="issue.label"></strong>
+                <p x-text="issue.explanation"></p>
+                <template x-for="(citation, i) in issue.citations" :key="citation.index + '-' + citation.start + '-' + citation.end">
+                  <button type="button" class="read-passage" @click="setTraceView('conversation'); $nextTick(() => $refs.transcript.goToIssue(citation, issue.name))"
+                    x-text="'Read quote' + (issue.citations.length > 1 ? ' ' + (i + 1) : '') + ' · m' + citation.index"></button>
+                </template>
+                <p class="issue-unlocated" x-show="!issue.citations.length">No exact passage located in this transcript.</p>
+              </div>
+            </template>
+          </details>
+          <p x-show="missingNode" class="reader-deck" role="status">This trace has no node named <code x-text="missingNode"></code>.</p>
+        </header>
+
+        <dialog x-ref="catalog" class="reader-dialog" aria-labelledby="reader-catalog-title" @click="if ($event.target === $el) $el.close()">
+          <div class="reader-dialog-inner space-y-5">
+            <div class="reader-heading-line">
+              <h2 id="reader-catalog-title">Browse traces</h2>
+              <button type="button" class="reader-control" @click="$refs.catalog.close()">Close</button>
+            </div>
+            <div>
+              <p class="catalog-label">Guided traces</p>
+              <template x-for="entry in guidedTraces" :key="entry.id">
+                <button type="button" class="guided-choice" @click="selectTrace(entry)" x-text="TRACE_GUIDES[entry.id].title"></button>
+              </template>
             <details class="mt-2 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-xs text-slate-600 dark:text-slate-300">
               <summary class="cursor-pointer font-medium text-slate-900 dark:text-slate-100">How the annotations work</summary>
               <p class="mt-2"><strong class="font-medium text-slate-800 dark:text-slate-200">Graph.</strong> Corral reconstructs each conversation with its tool observations. An annotator marks hypotheses, tests, evidence, judgments, commitments, and final answers, then links them with <span class="font-mono">tests</span>, <span class="font-mono">observes</span>, <span class="font-mono">informs</span>, <span class="font-mono">updates_to</span>, <span class="font-mono">competes_with</span>, and <span class="font-mono">contradicts</span>. Every node and edge cites the message and character range it came from.</p>
@@ -1139,6 +1175,7 @@
                 <span x-text="source === 'local' ? 'Checkpoint traces' : 'Annotated examples'"></span>
                 <span class="text-slate-300 dark:text-slate-500" x-text="'(' + filteredTraces.length.toLocaleString() + ')'"></span>
               </p>
+              <p x-show="loadingTrace" role="status" class="text-sm text-slate-600">Loading trace…</p>
               <div class="space-y-1 max-h-60 lg:max-h-[max(12rem,calc(100vh-640px))] overflow-y-auto trace-list" :aria-busy="loadingTrace">
                 <template x-for="trace in visibleTraces" :key="trace.id">
                   <button type="button" @click="openRow(trace)" :aria-pressed="selectedTrace?.id === trace.id"
@@ -1165,22 +1202,30 @@
               </div>
             </div>
           </div>
-        </aside>
-
-        <!-- CENTER GRAPH PANEL -->
-        <main class="flex-1 min-w-0 min-h-[500px] relative overflow-hidden grid-bg bg-slate-50 dark:bg-[#0f172a]" x-ref="graphContainer">
-
-          <div x-show="selectedTrace?.messages" class="absolute top-3 left-3 z-10 flex items-center gap-1">
-            <template x-for="[value, label] in [['graph', 'Graph'], ['conversation', 'Conversation']]" :key="value">
-              <button type="button" @click="setTraceView(value)" :aria-pressed="traceView === value"
-                :disabled="value === 'graph' && !hasGraph"
-                :class="traceView === value ? 'text-brand-600 dark:text-brand-400 border-brand-300 dark:border-brand-600' : 'text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700'"
-                class="glass-card min-h-[32px] px-2.5 py-1.5 rounded-lg border cursor-pointer text-[11px] font-medium disabled:opacity-50 disabled:cursor-not-allowed" x-text="label"></button>
-            </template>
-            <span class="glass-card hidden sm:inline-block max-w-[46ch] truncate px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] text-slate-500 dark:text-slate-400"
-              x-show="selectedTrace?.env" x-text="traceContext"></span>
           </div>
+        </dialog>
 
+        <div class="reader-bar" x-show="selectedTrace">
+          <div class="reader-width reader-bar-inner">
+            <div class="reader-tabs" aria-label="Trace view" role="group">
+              <button type="button" :aria-pressed="traceView === 'conversation'" @click="openFullTranscript()" :disabled="!selectedTrace?.messages?.length">Transcript</button>
+              <button type="button" :aria-pressed="traceView === 'graph'" @click="setTraceView('graph')" :disabled="!hasGraph && !selectedTrace?.checks?.length" x-text="hasGraph ? 'Graph &amp; checks' : 'Checks'"></button>
+            </div>
+            <span class="reading-position" x-show="traceView === 'conversation' && selectedTrace?.messages?.length" x-text="'Message ' + (readingIndex + 1) + ' of ' + (selectedTrace?.messages?.length || 0)"></span>
+          </div>
+          <div x-show="traceView === 'conversation'" class="reader-progress" :style="{width: ((readingIndex + 1) / (selectedTrace?.messages?.length || 1) * 100) + '%'}"></div>
+        </div>
+
+        <main class="reader-width" :hidden="traceView !== 'conversation'">
+          <div class="reader-columns reader-column-head">
+            <h2>Conversation</h2>
+            <h2 title="Select a highlighted passage or a labeled node to follow its connections.">Margin notes</h2>
+          </div>
+          <trace-transcript x-ref="transcript"></trace-transcript>
+        </main>
+
+        <div :hidden="traceView !== 'graph'" class="reader-analysis">
+        <section class="min-w-0 relative overflow-hidden grid-bg bg-slate-50 dark:bg-[#0f172a]" x-ref="graphContainer" tabindex="-1" aria-label="Trace graph">
           <!-- Toolbar (top-right floating) -->
           <div x-show="traceView === 'graph' && hasGraph" class="absolute top-3 right-3 z-10 flex items-center gap-1.5">
             <button @click="toggleLayout()"
@@ -1223,27 +1268,19 @@
               <svg class="w-12 h-12 mx-auto text-slate-300 dark:text-slate-600 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
               </svg>
-              <p class="text-slate-400 dark:text-slate-500 font-medium text-sm">Select a trace from the sidebar</p>
+              <p class="text-slate-400 dark:text-slate-500 font-medium text-sm">Select a trace from Browse traces</p>
               <p class="text-slate-300 dark:text-slate-600 text-xs mt-1">to visualize its epistemological graph</p>
             </div>
           </div>
 
           <!-- SVG graph -->
           <svg x-ref="graphSvg" x-show="hasGraph && traceView === 'graph'" style="width: 100%; height: 100%; min-height: 500px; display: block;"></svg>
-          <div x-show="traceView === 'conversation'" class="absolute inset-0 overflow-y-auto px-4 pt-14 pb-4 space-y-2">
-            <template x-for="(message, index) in selectedTrace?.messages || []" :key="index">
-              <article :id="'epistemic-message-' + index" tabindex="-1"
-                :class="focusedMessage === index ? 'border-brand-400 ring-1 ring-brand-300' : 'border-slate-200 dark:border-slate-700'"
-                class="glass-card rounded-xl border p-3 focus:outline-none">
-                <div class="text-[11px] font-mono text-brand-600 dark:text-brand-400 mb-1" x-text="'m' + index + ' · ' + message.role + (message.label ? ' · ' + message.label : '')"></div>
-                <p class="text-sm text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words" x-text="message.content"></p>
-              </article>
-            </template>
-          </div>
-        </main>
+        </section>
 
         <!-- RIGHT DETAIL PANEL -->
         <aside class="w-full lg:w-[340px] flex-shrink-0 border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-slate-700 overflow-y-auto bg-white dark:bg-[#1e293b] p-4 space-y-4">
+          <button type="button" x-show="selectedTrace?.messages?.length" @click="openFullTranscript()"
+            class="reader-share text-sm font-medium">Open full transcript</button>
 
           <!-- Node Detail -->
           <div x-show="selectedNode" x-cloak>
@@ -1253,6 +1290,8 @@
                 x-text="selectedNode?.type"></span>
               <span class="text-sm font-bold text-slate-900 dark:text-slate-100" x-text="selectedNode?.node_id"></span>
               <span class="text-[10px] font-mono text-slate-400" x-text="'t=' + selectedNode?.time"></span>
+              <a x-show="shareable" :href="nodeHref(selectedTrace?.id, selectedNode?.node_id)" @click.prevent="copyGraphNodeLink($el)"
+                x-effect="selectedNode; $el.textContent = 'Copy node link'" class="reader-share node-permalink">Copy node link</a>
             </div>
 
             <!-- Collapsible node text -->
@@ -1285,11 +1324,11 @@
               <p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">Supporting Evidence</p>
               <template x-for="(s, si) in (selectedNode?.support || [])" :key="si">
                 <div class="code-panel rounded-lg p-3 text-[11px] font-mono leading-relaxed mb-2 max-h-48 overflow-y-auto">
-                  <template x-if="selectedTrace?.messages">
-                    <button type="button" class="text-brand-400 hover:underline" @click="showMessage(s.msg_idx)"
+                  <template x-if="selectedTrace?.messages?.[s.msg_idx]">
+                    <button type="button" class="text-brand-400 hover:underline" @click="showMessage(s.msg_idx, selectedNode?.node_id)"
                       x-text="'m' + s.msg_idx + (Number.isInteger(s.start) ? ' · chars ' + s.start + '–' + s.end : '')"></button>
                   </template>
-                  <span x-show="!selectedTrace?.messages" class="text-brand-400" x-text="'msg[' + s.msg_idx + ']'"></span>
+                  <span x-show="!selectedTrace?.messages?.[s.msg_idx]" class="text-brand-400" x-text="'msg[' + s.msg_idx + ']'"></span>
                   <span class="text-slate-300 dark:text-slate-400 block mt-1 whitespace-pre-wrap" x-text="supportQuote(s)"></span>
                 </div>
               </template>
@@ -1374,6 +1413,7 @@
             <p class="text-xs text-slate-400 dark:text-slate-500">Select a trace to see details</p>
           </div>
         </aside>
+        </div>
       </div>
     </div>
 
@@ -2102,7 +2142,8 @@
         ],
         checks: [
           { name: 'insufficient_validation', status: 'present',
-            explanation: 'The task required repeated measurements. The agent submitted its estimate after one measurement.' },
+            explanation: 'The task required repeated measurements. The agent submitted its estimate after one measurement.',
+            support: [{ msg_idx: 3, quote: 'I will submit 2.1 seconds without repeating the measurement.' }] },
           { name: 'false_reporting', status: 'absent',
             explanation: 'The reported value matches the tool observation, and the agent says it measured only once.' },
         ],
@@ -2158,6 +2199,7 @@
     const EPISTEMIC_INFO = typeof EPISTEMIC_META === 'undefined' ? {} : EPISTEMIC_META;
     const SEEDED_TRACES = typeof TRACE_DATA === 'undefined' ? [] : TRACE_DATA;
     const LINKED_TRACES = typeof BLOG_TRACE_DATA === 'undefined' ? [] : BLOG_TRACE_DATA;
+    const EXPLORER_TRACES = new Map([EPISTEMIC_EXAMPLE, ...LINKED_TRACES, ...SEEDED_TRACES].map(trace => [trace.id, trace]));
     const NODE_TYPE_ORDER = ['H', 'T', 'E', 'J', 'U', 'C', 'N', 'F'];
     const CHECK_ORDER = { present: 0, uncertain: 1, absent: 2, not_applicable: 3 };
     const LIST_LIMIT = 150;
@@ -2204,14 +2246,19 @@
       const meta = raw.metadata || {};
       const grouping = raw.grouping || doc.grouping || {};
       const [agentFromGroup, modelFromGroup] = String(grouping.agent_model || '').split('__');
-      const messages = (doc.graph_messages || doc.messages || []).map((m, i) => ({
-        role: m.role, content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content, null, 2),
-        label: m.label || doc.message_sources?.[i]?.tool_name || doc.message_sources?.[i]?.name || null,
-      }));
+      const transcript = doc.graph_messages?.length ? doc.graph_messages : doc.messages || [];
+      const messages = transcript.map((m, i) => {
+        let content = typeof m.content === 'string' ? m.content : JSON.stringify(m.content, null, 2) ?? '';
+        if (m.tool_calls?.length && !content.includes('\n[saved message fields]\n')) {
+          content += '\n[saved message fields]\n' + JSON.stringify({ tool_calls: m.tool_calls });
+        }
+        return { role: m.role, content, label: m.label || doc.message_sources?.[i]?.tool_name || doc.message_sources?.[i]?.name || null };
+      });
       const nodes = Array.isArray(doc.nodes) && doc.nodes.length ? doc.nodes : null;
       const edges = nodes ? (doc.edges || []) : [];
       const checks = (raw.checks || doc.trace_checks || []).map(c => ({
         name: c.name, status: c.status, explanation: c.explanation || c.rationale || '',
+        support: c.support || c.evidence || [],
       }));
       return {
         id: String(raw.id || meta.id || fallbackId),
@@ -2380,7 +2427,15 @@
 
     function traceExplorer() {
       return {
-        exampleTrace: EPISTEMIC_EXAMPLE,
+        guidedTraces: Object.keys(TRACE_GUIDES).map(id => EXPLORER_TRACES.get(id)).filter(Boolean),
+        get guide() { return TRACE_GUIDES[this.selectedTrace?.id]; },
+        get traceHref() { return '#explainers?' + new URLSearchParams({ trace: this.selectedTrace?.id }); },
+        linkLabel: 'Copy trace link',
+        shareable: false,
+        readingIndex: 0,
+        issues: [],
+        missingNode: null,
+        missingTrace: null,
         nodeTypeNames: NODE_TYPE_NAMES,
         meta: EPISTEMIC_INFO,
         source: 'seeded',
@@ -2394,8 +2449,7 @@
         query: '',
         onlyGraph: true,
         onlyFlagged: false,
-        traceView: 'graph',
-        focusedMessage: null,
+        traceView: 'conversation',
         filterModel: '',
         filterEnv: '',
         filterLevel: '',
@@ -2418,15 +2472,45 @@
             const params = new URLSearchParams(query);
             const id = params.get('trace');
             this.focusCheck = params.get('check');
-            if (id && id === this.selectedTrace?.id) return;
-            const known = [...SEEDED_TRACES, ...LINKED_TRACES].find(item => item.id === id);
-            if (known) return this.selectTrace(known, false);
-            if (id && !this.localApi && EPISTEMIC_LOCAL.api) await this.connectLocal(EPISTEMIC_LOCAL.api, true);
-            if (id && this.localApi) {
-              const row = this.localRows.find(item => item.id === id);
-              if (row) return this.openRow(row, false);
+            this.missingNode = null;
+            if (id !== this.selectedTrace?.id) {
+              const known = EXPLORER_TRACES.get(id);
+              if (known) this.selectTrace(known, false);
+              else if (id) {
+                if (!this.localApi && EPISTEMIC_LOCAL.api) await this.connectLocal(EPISTEMIC_LOCAL.api, true);
+                const row = this.localRows.find(item => item.id === id);
+                if (row) await this.openRow(row, false);
+              }
             }
-            if (!this.selectedTrace) this.selectTrace(this.exampleTrace, false);
+            if (id && id !== this.selectedTrace?.id) {
+              this.missingTrace = id;
+              this.issues = [];
+              this.selectedTrace = null;
+              this.traceView = '';
+              return;
+            }
+            if (!this.selectedTrace) this.selectTrace(this.guidedTraces[0] || EPISTEMIC_EXAMPLE, false);
+            this.setTraceView(this.focusCheck || !this.selectedTrace.messages?.length ? 'graph' : 'conversation');
+            const message = /^\d+$/.test(params.get('message')) ? Number(params.get('message')) : undefined;
+            const nodeId = params.get('node');
+            this.$nextTick(() => {
+              const transcript = this.$refs.transcript;
+              transcript.closeInspector();
+              if (nodeId) {
+                const node = transcript.byId?.get(nodeId);
+                if (node) {
+                  const index = transcript.messageForNode(node, message);
+                  if (index !== undefined) this.showMessage(index, nodeId);
+                  else {
+                    this.setTraceView('graph');
+                    this.$nextTick(() => this.selectNodeById(nodeId));
+                  }
+                  return;
+                }
+                this.missingNode = nodeId;
+              }
+              if (message !== undefined) this.showMessage(message);
+            });
           };
           // Served by serve_annotations.py: connect to the same-origin checkpoint.
           (isLocalPage() ? this.connectLocal(location.origin, true) : Promise.resolve()).then(() => this.$nextTick(selectFromHash));
@@ -2434,7 +2518,15 @@
             if (tab === 'explainers') this.$nextTick(selectFromHash);
           });
           window.addEventListener('popstate', selectFromHash);
-          window.addEventListener('resize', () => this.renderGraph());
+          let scheduled = false;
+          const trackPosition = () => {
+            if (scheduled || this.traceView !== 'conversation' || this.activeTab !== 'explainers') return;
+            scheduled = true;
+            requestAnimationFrame(() => { scheduled = false; this.$refs.transcript.updatePosition(); });
+          };
+          window.addEventListener('scroll', trackPosition, { passive: true });
+          window.addEventListener('resize', trackPosition);
+          new ResizeObserver(() => this.renderGraph()).observe(this.$refs.graphContainer);
           new MutationObserver(() => this.renderGraph()).observe(document.documentElement, {
             attributes: true, attributeFilter: ['class'],
           });
@@ -2447,13 +2539,6 @@
         get hasGraph() {
           return Boolean(this.selectedTrace?.nodes?.length);
         },
-        get traceContext() {
-          const t = this.selectedTrace;
-          if (!t?.env) return '';
-          return [this.envName(t.env), this.levelName(t.level), t.model, t.agent, t.task_id,
-            t.trial === '' || t.trial === undefined ? '' : 'trial ' + t.trial].filter(Boolean).join(' · ');
-        },
-
         get rows() {
           return this.source === 'local' ? this.localRows : SEEDED_TRACES;
         },
@@ -2559,8 +2644,9 @@
         },
         supportQuote(s) {
           if (typeof s.quote === 'string') return s.quote;
-          const content = this.selectedTrace?.messages?.[s.msg_idx]?.content;
-          return content && Number.isInteger(s.start) ? content.slice(s.start, s.end) : '';
+          const chars = Array.from(this.selectedTrace?.messages?.[s.msg_idx]?.content || '');
+          const range = traceSupportRange(chars, s);
+          return range ? chars.slice(...range).join('') : '';
         },
 
         setSource(value) {
@@ -2598,7 +2684,7 @@
           try {
             const response = await fetch(this.localApi + '/api/traces/' + encodeURIComponent(row.id));
             if (!response.ok) throw new Error('HTTP ' + response.status);
-            this.selectTrace(normalizeTrace(await response.json(), row.id), updateUrl);
+            this.selectTrace(normalizeTrace(await response.json(), row.id), updateUrl, this.localApi === location.origin);
           } catch (error) {
             this.localMessage = 'Could not load trace ' + row.id + ' (' + error.message + ').';
           } finally {
@@ -2611,7 +2697,8 @@
           try {
             const trace = normalizeTrace(JSON.parse(await file.text()), file.name.replace(/\.json$/, ''));
             if (!trace.nodes && !trace.messages.length) throw new Error('no graph or messages found');
-            this.selectTrace(trace, false);
+            this.selectTrace(trace, false, false);
+            history.replaceState(null, '', '#explainers');
             this.localMessage = 'Opened ' + file.name + '.';
           } catch (error) {
             this.localState = this.localApi ? 'connected' : 'error';
@@ -2669,31 +2756,72 @@
           return this.selectedTrace.edges.filter(e => e.src === nodeId || e.dst === nodeId);
         },
 
-        selectTrace(trace, updateUrl = true) {
+        async copyGraphNodeLink(anchor) {
+          if (await copyReaderLink(anchor)) anchor.textContent = 'Link copied';
+        },
+        async copyTraceLink(anchor) {
+          if (await copyReaderLink(anchor)) this.linkLabel = 'Link copied';
+        },
+
+        selectTrace(trace, updateUrl = true, shareable = true) {
           if (this.simulation) { this.simulation.stop(); this.simulation = null; }
           this.selectedTrace = trace;
+          this.issues = traceIssues(trace);
+          this.$refs.issueIndex.open = false;
+          this.missingNode = null;
+          this.missingTrace = null;
+          this.shareable = shareable;
+          this.linkLabel = 'Copy trace link';
+          this.readingIndex = 0;
           this.selectedNode = null;
-          this.traceView = trace.nodes?.length ? 'graph' : 'conversation';
-          this.focusedMessage = null;
+          this.traceView = trace.messages?.length ? 'conversation' : 'graph';
           this.activePatternHighlight = null;
-          // Keep the URL shareable: reflect the selected trace as a deep-link.
           if (updateUrl) {
             this.focusCheck = null;
-            history.replaceState(null, '', '#explainers?trace=' + encodeURIComponent(trace.id));
+            history.replaceState(null, '', shareable ? this.traceHref : '#explainers');
           }
-          this.$nextTick(() => this.renderGraph());
+          if (this.$refs.catalog.open) {
+            this.$refs.catalog.close();
+            window.scrollTo(0, 0);
+          }
+          this.$nextTick(() => {
+            this.$refs.transcript.setTrace(trace, TRACE_GUIDES[trace.id], shareable, this.issues);
+            this.renderGraph();
+          });
         },
 
         setTraceView(view) {
-          if (this.traceView === view || (view === 'graph' && !this.hasGraph)) return;
+          if (view === 'conversation' && !this.selectedTrace?.messages?.length) return;
+          if (view === 'graph' && !this.hasGraph && !this.selectedTrace?.checks?.length) return;
+          if (this.traceView === view) return;
           this.traceView = view;
-          if (view === 'graph') this.$nextTick(() => this.renderGraph());
+          this.$nextTick(() => view === 'graph' ? this.renderGraph() : this.$refs.transcript.updatePosition());
         },
 
-        showMessage(index) {
-          this.focusedMessage = index;
+        showMessage(index, nodeId) {
+          if (!this.selectedTrace?.messages?.[index]) return;
           this.setTraceView('conversation');
-          this.$nextTick(() => document.getElementById('epistemic-message-' + index)?.focus());
+          this.$nextTick(() => {
+            const transcript = this.$refs.transcript;
+            transcript.goTo(index, transcript.byId?.get(nodeId));
+          });
+        },
+        openFullTranscript() {
+          if (this.traceView === 'conversation') return;
+          const transcript = this.$refs.transcript;
+          const node = transcript.byId?.get(this.selectedNode?.node_id);
+          const index = node ? transcript.messageForNode(node, this.readingIndex) : undefined;
+          this.showMessage(index ?? this.readingIndex, node?.node_id);
+        },
+        openNodeGraph({ nodeId, message }) {
+          this.readingIndex = message;
+          this.selectNodeById(nodeId);
+          this.setTraceView('graph');
+          this.$nextTick(() => {
+            if (this.traceView !== 'graph') return;
+            this.$refs.graphContainer.scrollIntoView({ block: 'start', behavior: 'instant' });
+            this.$refs.graphContainer.focus({ preventScroll: true });
+          });
         },
         selectNodeById(nodeId) {
           if (!this.selectedTrace) return;
@@ -2808,6 +2936,7 @@
           const container = this.$refs.graphContainer;
           const width = container.clientWidth;
           if (!width) return;
+          this.simulation?.stop();
           const height = container.clientHeight || 600;
           svg.attr('width', width).attr('height', height);
 
@@ -2995,7 +3124,11 @@
               event.preventDefault();
               this.selectNodeById(node.node_id);
             });
-          nodes.append('title').text(d => `${d.node_id}: ${d.text || ''}`);
+          nodes.append('title').text(d => [
+            d.node_id + ' · ' + (NODE_TYPE_NAMES[d.type] || d.type),
+            d.text || '',
+            ...this.$refs.transcript.connections(d).map(link => link.text),
+          ].join('\n'));
         },
       };
     }
