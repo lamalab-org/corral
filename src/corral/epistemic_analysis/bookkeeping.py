@@ -85,7 +85,9 @@ _CHECK_RE = re.compile(
 )
 _PREP_RE = re.compile(
     r"(?:^|_)(?:filter|mix_buffer|prepare|setup|init|mkdir|write|create|copy|"
-    r"split|aliquot|clean|reset|save|export)(?:_|$)",
+    r"split|aliquot|clean|reset|save|export|terminate_session|"
+    r"post_execution_transfer|record_plan|record_plan_constraints|"
+    r"record_review|record_status_starter|propose_answer)(?:_|$)",
     re.IGNORECASE,
 )
 _ERROR_TEXT_RE = re.compile(
