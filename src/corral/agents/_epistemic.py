@@ -49,6 +49,8 @@ class EpistemicSupport(BaseAgent):
         epistemic_explanation_config: Mapping[str, Any] | None = None,
         epistemic_graph_config: Mapping[str, Any] | None = None,
         epistemic_profile: str | None = None,
+        epistemic_submission_gate: bool = False,
+        epistemic_submission_reviewer: Literal["llm", "knowline"] = "llm",
         epistemic_tool_output_max_chars: int | None = None,
         epistemic_model: str | None = None,
         epistemic_base_url: str | None = None,
@@ -80,6 +82,14 @@ class EpistemicSupport(BaseAgent):
             raise TypeError("epistemic_static_verifier_schema must be a boolean")
         if not isinstance(epistemic, bool):
             raise TypeError("epistemic must be a boolean")
+        if not isinstance(epistemic_submission_gate, bool):
+            raise TypeError("epistemic_submission_gate must be a boolean")
+        if epistemic_submission_gate and (
+            not epistemic or epistemic_backend != "graph" or annotator is not None
+        ):
+            raise ValueError(
+                "The submission gate requires an epistemic graph agent with its own reviewer"
+            )
         if epistemic_backend not in {"motif", "graph", "direct", "bookkeeper"}:
             raise ValueError(
                 "epistemic_backend must be 'motif', 'graph', 'direct', or 'bookkeeper'"
@@ -203,13 +213,22 @@ class EpistemicSupport(BaseAgent):
                 else BayesianBookkeeperAnnotator(**bookkeeper_options)
             )
         else:
+            backend_options = {}
             local_backend = (
                 GraphAnnotator if epistemic_backend == "graph" else LocalMotifAnnotator
             )
+            if epistemic_submission_gate:
+                from corral.epistemic_analysis.annotators.submission import (
+                    SubmissionReviewer,
+                )
+
+                local_backend = SubmissionReviewer
+                backend_options["reviewer"] = epistemic_submission_reviewer
             self.annotator = (
                 annotator
                 if annotator is not None
                 else local_backend(
+                    **backend_options,
                     provider_config=options,
                     explanation_config=explanations,
                     graph_config=epistemic_graph_config,

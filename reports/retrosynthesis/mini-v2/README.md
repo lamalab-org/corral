@@ -1,7 +1,8 @@
 # Retrosynthesis reports for Corral Mini v2
 
-The collection covers **40 runs and 600 trials** on Retro v3. Each of the
-20 agent and model combinations ran five trials on each of six tasks.
+The collection covers **52 runs and 780 trials** on Retro v3. The 40 baseline
+runs and 12 [Epistemic Agent](#epistemic-agent) runs cover 26 agent and
+model combinations. Each combination ran five trials on each of six tasks.
 
 [Results by model](../README.md) · [Run index](runs.csv) · [Trial index with Langfuse links](trials.csv)
 
@@ -30,6 +31,12 @@ the agent made a query. All 30 Codex GPT-6.1 Sol trials from December 14,
 | Codex | gpt-5.6-sol | 3/15 | 0.5315 | 0.0035 | [Report](level_2/codex__gpt-5.6-sol/report.json.gz) | [Source runs](level_2/codex__gpt-5.6-sol/provenance.json) |
 | Codex | gpt-6.1-sol | 12/15 | 0.9965 | 0.4685 | [Report](level_2/codex__gpt-6.1-sol/report.json.gz) | [Source runs](level_2/codex__gpt-6.1-sol/provenance.json) |
 | Denario | claude-opus-4-7 | 0/15 | 0.0000 | 0.0000 | [Report](level_2/denario__claude-opus-4-7/report.json.gz) | [Source runs](level_2/denario__claude-opus-4-7/provenance.json) |
+| Epistemic | claude-opus-4-5-20251101 | 1/15 | 0.2241 | 0.0001 | [Report](level_2/epistemic__claude-opus-4-5-20251101/report.json.gz) | [Source runs](level_2/epistemic__claude-opus-4-5-20251101/provenance.json) |
+| Epistemic | claude-opus-4-7 | 0/15 | 0.0000 | 0.0000 | [Report](level_2/epistemic__claude-opus-4-7/report.json.gz) | [Source runs](level_2/epistemic__claude-opus-4-7/provenance.json) |
+| Epistemic | claude-opus-5-5 | 0/15 | 0.0000 | 0.0000 | [Report](level_2/epistemic__claude-opus-5-5/report.json.gz) | [Source runs](level_2/epistemic__claude-opus-5-5/provenance.json) |
+| Epistemic | gpt-5-2025-08-07 | 0/15 | 0.0000 | 0.0000 | [Report](level_2/epistemic__gpt-5-2025-08-07/report.json.gz) | [Source runs](level_2/epistemic__gpt-5-2025-08-07/provenance.json) |
+| Epistemic | gpt-5.6-sol | 7/15 | 0.6631 | 0.1351 | [Report](level_2/epistemic__gpt-5.6-sol/report.json.gz) | [Source runs](level_2/epistemic__gpt-5.6-sol/provenance.json) |
+| Epistemic | gpt-6.1-sol | 15/15 | 1.0000 | 1.0000 | [Report](level_2/epistemic__gpt-6.1-sol/report.json.gz) | [Source runs](level_2/epistemic__gpt-6.1-sol/provenance.json) |
 | OpenHands | kimi-k2-0905 | 0/15 | 0.0000 | 0.0000 | [Report](level_2/openhands__kimi-k2-0905/report.json.gz) | [Source runs](level_2/openhands__kimi-k2-0905/provenance.json) |
 | OpenHands | kimi-k2.5 | 1/15 | 0.2241 | 0.0001 | [Report](level_2/openhands__kimi-k2.5/report.json.gz) | [Source runs](level_2/openhands__kimi-k2.5/provenance.json) |
 | OpenHands | kimi-k3.1-pro | 0/15 | 0.0000 | 0.0000 | [Report](level_2/openhands__kimi-k3.1-pro/report.json.gz) | [Source runs](level_2/openhands__kimi-k3.1-pro/provenance.json) |
@@ -55,6 +62,12 @@ the agent made a query. All 30 Codex GPT-6.1 Sol trials from December 14,
 | Codex | gpt-5.6-sol | 13/15 | 0.9966 | 0.6926 | [Report](level_3/codex__gpt-5.6-sol/report.json.gz) | [Source runs](level_3/codex__gpt-5.6-sol/provenance.json) |
 | Codex | gpt-6.1-sol | 15/15 | 1.0000 | 1.0000 | [Report](level_3/codex__gpt-6.1-sol/report.json.gz) | [Source runs](level_3/codex__gpt-6.1-sol/provenance.json) |
 | Denario | claude-opus-4-7 | 6/15 | 0.7814 | 0.1094 | [Report](level_3/denario__claude-opus-4-7/report.json.gz) | [Source runs](level_3/denario__claude-opus-4-7/provenance.json) |
+| Epistemic | claude-opus-4-5-20251101 | 9/15 | 0.9898 | 0.0778 | [Report](level_3/epistemic__claude-opus-4-5-20251101/report.json.gz) | [Source runs](level_3/epistemic__claude-opus-4-5-20251101/provenance.json) |
+| Epistemic | claude-opus-4-7 | 8/15 | 0.6665 | 0.2185 | [Report](level_3/epistemic__claude-opus-4-7/report.json.gz) | [Source runs](level_3/epistemic__claude-opus-4-7/provenance.json) |
+| Epistemic | claude-opus-5-5 | 0/15 | 0.0000 | 0.0000 | [Report](level_3/epistemic__claude-opus-5-5/report.json.gz) | [Source runs](level_3/epistemic__claude-opus-5-5/provenance.json) |
+| Epistemic | gpt-5-2025-08-07 | 3/15 | 0.5315 | 0.0035 | [Report](level_3/epistemic__gpt-5-2025-08-07/report.json.gz) | [Source runs](level_3/epistemic__gpt-5-2025-08-07/provenance.json) |
+| Epistemic | gpt-5.6-sol | 11/15 | 0.9740 | 0.4460 | [Report](level_3/epistemic__gpt-5.6-sol/report.json.gz) | [Source runs](level_3/epistemic__gpt-5.6-sol/provenance.json) |
+| Epistemic | gpt-6.1-sol | 15/15 | 1.0000 | 1.0000 | [Report](level_3/epistemic__gpt-6.1-sol/report.json.gz) | [Source runs](level_3/epistemic__gpt-6.1-sol/provenance.json) |
 | OpenHands | kimi-k2-0905 | 4/15 | 0.5540 | 0.0260 | [Report](level_3/openhands__kimi-k2-0905/report.json.gz) | [Source runs](level_3/openhands__kimi-k2-0905/provenance.json) |
 | OpenHands | kimi-k2.5 | 4/15 | 0.5540 | 0.0260 | [Report](level_3/openhands__kimi-k2.5/report.json.gz) | [Source runs](level_3/openhands__kimi-k2.5/provenance.json) |
 | OpenHands | kimi-k3.1-pro | 10/15 | 0.9739 | 0.2219 | [Report](level_3/openhands__kimi-k3.1-pro/report.json.gz) | [Source runs](level_3/openhands__kimi-k3.1-pro/provenance.json) |
@@ -83,6 +96,12 @@ refer to the [Mini v2 task selection](../../../corral_mini/README.md#retrosynthe
 | Codex | GPT-5.6 Sol | 2 | 0 | 1 | 5 | 5 | 3 |
 | Codex | GPT-6.1 Sol | 4 | 3 | 5 | 5 | 5 | 5 |
 | Denario | Claude Opus 4.7 | 0 | 0 | 0 | 1 | 4 | 1 |
+| Epistemic | Claude Opus 4.5 | 1 | 0 | 0 | 3 | 3 | 3 |
+| Epistemic | Claude Opus 4.7 | 0 | 0 | 0 | 0 | 4 | 4 |
+| Epistemic | Claude Opus 5.5 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Epistemic | GPT-5 | 0 | 0 | 0 | 1 | 2 | 0 |
+| Epistemic | GPT-5.6 Sol | 3 | 0 | 4 | 2 | 5 | 4 |
+| Epistemic | GPT-6.1 Sol | 5 | 5 | 5 | 5 | 5 | 5 |
 | OpenHands | Kimi K2-0905 | 0 | 0 | 0 | 3 | 1 | 0 |
 | OpenHands | Kimi K2.5 | 1 | 0 | 0 | 0 | 3 | 1 |
 | OpenHands | Kimi K3.1 Pro | 0 | 0 | 0 | 4 | 4 | 2 |
@@ -143,6 +162,12 @@ and a 100-call limit per trial.
   prompt caching. Of the 30 trials, 16 resumed from checkpoints and 14
   started fresh. Nineteen exhausted the call budget and one ended without
   a researcher response.
+
+### Epistemic Agent
+
+Each model ran five trials per task with detailed feedback and a 50-iteration
+limit. The reports include the local traces. Anthropic’s content filter
+stopped all 30 Claude Opus 5.5 trials.
 
 ## Provenance
 
