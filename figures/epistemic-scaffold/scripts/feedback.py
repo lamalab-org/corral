@@ -40,17 +40,14 @@ from sources import AGENTS, HERE
 
 # isort: split
 import scientist_baselines as scientists
-from category_panels import HEADING, INK, TITLES, label
+from category_panels import HEADING, INK, MUTED, TITLES, label
 from environment_names import ENVIRONMENTS
-from figure_style import REACT, W, axes, letter, save_svg
+from figure_style import BODY_SIZE, REACT, TEAL_SHADES, W, axes, letter, save_svg
 from matplotlib.colorbar import Colorbar
-from matplotlib.colors import LinearSegmentedColormap, PowerNorm
+from matplotlib.colors import PowerNorm
 from matplotlib.patches import Rectangle
 
 OUTPUT = HERE / "scaffold-and-trial-feedback.svg"
-SHADES = LinearSegmentedColormap.from_list(
-    "variance", ["#f0f5f6", "#b8d7d9", "#75adb3", "#3e808c", "#124a58"]
-)
 VARIANCE_NORM = PowerNorm(gamma=0.5, vmin=0, vmax=20)
 FACTORS = {
     "model": "Model",
@@ -69,10 +66,10 @@ def category_panel(fig, summary, titles):
     ax.set(xlim=(0, 250), ylim=(162, 0))
     ax.set_axis_off()
     edges = np.array([74, 103, 136, 172, 221, 250])
-    label(ax, 2, 150, "Share of total variance", size=6.85)
+    label(ax, 2, 150, "Share of total variance")
     centres = (edges[:-1] + edges[1:]) / 2
     for x, name in zip(centres, FACTORS.values(), strict=True):
-        label(ax, x, 13, name, size=7, ha="center", linespacing=1)
+        label(ax, x, 13, name, ha="center", linespacing=1)
 
     step = draw.HEIGHT / len(CATEGORIES)
     for i, category in enumerate(CATEGORIES):
@@ -80,7 +77,7 @@ def category_panel(fig, summary, titles):
         if i % 2 == 0:
             ax.axhspan(y - step / 2, y + step / 2, fc=draw.BAND, ec="none", zorder=0)
         name = ROW_LABELS[category]
-        label(ax, 2, y, name, size=7.05, **HEADING)
+        label(ax, 2, y, name, **HEADING)
         for j, (factor, heading) in enumerate(FACTORS.items()):
             value = summary.variance[factor][i]
             gid = f"panel-d-{category.lower()}-{factor}"
@@ -91,7 +88,7 @@ def category_panel(fig, summary, titles):
                     (edges[j], y - step / 2),
                     edges[j + 1] - edges[j],
                     step,
-                    fc=SHADES(shade),
+                    fc=TEAL_SHADES(shade),
                     ec="white",
                     lw=1.2,
                     gid=gid,
@@ -103,7 +100,6 @@ def category_panel(fig, summary, titles):
                 y,
                 f"{value:.1f}",
                 ha="center",
-                size=7.15,
                 color="white" if shade > 0.69 else INK,
             )
             source = " ".join(heading.splitlines()).lower()
@@ -119,7 +115,7 @@ def variance_key(fig):
     ax = axes(fig, 339, draw.TOP + 121, 176, 4.5, "panel-d-scale")
     ticks = [0, 1, 5, 10, 15, 20]
     scale = Colorbar(
-        ax, cmap=SHADES, norm=VARIANCE_NORM, orientation="horizontal", ticks=ticks
+        ax, cmap=TEAL_SHADES, norm=VARIANCE_NORM, orientation="horizontal", ticks=ticks
     )
     scale.outline.set_visible(False)
     # Overlap adjacent vector patches to avoid hairline seams in PDF viewers.
@@ -132,8 +128,7 @@ def variance_key(fig):
         length=1.8,
         width=0.45,
         pad=1.8,
-        labelsize=6.5,
-        colors=draw.MUTED,
+        colors=MUTED,
     )
 
 
@@ -152,7 +147,6 @@ def evidence_panel(fig, panels, extra, titles):
             ha="right",
             va="center",
             color=INK,
-            size=7.1,
             **(HEADING if i == draw.MEAN_ROW else {}),
         )
     width = 81
@@ -166,8 +160,8 @@ def evidence_panel(fig, panels, extra, titles):
             xlim=(0, 100), xticks=range(0, 101, 25), ylim=(draw.HEIGHT, 0), yticks=[]
         )
         ax.spines["left"].set_visible(False)
-        ax.tick_params(length=2.2, labelsize=6.7)
-        ax.set_xlabel(f"{measure} (%)", fontsize=7.1)
+        ax.tick_params(length=2.2)
+        ax.set_xlabel(f"{measure} (%)", fontsize=BODY_SIZE)
         # Stop the bands and mean rule at each plot, leaving the gutter blank.
         xmin = (3 - x) / width if scope == "interpreted" else -3 / width
         xmax = 1 + 3 / width
@@ -284,7 +278,7 @@ def submission_panel(fig, top, titles):
         ax.set(xlim=(0, 100), ylim=(2.5, -0.5), yticks=[])
         ticks = range(0, 101, 25)
         ax.set_xticks(ticks, [f"{i}%" for i in ticks])
-        ax.tick_params(length=0, pad=2, colors=draw.MUTED, labelsize=6.5)
+        ax.tick_params(length=0, pad=2, colors=MUTED)
         ax.set_axisbelow(True)
         ax.grid(axis="x", color=draw.GRID, lw=0.5)
         ax.spines[:].set_visible(False)
@@ -298,14 +292,13 @@ def submission_panel(fig, top, titles):
             radius = 100 * z * sqrt(n * (1 - n / total) + z**2 / 4) / (total + z**2)
             lo, hi = max(0, centre - radius), min(100, centre + radius)
             name = "Native coding" if arm == "native" else draw.LABELS[arm]
-            label(labels, x - 56, 6 + 10 * i, name, size=7)
+            label(labels, x - 56, 6 + 10 * i, name)
             label(
                 labels,
                 x + 162,
                 6 + 10 * i,
                 f"{rate:.1f}% ({n}/{total})",
                 ha="center",
-                size=7,
             )
             bar = ax.errorbar(
                 rate,

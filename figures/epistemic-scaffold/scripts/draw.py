@@ -9,11 +9,10 @@ import matplotlib as mpl
 import numpy as np
 import scientist_baselines as scientists
 from category_panels import HEADING as BOLD
-from category_panels import INK, MUTED
-from figure_style import CODING, REACT, axes, figure, letter
+from category_panels import INK
+from figure_style import GRID, NEUTRAL_FILL, axes, figure, letter, scaffold_symbol
 from matplotlib.lines import Line2D
 
-GRID = "#dce3e6"
 LABELS = {"react": "ReAct", "native": "Native", "epistemic": "Epistemic"}
 
 
@@ -30,21 +29,12 @@ EDGES = np.r_[0, np.cumsum([*ROW_HEIGHTS, 17.8])]
 CENTRES = (EDGES[1:] + EDGES[:-1]) / 2
 MEAN_ROW = len(MODELS)
 LINE = "#b7cbd0"
-BAND = "#ebf1f4"
+BAND = NEUTRAL_FILL
 SHADED_ROWS = range(0, MEAN_ROW, 2)
 
 
 def symbol(j):
-    """Keep the original baseline markers and use navy triangles for Epistemic."""
-    color = (REACT, CODING, "#253f65")[j]
-    return {
-        "color": color,
-        "marker": ("o", "s", "^")[j],
-        "markerfacecolor": "white" if j == 0 else color,
-        "markeredgecolor": color if j == 0 else "white",
-        "markeredgewidth": (0.7, 0.28, 0.32)[j],
-        "markersize": (3.6, 3.3, 4.8)[j],
-    }
+    return scaffold_symbol(AGENTS[j])
 
 
 def key(fig, handles, centre, top, **kwargs):
@@ -108,7 +98,6 @@ def scaffold_key(fig, *, evidence=False):
         133,
         LOWER_TOP - 17 if evidence else TOP - 10,
         handlelength=1.5 if evidence else 1,
-        fontsize=7.25,
     )
 
 
@@ -141,7 +130,6 @@ def performance_panel(fig, performance, extra, titles):
             ha="right",
             va="center",
             color=INK,
-            size=7.1,
             **opts,
         )
         agents = list(AGENTS[:2])
@@ -246,28 +234,14 @@ def testing_depth(fig, estimates):
         handles.append(
             series(ax, j, THRESHOLDS, means[j], low[j], high[j], LABELS[agent])
         )
-    legend = key(
-        fig, handles, left + 143, LOWER_TOP - 17, handlelength=2.2, fontsize=7.25
-    )
+    legend = key(fig, handles, left + 143, LOWER_TOP - 17, handlelength=2.2)
     for agent, label in zip(AGENTS, legend.get_texts(), strict=True):
         label.set_gid(f"panel-f-label-{agent}")
 
 
 def canvas():
     fig = figure(162 + EXTRA_GAP_MM)
-    mpl.rcParams.update(
-        {
-            "mathtext.default": "regular",  # Use the label font for the Pass exponent.
-            "text.color": "#273f4a",
-            "axes.labelcolor": "#273f4a",
-            "xtick.color": MUTED,
-            "ytick.color": MUTED,
-            "axes.labelsize": 7.7,
-            "xtick.labelsize": 7,
-            "ytick.labelsize": 7.1,
-            "legend.fontsize": 7.3,
-        }
-    )
+    mpl.rcParams["mathtext.default"] = "regular"  # Pass exponent in CMU Sans Serif.
     return fig
 
 

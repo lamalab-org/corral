@@ -1,6 +1,7 @@
 """Read the supplied workflow artwork into a Matplotlib axes without rasterising it."""
 
 import xml.etree.ElementTree as ET
+from functools import cache
 
 from figure_style import FIG, axes
 from fontTools.pens.recordingPen import RecordingPen
@@ -30,6 +31,11 @@ def svg_path(data):
     return Path(vertices, codes)
 
 
+@cache
+def workflow_svg():
+    return ET.parse(FIG / "panel-a-wetlab-annotation-workflow.svg").getroot()
+
+
 def artwork(root):
     """Expand the shared SVG icons at their positions in the conversation and graph."""
     icons = {g.get("id"): g for g in root.findall("./{*}defs/{*}g")}
@@ -44,7 +50,7 @@ def artwork(root):
 
 def workflow(fig):
     """Use the standalone artwork at print size. The figure adds its own letter."""
-    root = ET.parse(FIG / "panel-a-wetlab-annotation-workflow.svg").getroot()
+    root = workflow_svg()
     bounds = root.find(".//{*}clipPath[@id='workflow-bounds']/{*}rect")
     left, top, width, height = (
         float(bounds.get(k)) for k in ("x", "y", "width", "height")

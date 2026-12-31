@@ -95,6 +95,11 @@ def box(ax, x, y, width, height, colour, **kwargs):
     )
 
 
+def bar_alpha(colour):
+    """Keep the yellow bars and legend swatch at the same contrast as the diamonds."""
+    return 1.0 if colour == COLORS["ai-scientist"] else 0.78
+
+
 def model_row(ax, data, model_info, yc, columns, limit, tips):
     family, version, model, native = model_info
     name = family + ("-" if family == "GPT" else " ") + version
@@ -118,7 +123,7 @@ def model_row(ax, data, model_info, yc, columns, limit, tips):
                 BAR_WIDTH * float(rate.percent) / limit,
                 2.44,
                 colour,
-                alpha=0.78,
+                alpha=bar_alpha(colour),
                 gid=gid,
                 zorder=2,
             )
@@ -178,7 +183,7 @@ def draw(data):
         (REACT, CODING, *COLORS.values()),
         strict=True,
     ):
-        box(ax, x, 2.4, 9, 4.8, colour, alpha=0.78)
+        box(ax, x, 2.4, 9, 4.8, colour, alpha=bar_alpha(colour))
         text(ax, x + 12, 4.8, name, colour=TEXT)
     y = 0
     tips = {}

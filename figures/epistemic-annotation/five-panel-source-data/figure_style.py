@@ -1,5 +1,6 @@
 """Print dimensions, Matplotlib style and vector export."""
 
+from datetime import date
 from io import StringIO
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -15,11 +16,44 @@ from vector_pdf import save_pdf
 HERE = Path(__file__).resolve().parent
 FIG = HERE.parent
 W = 183 * 72 / 25.4
+BODY_SIZE, HEADING_SIZE = 7, 8.5
+INK, MUTED, GRID = "#192532", "#475e6d", "#dce3e6"
+SUCCESS = "#244964"
 REACT, CODING = "#166864", "#8b4266"
+TEAL_SHADES = mpl.colors.LinearSegmentedColormap.from_list(
+    "teal", ["#f0f5f6", "#b8d7d9", "#75adb3", "#3e808c", "#124a58"]
+)
+# Backgrounds for the schematics and row bands, independent of plot series.
+NEUTRAL_FILL, PASS_FILL, FLAG_FILL = "#f0f2f4", "#e7efef", "#f8ebeb"
+# Shared time scale for model releases in Figures 2b and 3c.
+RELEASE_FORMAT = "%b \N{RIGHT SINGLE QUOTATION MARK}%y"
+RELEASE_TICKS = (
+    date(2025, 8, 1),
+    date(2026, 1, 1),
+    date(2026, 6, 1),
+    date(2026, 11, 1),
+)
 
 # The supplement is laid out in a 385-point text column. Draw at the package's
 # two-column width so LaTeX scales the typography, marks and axes together.
 SUPPLEMENT_WIDTH = 385
+
+
+def scaffold_symbol(arm):
+    """Use the same baseline markers in the performance, annotation and review plots."""
+    color, marker, size, edge = {
+        "react": (REACT, "o", 3.6, 0.7),
+        "native": (CODING, "s", 3.3, 0.28),
+        "epistemic": ("#253f65", "^", 4.8, 0.32),
+    }[arm]
+    return {
+        "color": color,
+        "marker": marker,
+        "markerfacecolor": "white" if arm == "react" else color,
+        "markeredgecolor": color if arm == "react" else "white",
+        "markeredgewidth": edge,
+        "markersize": size,
+    }
 
 
 def supplement_canvas(height):
@@ -66,13 +100,18 @@ def figure(height_mm):
     # Keep the style's fonts, colours, ticks and spines at double-column print size.
     mpl.rcParams.update(
         {
-            "font.size": 6.25,
-            "axes.labelsize": 6.75,
-            "xtick.labelsize": 6.0,
-            "ytick.labelsize": 6.0,
+            "font.family": "CMU Sans Serif",
+            "font.size": BODY_SIZE,
+            "axes.labelsize": HEADING_SIZE,
+            "xtick.labelsize": BODY_SIZE,
+            "ytick.labelsize": BODY_SIZE,
+            "text.color": "#273f4a",
+            "axes.labelcolor": "#273f4a",
+            "xtick.color": MUTED,
+            "ytick.color": MUTED,
             "xtick.major.pad": 3,
             "ytick.major.pad": 3,
-            "legend.fontsize": 6.25,
+            "legend.fontsize": BODY_SIZE,
             "axes.labelpad": 3.5,
             "svg.fonttype": "none",
             "svg.hashsalt": "corral-mini",
@@ -91,7 +130,7 @@ def axes(fig, x, top, width, height, gid):
     return ax
 
 
-def letter(fig, char, x, top, *, colour="#192532"):
+def letter(fig, char, x, top, *, colour=INK):
     fig.text(
         x / W,
         1 - top / (fig.get_figheight() * 72),
@@ -100,7 +139,7 @@ def letter(fig, char, x, top, *, colour="#192532"):
         color=colour,
         weight="bold",
         stretch="expanded",
-        size=8.5,
+        size=HEADING_SIZE,
         gid="letter-" + char,
     )
 

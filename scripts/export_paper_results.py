@@ -171,7 +171,17 @@ def results_digest(entries):
     return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
 
 
-def publish_figure(destination, namespace, script, entries, pdf, *artwork, source=None):
+def publish_figure(
+    destination,
+    namespace,
+    script,
+    entries,
+    pdf,
+    *artwork,
+    source=None,
+    main=False,
+    snapshot=None,
+):
     """Export the displayed estimates and artwork together. Inputs stay in Corral."""
     metadata = dict(source or {})
     metadata.update(
@@ -180,26 +190,40 @@ def publish_figure(destination, namespace, script, entries, pdf, *artwork, sourc
         figure_sha256=hashlib.sha256(pdf.read_bytes()).hexdigest(),
         results_sha256=results_digest(entries),
     )
+    created = metadata.get("retrieved_on") or datetime.now(timezone.utc).isoformat()
+    if snapshot is not None:
+        previous = load_results(snapshot) if snapshot.exists() else {}
+        if (
+            previous.get("source", {}).get(namespace) != metadata
+            or previous.get("results") != entries
+        ):
+            export_results(
+                snapshot,
+                namespace,
+                source=metadata,
+                entries=entries,
+                created_at=created,
+            )
+    if destination is None:
+        return
     with paper_export(destination) as stage:
         export_results(
             stage / RESULTS,
             namespace,
             source=metadata,
             entries=entries,
-            created_at=metadata.get("retrieved_on")
-            or datetime.now(timezone.utc).isoformat(),
+            created_at=created,
         )
-        appendix = stage / "figures/appendix"
-        appendix.mkdir(parents=True, exist_ok=True)
+        target = stage / ("figures" if main else "figures/appendix")
+        target.mkdir(parents=True, exist_ok=True)
         for path in (pdf, *artwork):
-            shutil.copyfile(path, appendix / path.name)
+            shutil.copyfile(path, target / path.name)
 
 
 def export_all(destination):
     """Use the figure entry points so caption estimates and graphics share inputs."""
     from scripts.main_figure_results import main_figures
 
-    numerical = list(main_figures())
     figures = ROOT / "figures"
     annotation = figures / "epistemic-annotation/five-panel-source-data"
     scaffold = figures / "epistemic-scaffold"
@@ -226,8 +250,7 @@ def export_all(destination):
                 check=True,
             )
         path = stage / RESULTS
-        # Main plots contribute commands even before the paper includes their artwork.
-        for namespace, metadata, entries in numerical:
+        for namespace, metadata, entries in main_figures(artwork_dir=stage / "figures"):
             export_results(
                 path,
                 namespace,
@@ -283,7 +306,8 @@ def main(argv: list[str] | None = None) -> None:
     )
     commands = parser.add_subparsers(dest="action", required=True)
     bundle = commands.add_parser(
-        "all", help="Export main and supplementary results with S1-S8 artwork"
+        "all",
+        help="Export main and supplementary results with Figure 2 and S1-S8 artwork",
     )
     bundle.add_argument("--output-dir", type=Path, required=True)
     merge = commands.add_parser(

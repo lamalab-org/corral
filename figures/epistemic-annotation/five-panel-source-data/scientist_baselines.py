@@ -10,18 +10,18 @@ from matplotlib.lines import Line2D
 
 OPUS = "claude-opus-4-7"
 LABELS = {"ai-scientist": "AI Scientist", "denario": "Denario"}
-COLORS = {"ai-scientist": "#b45713", "denario": "#6b4ba1"}
+COLORS = {"ai-scientist": "#d2a323", "denario": "#6b4ba1"}
 
 
 def symbol(agent):
-    """Both main figures distinguish the two Opus-only scaffolds by shape and colour."""
+    """Figures 2, 3 and 5 distinguish the Opus-only scaffolds by shape and colour."""
     marker, size = {"ai-scientist": ("D", 4.05), "denario": ("P", 5.2)}[agent]
     return {
         "color": COLORS[agent],
         "marker": marker,
         "markerfacecolor": COLORS[agent],
-        "markeredgewidth": 0.4,
-        "markeredgecolor": "white",
+        "markeredgewidth": 0 if agent == "ai-scientist" else 0.4,
+        "markeredgecolor": "none" if agent == "ai-scientist" else "white",
         "markersize": size,
     }
 

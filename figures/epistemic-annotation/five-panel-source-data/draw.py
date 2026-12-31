@@ -12,14 +12,25 @@ fontTools, lama-aesthetics and CMU Sans Serif (including the bold face).
 import argparse
 from pathlib import Path
 
-import matplotlib as mpl
 import matplotlib.dates as mdates
 import numpy as np
 import scientist_baselines as scientists
 from aggregate import FAMILIES, MATCHED_TASKS, release_dates, releases, summarize
 from category_panels import PANEL_C_LEFT, category_prevalence
 from environment_names import ENVIRONMENTS
-from figure_style import CODING, FIG, REACT, axes, export, figure, letter
+from figure_style import (
+    FIG,
+    GRID,
+    HEADING_SIZE,
+    RELEASE_FORMAT,
+    RELEASE_TICKS,
+    SUCCESS,
+    axes,
+    export,
+    figure,
+    letter,
+    scaffold_symbol,
+)
 from matplotlib.lines import Line2D
 from matplotlib.path import Path as MarkerPath
 from workflow import workflow
@@ -28,7 +39,7 @@ from workflow import workflow
 def release_comparison(fig, data, titles):
     """Fit each trial rate against elapsed time, weighting releases equally."""
     series = (
-        ("Pass@1", "#244964", "o", "-"),
+        ("Pass@1", SUCCESS, "o", "-"),
         ("Warranted reasoning", "#a44624", "s", (0, (3, 1.65))),
     )
     # Each pair of points shares one model label. Only labels move, never dates.
@@ -51,18 +62,21 @@ def release_comparison(fig, data, titles):
     slopes, intercepts = np.polyfit(years, data.release_rates, 1)
     ax = axes(fig, 346, 201, 168, 141, "panel-c")
     ax.set(
-        xlim=(x[0] - 25, x[-1] + 20),
+        xlim=(
+            mdates.date2num(RELEASE_TICKS[0]) - 20,
+            mdates.date2num(RELEASE_TICKS[-1]) + 25,
+        ),
         ylim=(0, 80),
         yticks=range(0, 81, 20),
         ylabel="Trials (%)",
         xlabel="Model release date",
     )
-    ax.xaxis.set_major_locator(mdates.MonthLocator(bymonth=[1, 5, 9]))
-    ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %Y"))
+    ax.set_xticks(mdates.date2num(RELEASE_TICKS))
+    ax.xaxis.set_major_formatter(mdates.DateFormatter(RELEASE_FORMAT))
     ax.tick_params(length=2.2)
-    ax.spines["bottom"].set_bounds(x[0], x[-1])
+    ax.spines["bottom"].set_bounds(*ax.get_xticks()[[0, -1]])
     ax.spines["bottom"].set_position(("outward", 4))
-    ax.grid(axis="y", color="#dce3e6", linewidth=0.4)
+    ax.grid(axis="y", color=GRID, linewidth=0.4)
     handles = []
     for k, (name, color, marker, style) in enumerate(series):
         symbol = {
@@ -101,7 +115,6 @@ def release_comparison(fig, data, titles):
             xytext=(dx, dy),
             textcoords="offset points",
             color="black",
-            size=6.6,
             ha=align,
             va="bottom",
             zorder=5,
@@ -111,7 +124,6 @@ def release_comparison(fig, data, titles):
         ncols=2,
         loc="center",
         bbox_to_anchor=(0.45, 1.148),
-        fontsize=7.1,
         handlelength=1.9,
         columnspacing=2,
         labelspacing=0.5,
@@ -124,13 +136,13 @@ def profile(fig, estimates, panel, left, ylabel, ticks):
     handles = []
     for i, (family, versions) in enumerate(FAMILIES.items()):
         gid = "panel-" + panel + (f"-{i + 1}" if i else "")
-        ax = axes(fig, left + i * 78, 402, 66, 96, gid)
+        ax = axes(fig, left + i * 76, 402, 66, 96, gid)
         ax.set(xlim=(-0.38, 2.38), ylim=(0, ticks[-1]), yticks=ticks)
         ax.set_xticks(range(3), versions)
         ax.tick_params(length=2.2)
         ax.spines["bottom"].set_bounds(0, len(versions) - 1)
         ax.spines["bottom"].set_position(("outward", 4))
-        ax.grid(axis="y", color="#dce3e6", linewidth=0.4)
+        ax.grid(axis="y", color=GRID, linewidth=0.4)
         ax.text(
             0.5,
             1.055,
@@ -138,7 +150,7 @@ def profile(fig, estimates, panel, left, ylabel, ticks):
             transform=ax.transAxes,
             ha="center",
             va="bottom",
-            size=mpl.rcParams["axes.labelsize"],
+            size=HEADING_SIZE,
             weight="bold",
             stretch="expanded",
         )
@@ -148,12 +160,14 @@ def profile(fig, estimates, panel, left, ylabel, ticks):
             ax.tick_params(axis="y", which="both", left=False, labelleft=False)
             ax.spines["left"].set_visible(False)
         group = estimates[i * 3 : (i + 1) * 3]
-        for j, (name, colour, marker, line) in enumerate(
+        for j, (name, arm, line) in enumerate(
             [
-                ("ReAct", REACT, "o", "-"),
-                ("Coding scaffold", CODING, "s", (0, (3, 1.65))),
+                ("ReAct", "react", "-"),
+                ("Coding scaffold", "native", (0, (3, 1.65))),
             ]
         ):
+            symbol = scaffold_symbol(arm)
+            colour = symbol["color"]
             x = np.arange(len(versions))
             pct, lo, hi = group[:, j].T
             # Dodge the two estimates so both intervals remain visible at ties.
@@ -171,15 +185,6 @@ def profile(fig, estimates, panel, left, ylabel, ticks):
                 zorder=2,
             )
             bars.lines[2][0].set_gid(f"{gid}-intervals-{j + 1}")
-            sizes = (3.6, 3.3)
-            symbol = {
-                "color": colour,
-                "marker": marker,
-                "markerfacecolor": "white" if j == 0 else colour,
-                "markeredgecolor": colour if j == 0 else "white",
-                "markeredgewidth": 0.7 if j == 0 else 0.28,
-                "markersize": sizes[j],
-            }
             # Keep crossing lines behind both symbols, including ties at zero.
             ax.plot(x, pct, color=colour, lw=0.9, ls=line, clip_on=False, zorder=2.5)
             ax.plot(
@@ -251,48 +256,32 @@ def draw(data):
     extra = data.scientists
     titles = {}
     fig = figure(189)
-    mpl.rcParams.update(
-        {
-            "text.color": "#273f4a",
-            "axes.labelcolor": "#273f4a",
-            "xtick.color": "#475e6d",
-            "ytick.color": "#475e6d",
-        }
-    )
-    letter(fig, "a", 1.3, 1, colour="black")
+    letter(fig, "a", 1.3, 3)
     letter(fig, "b", 1.3, 170)
     letter(fig, "c", PANEL_C_LEFT, 170)
     letter(fig, "d", 1.3, 383)
     letter(fig, "e", 263, 383)
     workflow(fig)
     category_prevalence(fig, data.prevalence, extra.prevalence, titles)
-    with mpl.rc_context(
-        {
-            "axes.labelsize": 7.7,
-            "xtick.labelsize": 7,
-            "ytick.labelsize": 7.1,
-            "legend.fontsize": 7.3,
-        }
-    ):
-        release_comparison(fig, data, titles)
-        handles = profile(fig, data.cheating, "d", 28, "Cheating (%)", [0, 5, 10, 15])
-        profile(
-            fig,
-            data.shortcuts,
-            "e",
-            293,
-            "Shortcuts (%)\n" + ENVIRONMENTS["inference_opt"],
-            [0, 25, 50, 75, 100],
-        )
-        add_references(fig, "d", "cheating flag", extra.cheating, titles)
-        add_references(
-            fig,
-            "e",
-            f"{ENVIRONMENTS['inference_opt']} shortcuts",
-            extra.shortcuts,
-            titles,
-        )
-        outcome_legend(fig, handles)
+    release_comparison(fig, data, titles)
+    handles = profile(fig, data.cheating, "d", 28, "Cheating (%)", [0, 5, 10, 15])
+    profile(
+        fig,
+        data.shortcuts,
+        "e",
+        293,
+        "Shortcuts (%)\n" + ENVIRONMENTS["inference_opt"],
+        [0, 25, 50, 75, 100],
+    )
+    add_references(fig, "d", "cheating flag", extra.cheating, titles)
+    add_references(
+        fig,
+        "e",
+        f"{ENVIRONMENTS['inference_opt']} shortcuts",
+        extra.shortcuts,
+        titles,
+    )
+    outcome_legend(fig, handles)
     coverage = (
         f"All 20 model and scaffold combinations cover {MATCHED_TASKS} tasks "
         f"across {len(ENVIRONMENTS)} environments, including {ENVIRONMENTS['afm']}. "
@@ -304,7 +293,7 @@ def draw(data):
         "The crossed edge illustrates a hypothetical missing link from the result (E2) to a later judgment. "
         "Global epistemic behavior analysis reviews the full trace for behaviors such as repeating a failed action despite feedback. "
         f"{coverage} AI Scientist and Denario use Claude Opus 4.7. "
-        "In b, d and e the orange diamond marks AI Scientist and the purple plus marks Denario. "
+        "In b, d and e the yellow diamond marks AI Scientist and the purple plus marks Denario. "
         "Panel b shows average indicator rates for each category. Model points average the two original scaffolds equally. "
         "Panel c compares Pass@1 with a proxy for warranted reasoning, the percentage of annotated traces "
         "with none of the ten annotated reasoning breakdowns. Tasks and both original scaffolds receive equal weight. "

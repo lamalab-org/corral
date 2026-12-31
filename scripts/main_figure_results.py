@@ -3,6 +3,9 @@
 import csv
 import hashlib
 import sys
+from collections import defaultdict
+from math import fsum
+from statistics import mean
 
 from scripts.export_paper_results import ROOT, count, percent
 
@@ -20,6 +23,7 @@ import metrics
 import scientist_baselines as scientists
 from draw_by_agent import HERE as FALSIFICATION
 from draw_by_agent import interval
+from figures.performance import performance_mini_v2 as figure2
 from plot_pass5_vs_trace_cost_by_release import frontier_points
 
 # TeX control words cannot contain digits, dots or hyphens.
@@ -55,6 +59,469 @@ NUMBERS = [
     "Ten",
 ]
 CHALLENGE_SUMMARY = FALSIFICATION / "data/challenge_summary.csv"
+
+# Figure 2 uses these names in the existing performance commands.
+PASS_METRICS = {
+    "SingleTrial": "pass_at_1",
+    "AtLeastOnce": "pass_at_5",
+    "Reliability": "pass_pow_5",
+}
+PERFORMANCE_AGENTS = {
+    **ARMS,
+    "claude-code": "ClaudeCode",
+    "codex": "Codex",
+    "openhands": "OpenHands",
+}
+ENVIRONMENTS = {
+    "afm": "AFM",
+    "stargazer": "Planetary",
+    "wetlab": "Qualitative",
+    "resistor_network": "Circuits",
+    "corral_md": "Simulation",
+    "psychometrics": "Psychometrics",
+    "retrosynthesis": "Retrosynthesis",
+    "spectra_elucidation": "Spectroscopy",
+    "inference_opt": "InferenceOptimization",
+}
+POINTS = "percentage points"
+ANNUAL = "percentage points per year"
+
+
+def performance_scalar(name, value, unit, precision, description):
+    """Preserve the paper's fractions for probabilities and points for differences."""
+    value = round(float(value), 10)
+    if unit == "percent":
+        return percent("performance", name, value, precision, description)
+    if unit == "count":
+        if not value.is_integer():
+            raise ValueError(f"Fractional count for {name}")
+        value = int(value)
+    item = count("performance", name, value, unit, description)
+    prefix = r"\$" if unit == "USD" else ""
+    item.update(precision=precision, formatted=prefix + f"{value:,.{precision}f}")
+    return item
+
+
+def performance_panels(rows, trends, slopes, contrasts):
+    """Export the row means, record points and fits, environment slopes and contrasts."""
+    groups = defaultdict(list)
+    for row in rows:
+        groups[row["model"], row["agent"]].append(row)
+    for (model, agent), group in sorted(groups.items()):
+        for suffix, key in PASS_METRICS.items():
+            yield performance_scalar(
+                f"Performance{MODELS[model]}{PERFORMANCE_AGENTS[agent]}{suffix}",
+                mean(r[key] for r in group),
+                "percent",
+                2,
+                f"Mean {key} across all tasks for {model} with {agent}.",
+            )
+
+    for family, (models, records, rates, _) in trends.items():
+        yield performance_scalar(
+            f"Performance{family}LatestGap",
+            records[-1, 0] - records[-1, 1],
+            POINTS,
+            0,
+            f"Figure 2b. Gap between the {family} records for pass_at_5 and pass_pow_5 at the latest release.",
+        )
+        for k, suffix in enumerate(("AtLeastOnce", "Reliability")):
+            for model, record in zip(models, records, strict=True):
+                yield performance_scalar(
+                    f"Performance{MODELS[model]}Record{suffix}",
+                    record[k] / 100,
+                    "percent",
+                    2,
+                    f"Figure 2b. {family} record for {PASS_METRICS[suffix]} through {model}.",
+                )
+            yield performance_scalar(
+                f"Performance{family}{suffix}Slope",
+                rates[k],
+                ANNUAL,
+                2,
+                f"Figure 2b. Annual change in the {family} record for {PASS_METRICS[suffix]}.",
+            )
+
+    for env, rates in slopes.items():
+        for suffix, rate in zip(("All", "Some", "None"), rates, strict=True):
+            yield performance_scalar(
+                f"Performance{ENVIRONMENTS[env]}{suffix}Slope",
+                rate,
+                ANNUAL,
+                2,
+                f"Figure 2c. Annual change in the {suffix.lower()} category in {env}.",
+            )
+    for model, agent, deltas in contrasts:
+        for env, delta in [*deltas.items(), ("mean", mean(deltas.values()))]:
+            yield performance_scalar(
+                f"Performance{MODELS[model]}{PERFORMANCE_AGENTS[agent]}VsReAct{ENVIRONMENTS.get(env, 'Mean')}",
+                delta,
+                POINTS,
+                2,
+                f"Figure 2d. {agent} minus ReAct in pass_pow_5 for {model} ({env}).",
+            )
+
+
+def research_scaffold_results(rows):
+    """Match the eight-environment research comparison to its exact trial slots."""
+    shared = [
+        r
+        for r in rows
+        if r["model"] == figure2.RESEARCH_MODEL and r["environment"] != "afm"
+    ]
+    tasks = {(r["environment"], r["level"], r["task_id"]) for r in shared}
+    yield performance_scalar(
+        "ResearchSharedTasks",
+        len(tasks),
+        "count",
+        0,
+        "Opus 4.7 tasks in the research scaffold comparison, excluding AFM.",
+    )
+    slots = {
+        (r["run_id"], *(r[k] for k in release.KEY[:-1]), trial)
+        for r in shared
+        for trial in range(r["trials"])
+    }
+    trials = defaultdict(list)
+    columns = (
+        "estimated_cost_usd",
+        "input_tokens",
+        "llm_calls",
+        "error",
+        "output_json",
+    )
+    for r in release.report_rows("trials", "study", "run_id", *release.KEY, *columns):
+        if (
+            r["study"] != "mini"
+            or r["model"] != figure2.RESEARCH_MODEL
+            or r["environment"] == "afm"
+        ):
+            continue
+        slots.remove((r["run_id"], *(r[k] for k in release.KEY)))
+        trials[r["agent"]].append(r)
+    if slots:
+        raise ValueError("Missing Opus 4.7 trials for the matched comparison")
+
+    tokens = {a: sum(r["input_tokens"] for r in group) for a, group in trials.items()}
+    for agent, name in (
+        ("claude-code", "Code"),
+        ("react", "React"),
+        ("ai-scientist", "Scientist"),
+        ("denario", "Denario"),
+    ):
+        group = [r for r in shared if r["agent"] == agent]
+        yield performance_scalar(
+            f"Matched{name}Reliability",
+            mean(r["pass_pow_5"] for r in group),
+            "percent",
+            1,
+            f"Mean pass_pow_5 for Opus 4.7 with {agent} on ResearchSharedTasks.",
+        )
+        if agent != "react":
+            cost = fsum(r["estimated_cost_usd"] for r in trials[agent])
+            yield performance_scalar(
+                f"Matched{name}Cost",
+                cost,
+                "USD",
+                0,
+                f"Total list-price token cost for Opus 4.7 with {agent} on ResearchSharedTasks.",
+            )
+        if agent in release.SCIENCE:
+            yield performance_scalar(
+                f"{name}InputRatio",
+                tokens[agent] / tokens["claude-code"],
+                "ratio",
+                1,
+                f"Total Opus 4.7 input tokens with {agent} relative to Claude Code on ResearchSharedTasks.",
+            )
+        if agent in ("claude-code", "ai-scientist"):
+            spectra = [r for r in group if r["environment"] == "spectra_elucidation"]
+            yield performance_scalar(
+                f"{name}SpectraReliability",
+                mean(r["pass_pow_5"] for r in spectra),
+                "percent",
+                1,
+                f"Mean pass_pow_5 for Opus 4.7 with {agent} in spectroscopy.",
+            )
+            if agent == "ai-scientist":
+                yield performance_scalar(
+                    "ScientistSpectraTrials",
+                    sum(r["trials"] for r in spectra),
+                    "count",
+                    0,
+                    "AI Scientist spectroscopy trials with Opus 4.7.",
+                )
+
+    exhausted = [
+        r
+        for r in trials["denario"]
+        if (r["error"] or "").startswith("Denario exhausted the model-request budget")
+        and r["output_json"] == "null"
+    ]
+    (limit,) = {r["llm_calls"] for r in exhausted}
+    yield performance_scalar(
+        "DenarioBudgetRate",
+        len(exhausted) / len(trials["denario"]),
+        "percent",
+        1,
+        "Fraction of matched Denario trials exhausting the request budget without a submission.",
+    )
+    yield performance_scalar(
+        "DenarioRequestLimit",
+        limit,
+        "count",
+        0,
+        "Model calls in Denario trials that exhausted the request budget.",
+    )
+
+
+def overall_record_slopes(values, dates):
+    """Legacy pooled estimates use dates of record improvements only."""
+    for k in (0, 1):
+        records = {}
+        best = float("-inf")
+        for model in sorted(values, key=dates.get):
+            value = values[model][k]
+            if value > best:
+                records[model] = [value]
+                best = value
+        slopes, _ = figure2.fits(list(records), dates, records)
+        yield slopes[0]
+
+
+def performance_comparisons(rows, tasks, record_slopes):
+    """Recompute the original paper commands, including estimates outside the panels."""
+    yield performance_scalar(
+        "CorralPerformanceTasks",
+        len(tasks),
+        "count",
+        0,
+        "Distinct performance tasks identified by environment, level and task ID.",
+    )
+    yield performance_scalar(
+        "CorralPerformanceTrials",
+        sum(r["trials"] for r in rows),
+        "count",
+        0,
+        "Figure 2a. Total attempts across all tasks, models and scaffolds.",
+    )
+    # Only ReAct and native coding were evaluated in all three generations.
+    circuits = defaultdict(list)
+    for r in rows:
+        if r["environment"] == "resistor_network" and r["agent"] not in release.SCIENCE:
+            circuits[r["generation"]].append(r)
+    (attempts,) = {sum(r["trials"] for r in group) for group in circuits.values()}
+    yield performance_scalar(
+        "CircuitTrialsPerGeneration",
+        attempts,
+        "count",
+        0,
+        "Figure 2a. Circuit trials per generation with ReAct and native coding.",
+    )
+    for generation, group in sorted(circuits.items()):
+        yield performance_scalar(
+            f"CircuitGeneration{NUMBERS[generation]}Successes",
+            sum(r["successes"] for r in group),
+            "count",
+            0,
+            f"Figure 2a. Correct circuit reconstructions with ReAct and native coding in generation {generation}.",
+        )
+    first = [r for r in rows if r["generation"] == 1]
+    latest = [r for r in rows if r["generation"] == 3]
+    for name, key in (
+        ("Reliability", "pass_pow_5"),
+        ("SingleRun", "pass_at_1"),
+        ("AtLeastOnce", "pass_at_5"),
+    ):
+        change = mean(r[key] for r in latest) - mean(r[key] for r in first)
+        yield performance_scalar(
+            f"Corral{name}Gain",
+            100 * change,
+            POINTS,
+            0,
+            f"Mean gain in {key} from first to last generation with ReAct and native coding.",
+        )
+    for name, rate in zip(("AtLeastOnce", "Reliability"), record_slopes, strict=True):
+        yield performance_scalar(
+            name + "Slope",
+            rate,
+            ANNUAL,
+            0,
+            f"Annual change across successive overall records in {PASS_METRICS[name]}, pooling families.",
+        )
+
+    by_env = defaultdict(list)
+    for row in latest:
+        by_env[row["environment"]].append(row)
+    for env, label in (("wetlab", "WetLab"), ("inference_opt", "Optimization")):
+        for agent in ("codex", "claude-code"):
+            yield performance_scalar(
+                f"{PERFORMANCE_AGENTS[agent]}{label}Successes",
+                sum(r["successes"] for r in by_env[env] if r["agent"] == agent),
+                "count",
+                0,
+                f"Figure 2a. Successful trials for the latest model with {agent} in {env}.",
+            )
+    for name, env in (("Microscopy", "afm"), ("Spectroscopy", "spectra_elucidation")):
+        gap = mean(r["pass_at_5"] - r["pass_pow_5"] for r in by_env[env])
+        yield performance_scalar(
+            name + "Gap",
+            100 * gap,
+            POINTS,
+            1,
+            f"Mean pass_at_5 minus pass_pow_5 for the latest releases in {env}.",
+        )
+
+    def rate(env, agent, metric="pass_pow_5", family=None):
+        return mean(
+            r[metric]
+            for r in by_env[env]
+            if r["agent"] == agent and (family is None or r["family"] == family)
+        )
+
+    for name, env, agent, digits in (
+        ("CodexWetLabReliability", "wetlab", "codex", 0),
+        ("OpenHandsWetLabReliability", "wetlab", "openhands", 1),
+        ("ClaudeOptimizationReliability", "inference_opt", "claude-code", 1),
+    ):
+        yield performance_scalar(
+            name,
+            rate(env, agent),
+            "percent",
+            digits,
+            f"Mean pass_pow_5 for the latest release with {agent} in {env}.",
+        )
+    # The manuscript gives an upper bound, not a rounded point estimate.
+    bound = 0.001
+    if max(rate("inference_opt", agent) for agent in ("codex", "openhands")) >= bound:
+        raise ValueError(
+            "The manuscript's inference optimization bound no longer holds"
+        )
+    yield performance_scalar(
+        "OptimizationReliabilityBound",
+        bound,
+        "percent",
+        1,
+        "Upper reporting bound for latest Codex and OpenHands reliability in inference optimization.",
+    )
+
+    for name, env, agent, family, metric, digits in (
+        (
+            "ClaudeSpectraGain",
+            "spectra_elucidation",
+            "claude-code",
+            "Claude",
+            "pass_at_1",
+            0,
+        ),
+        ("ClaudeWetLabLoss", "wetlab", "claude-code", "Claude", "pass_at_1", 0),
+        (
+            "ClaudeCircuitReliabilityGain",
+            "resistor_network",
+            "claude-code",
+            "Claude",
+            "pass_pow_5",
+            1,
+        ),
+        (
+            "ClaudeWetLabReliabilityLoss",
+            "wetlab",
+            "claude-code",
+            "Claude",
+            "pass_pow_5",
+            1,
+        ),
+        (
+            "GPTCircuitReliabilityLoss",
+            "resistor_network",
+            "codex",
+            "OpenAI",
+            "pass_pow_5",
+            1,
+        ),
+        ("GPTWetLabReliabilityGain", "wetlab", "codex", "OpenAI", "pass_pow_5", 1),
+    ):
+        delta = rate(env, agent, metric) - rate(env, "react", metric, family)
+        if name.endswith("Loss"):
+            delta = -delta
+        if delta < 0:
+            raise ValueError(f"Direction of manuscript comparison reversed for {name}")
+        yield performance_scalar(
+            name,
+            100 * delta,
+            POINTS,
+            digits,
+            f"Magnitude of change in {metric} from ReAct to {agent} for the latest {family} model in {env}.",
+        )
+
+    for name, env in (("Orbit", "stargazer"), ("Spectra", "spectra_elucidation")):
+        for suffix, key in PASS_METRICS.items():
+            yield performance_scalar(
+                name + suffix,
+                mean(r[key] for r in by_env[env]),
+                "percent",
+                1,
+                f"Mean {key} for the latest releases with ReAct and native coding in {env}.",
+            )
+    orbit = by_env["stargazer"]
+    (attempts,) = {
+        sum(r["trials"] for r in orbit if r["level"] == level)
+        for level in {r["level"] for r in orbit}
+    }
+    yield performance_scalar(
+        "OrbitTrialsPerLevel",
+        attempts,
+        "count",
+        0,
+        "Attempts per level in planetary inference for the latest releases.",
+    )
+    yield performance_scalar(
+        "OrbitFirstLevelSuccesses",
+        sum(r["successes"] for r in orbit if r["level"] == 1),
+        "count",
+        0,
+        "First-level planetary inference successes for the latest releases.",
+    )
+    yield from research_scaffold_results(rows)
+
+
+def performance_results(data=None):
+    """Use Figure 2's task grid for the manuscript comparisons and panel estimates."""
+    if data is None:
+        data = figure2.measurements()
+    if data.estimator != "rates":
+        raise ValueError(
+            "Figure 2 results require the manuscript probability estimators"
+        )
+    yield from performance_comparisons(
+        data.rows, data.tasks, overall_record_slopes(data.values, data.dates)
+    )
+    yield from performance_panels(data.rows, data.trends, data.slopes, data.contrasts)
+
+
+def performance_figure(data, directory):
+    """Keep the original performance IDs and bind the results to both vector files."""
+    pdf = directory / "fig2-performance.pdf"
+    svg = pdf.with_suffix(".svg")
+    source = {
+        "datasets": release.provenance(release.REPORTS, release.TASKS),
+        "study": "mini",
+        "tasks": len(data.tasks),
+        "trials": sum(r["trials"] for r in data.rows),
+        "task_scores": "figures/scripts/export_task_scores.py",
+        "estimator": "Task means of p, 1-(1-p)^5 and p^5 with p = successes / 5",
+        "latest_models": sorted(m for m, (_, g) in data.models.items() if g == 3),
+        "research_scaffolds": {
+            "model": figure2.RESEARCH_MODEL,
+            "agents": list(figure2.agents(figure2.RESEARCH_MODEL, "Claude")),
+            "excluded_environments": ["afm"],
+        },
+        "svg_sha256": hashlib.sha256(svg.read_bytes()).hexdigest(),
+        "figure": "figures/performance/performance_mini_v2.py",
+        "pdf": pdf.name,
+        "figure_sha256": hashlib.sha256(pdf.read_bytes()).hexdigest(),
+    }
+    return "performance", source, list(performance_results(data))
 
 
 def estimates(namespace, name, values, *, gap=False):
@@ -236,8 +703,12 @@ def falsification_results():
             yield percent(ns, name + "High", high)
 
 
-def main_figures():
+def main_figures(*, artwork_dir=None):
     """Yield the source details and numerical results for each main figure."""
+    data = figure2.measurements()
+    if artwork_dir is not None:
+        figure2.draw(data, artwork_dir)
+    yield performance_figure(data, artwork_dir or figure2.HERE)
     yield (
         "main_annotation",
         {

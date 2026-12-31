@@ -6,9 +6,9 @@ From the repository root, run the following command in the project environment.
 python figures/scripts/rebuild.py
 ```
 
-The default build writes the data-driven figures, tables and numerical snapshots in their own directories under `figures/`. Extended Data Figure 1 is supplied as finished SVG and PDF artwork. If you edit the illustration, update both files in [extended-data-1](extended-data-1/) together.
+The default build writes the data-driven figures, tables and numerical snapshots in their own directories under `figures/`. [Figure 1](overview/) and [Extended Data Figure 1](extended-data-1/) are supplied as finished artwork. Keep each illustration’s SVG and PDF together.
 
-The [scripts](scripts/) directory holds the shared data loader, build command, paper installer and optional Figure 2 exporter. Use the project environment or install the [tested dependencies](scripts/requirements.txt) with `python -m pip install -r figures/scripts/requirements.txt` in a Python 3.13 environment. The plots use CMU Sans Serif.
+The [scripts](scripts/) directory holds the shared data loader, build command, paper installer and optional Figure 2 task-score exporter. Use the project environment or install the [tested dependencies](scripts/requirements.txt) with `python -m pip install -r figures/scripts/requirements.txt` in a Python 3.13 environment. The plots use CMU Sans Serif.
 
 With the paper checkout available, use one of these commands from the Corral root.
 
@@ -27,8 +27,8 @@ The paper path can also point to a sibling checkout. The installer uses the pape
 
 | Item | Entry point under `figures/` | Inputs |
 | --- | --- | --- |
-| Figure 1 | Placeholder in the paper's introduction | Awaiting the authored overview |
-| Figure 2 | [Optional task score export](scripts/export_task_scores.py) | The layout is maintained separately. The default build skips the export. |
+| Figure 1 | [Overview artwork](overview/) | The installer copies the authored SVG and PDF unchanged. |
+| Figure 2 | [Performance figure](performance/performance_mini_v2.py) | Corral Mini v2 trials, task scores and release dates, checked against the Mini task definitions |
 | Figure 3 | `epistemic-annotation/five-panel-source-data/draw.py` | Mini reports, annotations and the authored workflow SVG |
 | Figure 4 and S8 | `hypothesis-falsification/scripts/refresh.py`, then `figure4.py` and `draw_by_agent.py` | Falsification annotations and simulations |
 | Figure 5 | `epistemic-scaffold/scripts/feedback.py --pdf` | Matched Mini and Epistemic trials, annotations and replay comparisons |
@@ -69,6 +69,26 @@ Prevalence estimates use the reviewed pattern counts from Hugging Face. The buil
 python figures/epistemic-annotation/five-panel-source-data/snapshot_ontology.py \
   /path/to/pinned-corral/src/corral/epistemic_analysis --check
 ```
+
+## Figure 2
+
+Run the following command from the Corral checkout to write [the PDF](performance/fig2-performance.pdf), [the editable SVG](performance/fig2-performance.svg) and [the numerical results](performance/performance.json).
+
+```sh
+python figures/performance/performance_mini_v2.py
+```
+
+To refresh just Figure 2 in a paper checkout, run `python figures/performance/performance_mini_v2.py --paper-dir corral-paper`. This installs the PDF and SVG, replaces the `performance` entries in `results/results.json` and regenerates `generated/results_commands.tex`. Other figures and commands stay in place.
+
+Figure 2 uses [the shared main figure exporter](../scripts/main_figure_results.py) alongside Figures 3–5. Both the single-figure command and the full build pass the same measurements to the plotting and export functions. The result IDs retain the `performance.` prefix for compatibility with the manuscript.
+
+Figures 2, 3 and 5 use open teal circles for ReAct, berry squares for native coding, borderless yellow diamonds for AI Scientist and purple plus signs for Denario. Figures S2 and S4 use the same scaffold colours for bars and task symbols. The [shared style](epistemic-annotation/five-panel-source-data/figure_style.py) defines the baseline markers, row shading and teal heatmap scale. The [research scaffold styles](epistemic-annotation/five-panel-source-data/scientist_baselines.py) define the diamond and plus. In Figure 2b, headings identify the model families and filled and open circles distinguish the two success measures.
+
+The export includes the trial counts, model and scaffold averages, family records and gaps, fitted slopes, environment trends and scaffold differences. Figure 2 and its Results section use all 54 tasks. The export also retains the earlier 48-task Opus 4.7 comparison of costs, token use and reliability, which excludes AFM. The observed-count preview cannot publish paper results.
+
+The renderer calls [the task score exporter](scripts/export_task_scores.py) in memory. It downloads the pinned releases through the shared Hugging Face loader or uses the verified local cache. The key for a task includes the environment, level and task ID, since task IDs recur across levels. Each of the 20 model and scaffold combinations covers all 54 tasks, including the earliest Kimi retrosynthesis runs and both research scaffolds on Opus 4.7. The figure excludes the Epistemic scaffold.
+
+Panel a shows actual successes out of five. For panels b–d the default uses the Results estimates `1 - (1 - p)^5` and `p^5` for each task before averaging, where `p` is the observed success fraction. Panel b selects the higher ReAct or native coding mean separately for each metric and tracks the family record. Panel c fits annual changes across all nine models within each environment. Panel d compares each scaffold with ReAct on the same second-generation model. Use `--estimator observed --output-dir /tmp/corral-observed` to compare with the earlier any-success and all-success indicators without replacing the paper version.
 
 ## Main figures
 

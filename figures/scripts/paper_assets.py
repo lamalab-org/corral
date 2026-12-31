@@ -21,6 +21,8 @@ DEFINITIONS = (
 EXTENDED = "environment-reasoning-vignettes-workflow-style"
 # Paths without extensions. Figure 4 retains its historical filename in the paper.
 ARTWORK = {
+    "overview/fig1-overview": "fig1-overview",
+    "performance/fig2-performance": "fig2-performance",
     "epistemic-annotation/epistemic-annotation-five-panel-categories": None,
     "hypothesis-falsification/fig4-evidence": "fig5-evidence",
     "epistemic-scaffold/scaffold-and-trial-feedback": None,
@@ -59,7 +61,7 @@ def prepare(paper, stage):
     ).read_bytes():
         raise ValueError("The paper and standalone refusal tables differ")
 
-    # The paper's own validator checks all eight appendix PDF hashes, scalar
+    # The paper's own validator checks Figure 2, the eight appendix PDFs, scalar
     # digests, table references and command collisions before any installation.
     for table in original.get("tables", []):
         path = Path(table["path"])
@@ -89,7 +91,14 @@ def prepare(paper, stage):
         for suffix in (".pdf", ".svg"):
             path = Path("figures") / ((dst or src) + suffix)
             (stage / path).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(HERE / (src + suffix), stage / path)
+            source = HERE / (src + suffix)
+            if (stage / path).exists():
+                if (stage / path).read_bytes() != source.read_bytes():
+                    raise ValueError(
+                        f"{path} differs from the validated results export"
+                    )
+            else:
+                shutil.copyfile(source, stage / path)
             assets.append(path)
     return assets
 
@@ -113,5 +122,5 @@ def sync(paper, stage, *, check):
         updated.replace(dest)
         sys.stdout.write(f"Updated {dest}\n")
     sys.stdout.write(
-        "Verified Figures 3 to 5, Extended Data 1, Figures S1 to S8, Tables S1 to S7 and figure commands.\n"
+        "Verified Figures 1 to 5, Extended Data 1, Figures S1 to S8, Tables S1 to S7 and figure commands.\n"
     )

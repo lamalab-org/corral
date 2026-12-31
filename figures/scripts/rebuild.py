@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -87,7 +88,14 @@ def main():
     with TemporaryDirectory() as work:
         run(EXPORTER, "all", "--output-dir", work)
         combined = Path(work) / "results/results.json"
+        # The bundle already renders Figure 2 and hashes both files with its results.
+        for ext in ("pdf", "svg"):
+            filename = f"fig2-performance.{ext}"
+            shutil.copyfile(
+                Path(work) / "figures" / filename, HERE / "performance" / filename
+            )
         for directory, names in (
+            (HERE / "performance", ("performance",)),
             (ANNOTATION.parent, ("main_annotation", "epistemic_annotation")),
             (
                 SCAFFOLD.parent,
