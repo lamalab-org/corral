@@ -148,6 +148,20 @@ class HFScorer:
             cache = output.past_key_values
         return output, cache
 
+    @staticmethod
+    def _supports_lossless_crop(cache) -> bool:
+        """Return True when cache.crop(n) restores exact prefix state without eviction loss."""
+        if cache is None or not hasattr(cache, "crop"):
+            return False
+        layers = getattr(cache, "layers", None)
+        if layers is None:
+            return False
+        return all(
+            not getattr(layer, "is_sliding", False)
+            and not hasattr(layer, "sliding_window")
+            for layer in layers
+        )
+
     def score(self, ids, selected_ids, *, prefix_length=0):
         torch = self.torch
         if not ids or len(ids) > self.max_tokens:
@@ -156,58 +170,86 @@ class HFScorer:
             )
         prefix_length = min(max(0, prefix_length), len(ids) - 1)
         prefix = ids[:prefix_length]
-        hit = (
-            bool(prefix) and prefix == self.prefix_ids and self.prefix_cache is not None
-        )
+        lcp = 0
+        if prefix and self.prefix_ids and self.prefix_cache is not None:
+            for left, right in zip(self.prefix_ids, prefix, strict=False):
+                if left != right:
+                    break
+                lcp += 1
+        exact_hit = bool(prefix) and lcp == len(prefix) == len(self.prefix_ids)
+        can_crop = self._supports_lossless_crop(self.prefix_cache)
+        partial_hit = bool(not exact_hit and lcp > 0 and can_crop)
+        reused_tokens = prefix_length if exact_hit else (lcp if partial_hit else 0)
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
         started = time.perf_counter()
         try:
             with torch.inference_mode():
-                if not hit:
-                    self.clear()
-                    if prefix:
-                        baseline = torch.cuda.memory_allocated()
-                        output, self.prefix_cache = self._forward(prefix, None)
-                        del output
+                if not exact_hit:
+                    if partial_hit:
+                        self.prefix_cache.crop(lcp)
+                        remainder = prefix[lcp:]
+                        if remainder:
+                            output, self.prefix_cache = self._forward(
+                                remainder, self.prefix_cache
+                            )
+                            del output
                         self.prefix_ids = prefix
-                        self.prefix_bytes = max(
-                            0, torch.cuda.memory_allocated() - baseline
-                        )
-                # A fixed token cutoff needlessly penalizes small models and
-                # repeatedly prefills long evidence. Share one memory policy:
-                # retain an immutable copy only if it leaves 8 GiB for forward
-                # activations and allocator variation. Otherwise consume this
-                # prefix once, still preserving every input token.
+                    else:
+                        self.clear()
+                        if prefix:
+                            baseline = torch.cuda.memory_allocated()
+                            output, self.prefix_cache = self._forward(prefix, None)
+                            del output
+                            self.prefix_ids = prefix
+                            self.prefix_bytes = max(
+                                0, torch.cuda.memory_allocated() - baseline
+                            )
+                # Prefer zero-copy in-place crop for full-attention caches; fall back to
+                # immutable copy only for sliding-window layers where advancing evicts KV.
+                lossless_crop = self._supports_lossless_crop(self.prefix_cache)
                 free_bytes, _ = torch.cuda.mem_get_info()
                 available = (
                     free_bytes
                     + torch.cuda.memory_reserved()
                     - torch.cuda.memory_allocated()
                 )
-                retain_prefix = (
-                    bool(prefix) and self.prefix_bytes + 8 * 2**30 <= available
+                retain_prefix = bool(prefix) and (
+                    lossless_crop or self.prefix_bytes + 8 * 2**30 <= available
                 )
                 cache_bytes = self.prefix_bytes
-                if retain_prefix:
+                if retain_prefix and lossless_crop:
+                    cache = self.prefix_cache
+                elif retain_prefix:
                     cache = copy.deepcopy(self.prefix_cache)
                 else:
                     cache = self.prefix_cache
                     self.clear()
-                output, cache = self._forward(ids[prefix_length:], cache)
-                logits = output.logits[0, -1].float()
-                values = [float(logits[i]) for i in selected_ids]
-                del output, cache, logits
+                try:
+                    output, cache = self._forward(ids[prefix_length:], cache)
+                    logits = output.logits[0, -1].float()
+                    values = [float(logits[i]) for i in selected_ids]
+                    del output, logits
+                finally:
+                    if (
+                        retain_prefix
+                        and lossless_crop
+                        and self.prefix_cache is not None
+                    ):
+                        self.prefix_cache.crop(prefix_length)
+                if not (retain_prefix and lossless_crop):
+                    del cache
             torch.cuda.synchronize()
             metrics = {
                 "native_prompt_tokens": len(ids),
                 "forward_s": time.perf_counter() - started,
-                "prefix_cache_hit": hit,
+                "prefix_cache_hit": exact_hit or partial_hit,
                 "prefix_cache_retained": retain_prefix,
+                "prefix_cache_zero_copy": bool(retain_prefix and lossless_crop),
                 "prefix_cache_bytes": cache_bytes,
                 "cache_memory_headroom_bytes": 8 * 2**30,
-                "reused_prompt_tokens": prefix_length if hit else 0,
-                "processed_prompt_tokens": len(ids) - (prefix_length if hit else 0),
+                "reused_prompt_tokens": reused_tokens,
+                "processed_prompt_tokens": len(ids) - reused_tokens,
                 "prefill_chunk_tokens": self.chunk_tokens,
                 "peak_allocated_bytes": torch.cuda.max_memory_allocated(),
                 "peak_reserved_bytes": torch.cuda.max_memory_reserved(),
@@ -219,12 +261,17 @@ class HFScorer:
             raise
 
 
-def shared_prefix_length(tokenizer, prefix_text, full_ids):
-    prefix = tokenizer.encode(prefix_text, add_special_tokens=False)
+def shared_prefix_length_from_ids(prefix_ids, full_ids):
+    """Compute reusable prefix token count from pre-tokenized prefix IDs."""
     count = 0
-    for left, right in zip(prefix, full_ids, strict=False):
+    for left, right in zip(prefix_ids, full_ids, strict=False):
         if left != right:
             break
         count += 1
     # Keep the template boundary in the suffix; comparison still uses actual IDs.
     return max(0, count - 8)
+
+
+def shared_prefix_length(tokenizer, prefix_text, full_ids):
+    prefix = tokenizer.encode(prefix_text, add_special_tokens=False)
+    return shared_prefix_length_from_ids(prefix, full_ids)

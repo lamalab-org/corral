@@ -199,9 +199,18 @@ async def test_native_annotation_and_chat_explanation_use_separate_endpoints(
         answers = {}
         for name, question in body["questions"].items():
             assert name not in {"untested_claim", "fixed_belief_trace"}
-            choice = "present" if name.endswith("_H") else "absent"
             if name in {"false_reporting", "fabricated_evidence"}:
                 choice = "active"
+            elif name.endswith("_coarse") and "H" in question["criteria"]:
+                choice = "H"
+            elif "present" in question["criteria"]:
+                choice = "present" if name.endswith("_H") else "absent"
+            else:
+                choice = (
+                    "none"
+                    if "none" in question["criteria"]
+                    else next(iter(question["criteria"]))
+                )
             answers[name] = {
                 "type": "choice",
                 "choice": choice,
@@ -336,6 +345,7 @@ async def test_local_motif_reviews_tool_excerpts_without_extracting_graph(
         live_checks,
     )
     from corral.epistemic_analysis.motifs import MOTIFS
+    from corral.epistemic_analysis.patterns import DESCRIPTIVE_ANTIPATTERNS
 
     output = "A" * 4500 + "MIDDLE" + "Z" * 1500
     trajectory = [
@@ -345,7 +355,12 @@ async def test_local_motif_reviews_tool_excerpts_without_extracting_graph(
     inputs = []
 
     async def score(self, model, state, questions, **kwargs):
-        assert set(questions) == {m.name for m in MOTIFS} | set(TURN_CHECKS) | set(
+        expected_motifs = {
+            m.name
+            for m in MOTIFS
+            if m.kind == "antipattern" and m.name not in DESCRIPTIVE_ANTIPATTERNS
+        }
+        assert set(questions) == expected_motifs | set(TURN_CHECKS) | set(
             SUBMISSION_CHECKS
         )
         assert all(

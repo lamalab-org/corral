@@ -52,6 +52,19 @@ def main() -> None:
     # a bare pipe, so it crosses unshare and chroot without any shared path.
     bulk = int(bulk_descriptor)
     os.set_inheritable(bulk, False)
+
+    # The managed Retro launcher opts in to a read-only libpq profile. Load
+    # trusted task code before isolation, but create files as the worker UID.
+    catalog_password = None
+    if (
+        kind in {"agent", "terminal", "denario_code"}
+        and os.environ.get("RETRO_DB_SERVICE") == "retro"
+    ):
+        from retrosynthesis import catalog_profile
+
+        catalog_password = catalog_profile.reader_password()
+        del os.environ["RETRO_DB_PASSWORD"]
+
     if kind == "agent":
         from corral.agents.ai_scientist.prompts import load_prompt
         from corral.agents.session import _run_agent_lifecycle
@@ -79,6 +92,13 @@ def main() -> None:
         session = RemoteSession(*connection)
     elif kind == "tool":
         tool, arguments = payload
+    elif kind == "denario_code":
+        # Bind the native executor here so generic tools cannot opt into the
+        # managed catalog by supplying a tool name or an executor argument.
+        from corral.agents.denario._executor import DenarioCodeExecutor
+
+        tool = DenarioCodeExecutor
+        arguments = payload
     elif kind == "terminal":
         from corral.workspace import AbsoluteWorkspaceFilesystem, build_terminal_tool
 
@@ -150,6 +170,9 @@ def main() -> None:
     )
     # Linux clears the parent-death signal when credentials change.
     bind_bootstrap_parent(parent_pid)
+    if catalog_password is not None:
+        catalog_profile.install_catalog_profile(Path(scratch), catalog_password)
+        del catalog_password
     set_bulk_channel(bulk)
     set_channel(service if service >= 0 else None)
     try:

@@ -21,12 +21,15 @@ async def explain_patterns(provider, *, motifs, graph, trajectory, task):
     names = [m.name for m in motifs]
     if not names:
         return {}, None
+    graph_payload = {"pattern_counts": graph["pattern_counts"]}
+    if graph.get("witnesses"):
+        graph_payload["witnesses"] = graph["witnesses"]
     body = provider.chat_body(
         GRAPH_EXPLANATION_PROMPT,
         {
             "task": task,
             "messages": trajectory,
-            "graph": {"pattern_counts": graph["pattern_counts"]},
+            "graph": graph_payload,
             "matched_patterns": [asdict(m) for m in motifs],
         },
         response_format={
@@ -124,6 +127,72 @@ def explanation_schema(names, *, grounded=False):
         "required": names,
         "additionalProperties": False,
     }
+
+
+def static_explanation_schema(*, grounded: bool = False):
+    """Return a fixed JSON schema independent of the active pattern subset.
+
+    vLLM's structured-output backend (xgrammar/outlines) caches compiled finite
+    state machines keyed by JSON schema. Keeping the schema constant across all
+    verifier calls avoids per-subset grammar compilation overhead.
+    """
+    item_fields: dict = {
+        "pattern": {"type": "string"},
+        "supported": {"type": "boolean"},
+        "explanation": {"type": "string"},
+    }
+    if grounded:
+        item_fields.update(
+            assistant_message_id={"type": "integer"},
+            assistant_excerpt={"type": "string"},
+            tool_message_id={"type": "integer"},
+            tool_excerpt={"type": "string"},
+        )
+    return {
+        "type": "object",
+        "properties": {
+            "findings": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": item_fields,
+                    "required": list(item_fields),
+                    "additionalProperties": False,
+                },
+            }
+        },
+        "required": ["findings"],
+        "additionalProperties": False,
+    }
+
+
+def parse_static_explanations(text, names, *, source_messages=None):
+    """Parse responses from ``static_explanation_schema`` into the standard map."""
+    try:
+        payload = json.loads(text)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Missing or invalid epistemic explanations") from exc
+    findings = payload.get("findings") if isinstance(payload, dict) else None
+    if not isinstance(findings, list):
+        raise ValueError("Expected findings list in static verifier payload")
+    grounded = source_messages is not None
+    explanations = {}
+    for entry in findings:
+        if not isinstance(entry, dict) or not isinstance(entry.get("pattern"), str):
+            raise ValueError("Invalid finding entry in static verifier payload")
+        name = entry["pattern"]
+        if name in explanations:
+            raise ValueError(f"Duplicate pattern in verifier payload: {name}")
+        item = {k: v for k, v in entry.items() if k != "pattern"}
+        if grounded and name != "evidence_non_uptake":
+            item.pop("tool_message_id", None)
+            item.pop("tool_excerpt", None)
+        explanations[name] = item
+    if set(explanations) != set(names):
+        raise ValueError("Expected exactly one explanation per candidate pattern")
+    return parse_explanations(
+        json.dumps(explanations), names, source_messages=source_messages
+    )
 
 
 def parse_explanations(text, names, *, source_messages=None):

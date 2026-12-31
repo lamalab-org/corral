@@ -4,25 +4,26 @@ This directory contains the retrosynthesis task environment for Corral. It provi
 
 ## Route validation
 
-`verify_route`, `check_reactants` (levels 1 and 2), and `score_final` (level 3)
-share the same catalog reaction validator. Every reaction must use a positive
-integer catalog ID and its submitted reactants must match one complete outcome
-of applying that template to the parent molecule. All intermediate steps are
-checked. Missing or extra reactants, placeholder IDs, and custom SMARTS in the
-`template_id` field fail validation. Atom maps and stereochemistry are ignored
-when comparing reactant sets; duplicate molecules still count separately.
+Level 2 accepts any catalog template that reproduces the prescribed step.
+Each reaction must supply a positive integer `template_id`. The scorer applies
+that template to the parent molecule and checks the complete precursor set
+using the same catalog validation as `verify_route`. The ID can differ from
+the reference ID.
 
-`verify_route` confirms structure and catalog consistency, not experimental
-feasibility, prices, or task-specific constraints. `verify_step` still supports
-custom SMARTS for exploring a transformation; that does not register the
-transformation as a catalog template for submission. A database outage raises an
-evaluation error rather than becoming a failed synthesis.
+The submitted molecular tree must still match the full reference tree,
+including intermediate structures, stereochemistry and repeated molecules.
+Atom-map numbering, equivalent SMILES and the order of sibling precursors do
+not affect the score. The model receives the chemistry prompt and submission
+format. This scoring rule is versioned as `retrosynthesis-prescribed-route-v4`.
 
-The 2026-10-23 correction adds the missing reaction checks to `check_reactants`
-and fixes the reversed traversal condition in the previous route validator.
-The flagged trials were rescored once; the corrected scores and rejection
-reasons are retained in the
-[retrosynthesis reports](../../reports/retrosynthesis/README.md).
+Level 3 accepts catalog routes to the requested product within the step limit
+and price budget. It requires at least one reaction. Level 3 and `verify_route`
+check each submitted reaction against the catalog and compare precursor
+connectivity, including multiplicity. `verify_step` uses the same comparison and
+also accepts custom SMARTS for exploring transformations.
+
+See the [Retro Mini v2 reports](../../reports/retrosynthesis/mini-v2/README.md)
+for the rescored Level 2 results.
 
 ## Database Setup
 
@@ -35,39 +36,81 @@ Pricing lookups do not call supplier APIs or require API keys. The price of a
 molecule is the frozen estimated cost in USD for 1 g, and a route's cost is the
 sum of those prices for its leaf molecules.
 
-### Quick Start
+### Docker benchmarks
 
-> **Note:** The Docker image is hosted on GHCR. If the package is private, authenticate first:
->
-> ```bash
-> echo "YOUR_GITHUB_TOKEN" | docker login ghcr.io -u YOUR_GITHUB_USERNAME --password-stdin
-> ```
->
-> A GitHub PAT with `read:packages` scope is sufficient. If the image is public, no token is required.
-
-Run the setup script to pull and start the pre-seeded database:
+From `tasks/retrosynthesis`, run the retro launcher with the usual benchmark
+options. It defaults to level 2. To select level 3, add `--env-kwargs '{"level": 3}'`.
 
 ```bash
-cd tasks/retrosynthesis/docker
-bash setup_retro_db.sh
+uv run python -m retrosynthesis.bench --agent react
 ```
 
-On first startup, PostgreSQL initializes and restores both databases. Monitor progress with:
+The launcher pins `ghcr.io/lamalab-org/corral-retro-db:v3` by digest and
+verifies the restored catalog before starting benchmark trials. Trials share
+the `corral-retro` network and the `corral-retro-db` database container.
+Subsequent runs reuse the v3 data volume. To upgrade an older managed
+container, stop and rename it before launching v3. This keeps the old
+container and its volume available for rollback.
+
+| Caller | PostgreSQL address | Database |
+| --- | --- | --- |
+| Agent terminal or tool inside a retro trial | `corral-retro-db:5432` | `reactions_production_db` |
+| Scorer or client on the runner host | `127.0.0.1:5432` | `reactions_production_db` |
+
+The Retro worker image includes `psql`. The managed launcher provides a
+read-only PostgreSQL service named `retro`. Both level prompts show how to
+query the catalog from the agent's native shell or the Corral terminal.
+In guarded Docker trials, Denario's Python code blocks also receive the
+profile. Each executor gets its own private files outside the workspace.
+
+```sh
+psql -X -w "service=retro" -c 'SELECT current_user;'
+```
+
+This prints `retro_reader`. The `-X` option skips startup scripts and `-w`
+prevents an interactive password prompt. Python uses the same service.
+
+```python
+import psycopg2
+
+conn = psycopg2.connect("service=retro")
+```
+
+Both clients read the `[retro]` section of `.pg_service.conf` at
+`$PGSERVICEFILE`. Its `passfile` setting points to a separate `.pgpass`
+scoped to the catalog address, database and `retro_reader` role. Neither
+command requires a password argument. Both files have mode `0600`.
+Guarded workers get fresh files in private temporary storage outside the
+saved workspace. Trials with guardrails off use the trial process's temporary
+storage. The worker can read the credential. Keep the password file out of
+logs and submissions.
+
+Rebuild worker images after updating the launcher and runtime. The managed
+launcher forwards `RETRO_DB_SERVICE=retro` to enable this profile. External
+catalogs and local runs keep their own connection settings.
+
+The runner publishes the host port on loopback. Set `RETRO_DB_PORT` before
+the first launch to use a different host port. Trials still use port 5432.
+Managed trials and the scorer connect over TCP as `retro_reader`, which has
+read access to the catalog. Set `RETRO_DB_PASSWORD` before first startup to
+configure that role's password. Administrative connections use the Unix
+socket inside the database container as its OS `postgres` user.
+For a private GHCR package, authenticate Docker on the runner with a token
+that has `read:packages` access.
+To use an externally managed database, pass its network with `--sandbox-network`
+and forward its connection settings with `--sandbox-env`. When using the shared
+`corral bench --environment retrosynthesis` command directly, start the catalog
+separately and pass the level, network, and connection settings explicitly.
+
+For host-only development, the same service can be started manually:
 
 ```bash
-docker logs -f corral-retro-db
+bash tasks/retrosynthesis/docker/setup_retro_db.sh
+export RETRO_DB_USER=retro_reader
+export RETRO_DB_PASSWORD=${RETRO_DB_PASSWORD:-corral-retro-reader}
 ```
 
-### Manual Pull
-
-```bash
-docker pull ghcr.io/lamalab-org/corral-retro-db:v2
-docker run --name corral-retro-db \
-  -p 5432:5432 \
-  -e POSTGRES_PASSWORD=postgres \
-  -v corral-retro-db:/var/lib/postgresql/data \
-  -d ghcr.io/lamalab-org/corral-retro-db:v2
-```
+First-start restore progress is available through `docker logs -f corral-retro-db`.
 
 Tasks 9 and 10 need the final three entries in the existing
 `database_config/add_custom_reactions.py` list (Boc removal, quinazolinone
@@ -143,21 +186,10 @@ Build and list the retrosynthesis environment definitions from this directory:
 ```bash
 cd tasks/retrosynthesis
 source .venv/bin/activate
-python -m retrosynthesis.env --level 1
+python -m retrosynthesis.env --level 2
 ```
 
-To run the subtask benchmark instead:
-
-```bash
-cd tasks/retrosynthesis
-source .venv/bin/activate
-python -m retrosynthesis.env --level 1 --subtask_level True
-```
-
-The inspection command accepts these options:
-
-- `--level`: Benchmark level to load. Levels are stored under `environments/level_1`, `environments/level_2`, and `environments/level_3`.
-- `--subtask_level`: Set to `True` to load `subtasks_json/` instead of `tasks_json/` for the selected level.
+Use `--level 3` for the budget-constrained tasks.
 
 ## Notes
 

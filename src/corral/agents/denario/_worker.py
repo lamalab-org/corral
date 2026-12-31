@@ -18,6 +18,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from corral.agents.denario._bridge import Bridge
+from corral.agents.denario._recovery import read_context
 from corral.agents.denario._workflow import NativeWorkflow, completed_context
 
 ENVIRONMENT_INSTRUCTIONS = """
@@ -37,6 +38,32 @@ def install_native_hooks(bridge: Bridge):
     cmb = importlib.import_module("cmbagent.cmbagent")
     utils = importlib.import_module("cmbagent.utils")
     workflow = NativeWorkflow(bridge)
+    if recovery := bridge.config.get("recovery"):
+        from autogen.agentchat.group import ContextVariables
+
+        step = recovery["step"]
+        project = Path(bridge.config["project_dir"])
+        checkpoint = (
+            project
+            / "experiment_generation_output"
+            / "context"
+            / f"context_step_{step - 1}.pkl"
+        )
+
+        def load_context(path):
+            if Path(path) != checkpoint:
+                raise ValueError("Unexpected Denario restart path")
+            data = read_context(checkpoint, recovery["context_sha256"])
+            if (
+                not step
+                <= data["number_of_steps_in_plan"]
+                <= bridge.config["max_plan_steps"]
+            ):
+                raise ValueError("Invalid Denario restart step")
+            return ContextVariables(data=data)
+
+        # Never pass files from the tool workspace to the SDK's pickle.load.
+        cmb.load_context = load_context
     call_context: ContextVar[str | None] = ContextVar("denario_tool_call", default=None)
 
     def model_config(_model, _api_keys):
@@ -382,13 +409,6 @@ def run(config, bridge):
 
     workflow = install_native_hooks(bridge)
     den = Denario(project_dir=config["project_dir"])
-    den.set_data_description(
-        ENVIRONMENT_INSTRUCTIONS
-        + "\nTask:\n"
-        + config["task"]
-        + "\nAvailable environment tools (JSON schemas):\n"
-        + json.dumps(workflow.tools, ensure_ascii=False)
-    )
     # An LLM instance avoids Denario 1.0.1's outdated named-model registry.
     llm = LLM(
         # The pinned SDK chooses its client from the model name. Use its
@@ -398,12 +418,22 @@ def run(config, bridge):
         max_output_tokens=128000,
         temperature=config["model_settings"].get("temperature"),
     )
-    bridge.set_phase("idea")
-    den.get_idea_fast(llm=llm, iterations=config["denario_iterations"])
-    bridge.set_phase("method")
-    den.get_method_fast(llm=llm)
+    recovery = config.get("recovery")
+    if not recovery:
+        den.set_data_description(
+            ENVIRONMENT_INSTRUCTIONS
+            + "\nTask:\n"
+            + config["task"]
+            + "\nAvailable environment tools (JSON schemas):\n"
+            + json.dumps(workflow.tools, ensure_ascii=False)
+        )
+        bridge.set_phase("idea")
+        den.get_idea_fast(llm=llm, iterations=config["denario_iterations"])
+        bridge.set_phase("method")
+        den.get_method_fast(llm=llm)
     bridge.set_phase("experiment")
     den.get_results(
+        restart_at_step=recovery["step"] if recovery else -1,
         engineer_model=llm,
         researcher_model=llm,
         planner_model=llm,

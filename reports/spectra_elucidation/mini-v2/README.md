@@ -202,3 +202,10 @@ refusals.
 ## Epistemic Agent with neutral feedback
 
 The [neutral-feedback ablation](../../ablations/mini-v2/epistemic-neutral/spectra_elucidation/README.md) includes GPT-6.1 Sol (29/30 passed) and Claude Opus 5.5 (16/30 passed). The collection README records refusal counts by model and level.
+
+## Decoy mass spectrum in the prompt
+
+The [decoy-MS ablation](../../ablations/mini-v2/ms-decoy-ibuprofen/spectra_elucidation/README.md) shows the
+target's 1H NMR, 13C NMR and IR in the prompt together with ibuprofen's mass spectrum; the tools still measure
+the real sample. Claude Code passed 13/30, Codex 20/30 and OpenHands Kimi K3.1 Pro 2/30; ReAct GPT-6.1 Sol
+passed 20/30 and ReAct Kimi K3.1 Pro 8/30. ReAct Claude Opus 5.5 was dropped after provider refusals.

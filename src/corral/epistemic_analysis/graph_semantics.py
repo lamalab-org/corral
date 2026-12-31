@@ -8,9 +8,11 @@ from collections import defaultdict
 from itertools import pairwise
 
 from .context import task_message_indices
+from .pattern_scope import mark_neutral_tool_results
 from .schema import content_hash
+from .sources.inputs import CheckInput
 
-GRAPH_SEMANTICS_VERSION = "task-given-evidence-claim-spans-shared-roles-final-claims-v2"
+GRAPH_SEMANTICS_VERSION = "task-given-evidence-claim-spans-shared-roles-final-claims-v3"
 
 # Conservative boundaries: do not break formulas, decimal numbers, nested data,
 # or quoted strings. The model still decides whether a clause is a scientific claim.
@@ -202,4 +204,4 @@ def annotate_node_semantics(nodes, trace, view):
                     n["node_id"] for n in shared if n is not node
                 ]
                 node["role_overlap"] = "same_passage"
-    return nodes
+    return mark_neutral_tool_results(nodes, CheckInput(trace)) if nodes else nodes

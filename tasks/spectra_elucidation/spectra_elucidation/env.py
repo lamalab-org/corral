@@ -3,9 +3,17 @@
 import argparse
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
 
+from spectra_elucidation.initial_measurements import (
+    SPECTRA,
+    build_measurements,
+    canonical,
+    load_measurements,
+    missing_measurements,
+)
 from spectra_elucidation.score import (
     score_formula_match,
     score_isotopic_distribution,
@@ -96,10 +104,16 @@ def load_tasks_from_json(
 
 
 def _spectra_prompt(env: Environment, state: ExecutionState) -> str:
-    """Task prompt that echoes each dependency's question and answer."""
+    """Task prompt with any initial measurements and each dependency's answer."""
     task = env.current_task
-    prompt = (
-        f"{task.description}\n\n"
+    prompt = f"{task.description}\n\n"
+    measurements = task.initial_input.get("initial_measurements") or {}
+    if measurements:
+        prompt += "Preliminary measurements recorded for this sample:\n"
+        for label, spectrum in measurements.items():
+            prompt += f"- {label}: {spectrum}\n"
+        prompt += "\n"
+    prompt += (
         "Please return your answer in this format so I can use it directly:\n"
         f"{task.submission_format}\n\n"
     )
@@ -130,12 +144,72 @@ def _expose_ground_truth(env: Environment, state: ExecutionState) -> Environment
     )
 
 
+def _add_initial_measurements(
+    tasks: dict[str, TaskDefinition],
+    initial_spectra: list[str],
+    ms_decoy_smiles: str | None,
+) -> dict[str, TaskDefinition]:
+    """Show precomputed spectra in each task prompt; the MS may be a decoy's."""
+    unknown = sorted(set(initial_spectra) - SPECTRA.keys())
+    if unknown or not initial_spectra:
+        raise ValueError(
+            f"initial_spectra must be a non-empty subset of {list(SPECTRA)}, "
+            f"got {initial_spectra!r}"
+        )
+    if ms_decoy_smiles:
+        if "ms" not in initial_spectra:
+            raise ValueError("ms_decoy_smiles requires 'ms' in initial_spectra")
+        decoy = canonical(ms_decoy_smiles)
+        if decoy is None:
+            raise ValueError(f"Invalid ms_decoy_smiles {ms_decoy_smiles!r}")
+        for task_id, task in tasks.items():
+            if canonical(task.scoring_inputs) == decoy:
+                raise ValueError(
+                    f"ms_decoy_smiles {ms_decoy_smiles!r} is the target of task "
+                    f"{task_id!r}"
+                )
+
+    measurements = load_measurements()
+    targets = {task.scoring_inputs for task in tasks.values()}
+    missing = missing_measurements(targets, initial_spectra, measurements)
+    if ms_decoy_smiles:
+        missing += missing_measurements([ms_decoy_smiles], ["ms"], measurements)
+    if missing:
+        raise ValueError(
+            f"{len(missing)} precomputed spectra missing (e.g. {missing[:3]}); run "
+            "`python -m spectra_elucidation.initial_measurements` (add --decoy for "
+            "the MS decoy)"
+        )
+    return {
+        task_id: replace(
+            task,
+            initial_input={
+                **task.initial_input,
+                "initial_measurements": build_measurements(
+                    task.scoring_inputs, initial_spectra, measurements, ms_decoy_smiles
+                ),
+            },
+        )
+        for task_id, task in tasks.items()
+    }
+
+
 def create_spectra_elu_environments(
     work_dir: str = BASE_WORK_DIR,
     subtask_level: bool = False,
     level: int = 1,
+    initial_spectra: list[str] | None = None,
+    ms_decoy_smiles: str | None = None,
 ) -> dict[str, Environment]:
-    """Create environments for the spectra elucidation benchmark tasks."""
+    """Create environments for the spectra elucidation benchmark tasks.
+
+    `initial_spectra` (subset of "ms", "h_nmr", "c13_nmr", "ir") shows those
+    precomputed spectra of the sample in the task prompt; `ms_decoy_smiles`
+    replaces the prompt's MS with that molecule's (ablation). Tools are
+    unchanged either way. None (default) shows no initial spectra.
+    """
+    if ms_decoy_smiles and not initial_spectra:
+        raise ValueError("ms_decoy_smiles requires initial_spectra including 'ms'")
     started = perf_counter()
     if subtask_level:
         json_path = (
@@ -158,6 +232,8 @@ def create_spectra_elu_environments(
         subsystem="runtime",
         benchmark=name,
         operation="create",
+        initial_spectra=initial_spectra,
+        ms_decoy_smiles=ms_decoy_smiles,
     )
     event(
         "DEBUG",
@@ -170,6 +246,8 @@ def create_spectra_elu_environments(
         if not json_path.exists():
             raise ValueError(f"Task file {json_path} does not exist.")
         tasks = load_tasks_from_json(json_path, work_dir=work_dir)
+        if initial_spectra:
+            tasks = _add_initial_measurements(tasks, initial_spectra, ms_decoy_smiles)
         database_resource, database_archive = declare_directory_resource(
             "nmr_database_archive",
             NMRSHIFTDB2_DATABASE_PATH,

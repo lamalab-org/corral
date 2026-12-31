@@ -678,6 +678,9 @@ def build_terminal_tool(filesystem: WorkspaceFilesystem) -> Tool:
             "LANG": "C.UTF-8",
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
         }
+        # Forward only a worker-provisioned profile, never the host's libpq settings.
+        if service_file := os.environ.get("CORRAL_TERMINAL_PGSERVICEFILE"):
+            environment["PGSERVICEFILE"] = service_file
         # Preserve numerical library limits without exposing the controller's
         # credentials to commands run by the agent.
         for name in (

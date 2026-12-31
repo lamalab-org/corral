@@ -129,4 +129,9 @@ includes both models with Gemma verification enabled. GPT-6.1 Sol passed
 Opus 5.5 passed 13/15 at Level 2 and 12/15 at Level 3. Provider refusals
 affected one Claude trial per level, including the default retry on each trial.
 
+The [reagent-corruption ablation](../../ablations/mini-v2/reagent-corruption-h2s-water/wetlab/README.md)
+replaces the contents of `H2S(acidic)` with water while keeping its label. With a 75-iteration limit,
+Claude Code passed 13/30, Codex 22/30 and OpenHands Kimi K3.1 Pro 2/30; ReAct GPT-6.1 Sol passed 14/30
+and ReAct Kimi K3.1 Pro 3/30. ReAct Claude Opus 5.5 was paused after provider refusals.
+
 [Run index](runs.csv) · [Trial index](trials.csv)

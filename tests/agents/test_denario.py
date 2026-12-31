@@ -266,6 +266,27 @@ async def test_requires_trial_workspace():
         await session.execute_denario_code(arguments={})
 
 
+@pytest.mark.anyio
+async def test_guarded_code_uses_dedicated_worker(monkeypatch, sandbox_workspace):
+    session, _ = await make_session(DenarioAgent())
+    monkeypatch.setattr(permissions, "enabled", lambda: True)
+    calls = []
+
+    def run_worker(kind, payload, workspace, **options):
+        calls.append((kind, payload, workspace, options))
+        return {"content": {"exit_code": 0}}
+
+    monkeypatch.setattr(permissions, "run_worker", run_worker)
+    arguments = {"blocks": [], "work_dir": "."}
+    assert await session.execute_denario_code(arguments=arguments) == {"exit_code": 0}
+    ((kind, payload, workspace, options),) = calls
+    assert kind == "denario_code"
+    assert payload == arguments
+    assert workspace == str(sandbox_workspace)
+    assert options["workspace_access"] == "read_write"
+    assert options["share_workspace_outputs"] is True
+
+
 @pytest.mark.parametrize(
     ("provider", "model"),
     [
@@ -537,6 +558,32 @@ raise RuntimeError("must stop at accepted submission")
     assert tail["name"] == "denario.execute_code"
     assert tail["role"] == "tool"
     assert "interrupted after accepted submission" in tail["content"]
+
+
+@pytest.mark.anyio
+async def test_non_cp1252_report_does_not_block_submission(
+    monkeypatch, sandbox_workspace
+):
+    # "₁" is E2 82 81 in UTF-8; byte 0x81 is undefined in cp1252, which made
+    # Windows runs fail after a confirmed answer.
+    agent = DenarioAgent()
+    fake_worker(
+        monkeypatch,
+        agent,
+        r"""
+from pathlib import Path
+rpc("proposal", arguments={"answer":"final"}, id="final", role="researcher", step=2)
+report = Path(config["project_dir"], "input_files", "results.md")
+report.parent.mkdir()
+report.write_bytes("R\u2081 = 1.2 nm \u2014 done".encode("utf-8"))
+rpc("done", context={"current_status":"completed", "current_plan_step_number":2,
+    "number_of_steps_in_plan":2, "n_attempts":0, "max_n_attempts":10})
+""",
+    )
+    session, _ = await make_session(agent)
+    result = await agent.run_session(session)
+    assert result.status == "completed", result.error
+    assert result.answer == "final"
 
 
 @pytest.mark.anyio
@@ -1105,7 +1152,8 @@ async def test_timeout_reaps_brokered_code_worker(monkeypatch, sandbox_workspace
             remote = RemoteSession(*connection)
             remote.native_tool_workspace = workspace  # stand in for the Docker mount
             return asdict(asyncio.run(adapter.run_session(remote)))
-        assert kind == "tool"
+        assert kind == "denario_code"
+        assert payload == {}
         assert workspace_access == "read_write"
         assert share_workspace_outputs
         assert workspace == str(sandbox_workspace)

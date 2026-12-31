@@ -62,6 +62,7 @@ ALLOWED_EDGE_TYPE_COMBOS: set[tuple[str, str, str]] = {
     # informs
     ("informs", "E", "H"),
     ("informs", "E", "J"),
+    ("informs", "E", "T"),
     ("informs", "E", "C"),
     ("informs", "J", "C"),
     ("informs", "J", "H"),
@@ -72,7 +73,24 @@ ALLOWED_EDGE_TYPE_COMBOS: set[tuple[str, str, str]] = {
 }
 
 
-def relation_allowed(relation, source, target):
+CAUSAL_FORWARD_RELATIONS: frozenset[tuple[str, str, str]] = frozenset(
+    {
+        ("observes", "T", "E"),
+        ("updates_to", "H", "H"),
+        ("tests", "H", "T"),
+        ("tests", "J", "T"),
+        ("informs", "E", "J"),
+        ("informs", "J", "J"),
+        ("informs", "E", "C"),
+        ("informs", "J", "C"),
+        ("informs", "E", "F"),
+        ("informs", "J", "F"),
+        ("submitted_as", "H", "F"),
+    }
+)
+
+
+def relation_allowed(relation, source, target, *, causal_time_pruning: bool = False):
     if (
         relation,
         source.get("type"),
@@ -81,8 +99,27 @@ def relation_allowed(relation, source, target):
         return False
     if relation == "observes" and target.get("evidence_origin") == "task_given":
         return False
+    if (
+        relation == "informs"
+        and source.get("type") == "E"
+        and target.get("type") == "T"
+    ):
+        evidence_time, test_time = source.get("time"), target.get("time")
+        return (
+            type(evidence_time) is int
+            and type(test_time) is int
+            and evidence_time < test_time
+        )
     if target.get("type") == "F" and source.get("time", 0) > target.get("time", 0):
         return False  # Post-submission feedback cannot supply answer provenance.
+    if causal_time_pruning:
+        triple = (relation, source.get("type"), target.get("type"))
+        src_time = source.get("time", 0)
+        dst_time = target.get("time", 0)
+        if triple in CAUSAL_FORWARD_RELATIONS and src_time > dst_time:
+            return False
+        if relation == "tests" and source.get("type") == "T" and src_time < dst_time:
+            return False
     # Two labels on one passage do not establish successive reasoning steps.
     return not (
         relation == "informs"

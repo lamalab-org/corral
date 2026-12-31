@@ -6,10 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from rdkit import Chem
 from retrosynthesis.retrosynthesis_utils import (
-    _fragment_mapped_smiles,
-    _get_full_mapped_smiles,
     _is_buyable,
     check_price,
     detect_functional_groups_in_molecule,
@@ -22,9 +19,11 @@ from retrosynthesis.retrosynthesis_utils import (
 )
 
 
-@pytest.mark.parametrize("already_imported", [False, True])
+@pytest.mark.parametrize(
+    ("primary_present", "already_imported"), [(True, False), (True, True), (False, True)]
+)
 def test_custom_import_preserves_a_different_template_with_the_same_hash(
-    monkeypatch, already_imported
+    monkeypatch, primary_present, already_imported
 ):
     monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "database_config"))
     importer = importlib.import_module("add_custom_reactions")
@@ -36,12 +35,17 @@ def test_custom_import_preserves_a_different_template_with_the_same_hash(
     assert methyl_smarts != smarts
     conn = MagicMock()
     cursor = conn.cursor.return_value
+    fingerprint = result["templates"]["template_hash"]
+    exact_hash = hashlib.sha256(smarts.encode()).hexdigest()
+    cursor.fetchall.return_value = []
+    if primary_present:
+        cursor.fetchall.return_value.append((fingerprint, methyl_smarts, 70274))
+    if already_imported:
+        cursor.fetchall.return_value.append((exact_hash, smarts, 1914400))
     metadata_count = sum(len(values) for values in result["bonds"].values()) + sum(
         len(values) for values in result["fgs"].values()
     )
     cursor.fetchone.side_effect = [
-        (70274, methyl_smarts),
-        (1914400, smarts) if already_imported else None,
         *([] if already_imported else [(1914400,)]),
         *([(1,)] * metadata_count),
     ]
@@ -49,7 +53,8 @@ def test_custom_import_preserves_a_different_template_with_the_same_hash(
     added = importer.insert_reaction_to_database(conn, result)
 
     assert added["reaction_id"] == 1914400
-    assert added["template_hash"] == hashlib.sha256(smarts.encode()).hexdigest()
+    assert added["template_hash"] == exact_hash
+    assert result["templates"]["template_hash"] == fingerprint
     updates = [
         call
         for call in cursor.execute.call_args_list
@@ -207,6 +212,50 @@ class TestCheckPrice:
 class TestDetectFunctionalGroups:
     """Tests for detect_functional_groups_in_molecule function."""
 
+    @pytest.mark.parametrize(
+        ("smiles", "expected"),
+        [
+            ("O=C1C=CCC1", {"five-membered ring"}),  # Ring in reaction 6
+            ("O=C1CCCC1", {"five-membered ring"}),
+            ("C1=CCC1", {"four-membered ring"}),
+            ("c1ccoc1", {"five-membered ring", "furan"}),
+            ("c1ccc2occc2c1", {"five-membered ring"}),
+            ("C=CCCC", set()),
+        ],
+    )
+    def test_ring_labels_in_runtime_and_database_builder(self, smiles, expected, monkeypatch):
+        monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "database_config"))
+        builder = importlib.import_module("phase_b_chemistry_utils")
+        ring_labels = {"four-membered ring", "five-membered ring", "furan"}
+        runtime_labels = set(detect_functional_groups_in_molecule(smiles))
+        builder_labels = set(builder.detect_functional_groups_in_molecule(smiles))
+        assert runtime_labels & ring_labels == expected
+        assert builder_labels & ring_labels == expected
+
+    @pytest.mark.parametrize(
+        ("label", "examples", "counterexamples"),
+        [
+            ("aldehyde", ["CC=O", "O=C", "O=Cc1ccccc1"], ["CC(C)=O", "OC=O", "COC=O"]),
+            ("thiol", ["CCS", "Sc1ccccc1"], ["CSC", "CSSC", "CC(=O)S"]),
+            (
+                "amide",
+                ["CC(N)=O", "CC(=O)NC", "CC(=O)N(C)C", "NC=O", "O=C1CCN1"],
+                ["CCN", "NC(=O)N", "COC(=O)N", "O=C1CCC(=O)N1"],
+            ),
+        ],
+    )
+    def test_functional_groups_with_implicit_hydrogens(self, label, examples, counterexamples):
+        for smiles in examples:
+            assert label in detect_functional_groups_in_molecule(smiles), smiles
+        for smiles in counterexamples:
+            assert label not in detect_functional_groups_in_molecule(smiles), smiles
+
+    def test_side_chain_amide_loss_with_a_retained_lactam(self, monkeypatch):
+        monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "database_config"))
+        builder = importlib.import_module("phase_b_chemistry_utils")
+        changes = builder.get_functional_groups("CC(=O)NC1CN(C)C1=O>>NC1CN(C)C1=O")
+        assert changes == {"formed": ["primary amine"], "broken": ["amide"]}
+
     def test_invalid_smiles(self):
         """Test with invalid SMILES."""
         result = detect_functional_groups_in_molecule("invalid_smiles")
@@ -228,69 +277,6 @@ class TestGetFunctionalGroups:
         # Invalid SMILES returns empty list instead of raising exception
         result = get_functional_groups("invalid_smiles")
         assert result == []
-
-
-class TestFragmentMappedSmiles:
-    """Tests for _fragment_mapped_smiles function."""
-
-    def test_fragment_simple_molecule(self):
-        """Test fragmenting a simple molecule."""
-        mol = Chem.MolFromSmiles("CCO")
-        # Fragment containing first two carbons (indices 0, 1)
-        result = _fragment_mapped_smiles(mol, (0, 1))
-        assert isinstance(result, str)
-        # Result should contain atom maps
-        assert ":" in result
-
-    def test_fragment_benzene(self):
-        """Test fragmenting benzene ring."""
-        mol = Chem.MolFromSmiles("c1ccccc1")
-        # Fragment containing first three atoms
-        result = _fragment_mapped_smiles(mol, (0, 1, 2))
-        assert isinstance(result, str)
-
-    def test_fragment_preserves_mapping(self):
-        """Test that atom mapping is preserved."""
-        mol = Chem.MolFromSmiles("CCCO")
-        result = _fragment_mapped_smiles(mol, (0, 1, 2))
-        # Check that map numbers are present
-        assert ":1]" in result or ":2]" in result or ":3]" in result
-
-
-class TestGetFullMappedSmiles:
-    """Tests for _get_full_mapped_smiles function."""
-
-    def test_full_mapping_single_group(self):
-        """Test full mapping with single functional group."""
-        mol = Chem.MolFromSmiles("CCO")
-        all_atom_indices = [(0, 1, 2)]
-        result = _get_full_mapped_smiles(mol, all_atom_indices)
-        assert isinstance(result, str)
-        # Should have atom maps for all three atoms
-        assert ":1]" in result
-        assert ":2]" in result
-        assert ":3]" in result
-
-    def test_full_mapping_multiple_groups(self):
-        """Test full mapping with multiple functional groups."""
-        mol = Chem.MolFromSmiles("CC(=O)C")
-        all_atom_indices = [(0, 1), (1, 2, 3)]
-        result = _get_full_mapped_smiles(mol, all_atom_indices)
-        assert isinstance(result, str)
-        # Should have atom maps
-        assert ":" in result
-
-    def test_full_mapping_overlapping_groups(self):
-        """Test with overlapping atom indices."""
-        mol = Chem.MolFromSmiles("CCCO")
-        all_atom_indices = [(0, 1), (1, 2), (2, 3)]
-        result = _get_full_mapped_smiles(mol, all_atom_indices)
-        assert isinstance(result, str)
-        # All atoms should be mapped
-        assert ":1]" in result
-        assert ":2]" in result
-        assert ":3]" in result
-        assert ":4]" in result
 
 
 class TestReturnMatching:

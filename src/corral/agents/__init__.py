@@ -6,6 +6,7 @@ from corral.agents.ai_scientist import (
     SakanaAIScientistConfig,
 )
 from corral.agents.base_agent import BaseAgent
+from corral.agents.bookkeeper import BookkeeperAgent
 from corral.agents.epistemic import EpistemicAgent
 from corral.agents.llm_planner import LLMPlanner
 from corral.agents.react import ReActAgent
@@ -68,6 +69,7 @@ __all__ = [
     "AgentStatus",
     "AgentUsage",
     "BaseAgent",
+    "BookkeeperAgent",
     "ClaudeCodeAgent",
     "CodexAgent",
     "DenarioAgent",

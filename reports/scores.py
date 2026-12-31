@@ -4,9 +4,10 @@ Run from the repository root:
     git lfs pull --include='reports/*/full/runs.csv' --exclude=''
     python reports/scores.py                      # every environment
     python reports/scores.py afm corral_md        # some environments
+    python reports/scores.py --mini-v2 afm       # Mini v2 scores
     python reports/scores.py --markdown out.md    # tables for a PR comment
 
-Reads only `reports/<environment>/full/runs.csv`. Download any Git LFS indexes first;
+Reads `reports/<environment>/<collection>/runs.csv`. Download any Git LFS indexes first;
 tabulation needs no network access or packages beyond the standard library.
 The overview shows pass@k
 (share of tasks solved in at least one of k trials) and pass^k (share of tasks
@@ -36,8 +37,8 @@ PAIRS = (
 MISSING = "—"
 
 
-def environments() -> list[Path]:
-    return sorted(p.parent for p in REPORTS_DIR.glob("*/full/runs.csv"))
+def environments(collection: str = "full") -> list[Path]:
+    return sorted(p.parent for p in REPORTS_DIR.glob(f"*/{collection}/runs.csv"))
 
 
 def read_runs(env_dir: Path) -> list[dict]:
@@ -45,10 +46,10 @@ def read_runs(env_dir: Path) -> list[dict]:
         return list(csv.DictReader(f))
 
 
-def pairs(runs: list[dict]) -> list[tuple[str, str]]:
+def pairs(runs: list[dict], *, mini_v2: bool = False) -> list[tuple[str, str]]:
     """The standard pairs, then any other pair found in the runs."""
     found = {(r["agent"], r["model"]) for r in runs}
-    return [*PAIRS, *sorted(found - set(PAIRS))]
+    return sorted(found) if mini_v2 else [*PAIRS, *sorted(found - set(PAIRS))]
 
 
 def levels(runs: list[dict]) -> list[str]:
@@ -76,7 +77,9 @@ def trials_per_task(results: list[tuple[str, list[dict]]]) -> str:
     return ks.pop() if len(ks) == 1 else "k"
 
 
-def overview(results: list[tuple[str, list[dict]]], column: str) -> list[str]:
+def overview(
+    results: list[tuple[str, list[dict]]], column: str, *, mini_v2: bool = False
+) -> list[str]:
     """One metric per agent and model (rows) and environment (columns)."""
     all_runs = [run for _, runs in results for run in runs]
     header = ["Agent / model"]
@@ -86,7 +89,7 @@ def overview(results: list[tuple[str, list[dict]]], column: str) -> list[str]:
         "| " + " | ".join(header) + " |",
         "|---|" + "---:|" * len(results),
     ]
-    for agent, model in pairs(all_runs):
+    for agent, model in pairs(all_runs, mini_v2=mini_v2):
         cells = [f"{agent} / {model}"]
         for _, runs in results:
             by_level = {
@@ -126,7 +129,7 @@ def details(env: str, runs: list[dict], k: str) -> list[str]:
     return [*lines, "", "</details>"]
 
 
-def markdown(results: list[tuple[str, list[dict]]]) -> str:
+def markdown(results: list[tuple[str, list[dict]]], *, mini_v2: bool = False) -> str:
     runs = sum(len(r) for _, r in results)
     trials = sum(int(run["trials"]) for _, r in results for run in r)
     k = trials_per_task(results)
@@ -137,11 +140,11 @@ def markdown(results: list[tuple[str, list[dict]]]) -> str:
         "",
         f"**Pass@{k}**",
         "",
-        *overview(results, "pass_at_k"),
+        *overview(results, "pass_at_k", mini_v2=mini_v2),
         "",
         f"**Pass^{k}**",
         "",
-        *overview(results, "pass_hat_k"),
+        *overview(results, "pass_hat_k", mini_v2=mini_v2),
     ]
     for env, env_runs in results:
         lines += ["", *details(env, env_runs, k)]
@@ -160,12 +163,13 @@ def main() -> int:
     parser.add_argument(
         "environments", nargs="*", help="environment folders (default: all)"
     )
+    parser.add_argument("--mini-v2", action="store_true", help="read Mini v2 indexes")
     parser.add_argument(
         "--markdown", type=Path, help="write the tables to this Markdown file"
     )
     args = parser.parse_args()
 
-    env_dirs = environments()
+    env_dirs = environments("mini-v2" if args.mini_v2 else "full")
     if args.environments:
         known = {p.parent.name: p for p in env_dirs}
         unknown = sorted(set(args.environments) - set(known))
@@ -175,7 +179,7 @@ def main() -> int:
         env_dirs = [known[name] for name in args.environments]
 
     results = [(d.parent.name, read_runs(d)) for d in env_dirs]
-    text = markdown(results)
+    text = markdown(results, mini_v2=args.mini_v2)
     if args.markdown:
         args.markdown.write_text(text, encoding="utf-8")
         sys.stdout.write(f"Markdown written to {args.markdown}\n")

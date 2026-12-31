@@ -154,8 +154,11 @@ async def test_real_sdk_transport_batches_motifs_and_preserves_observations():
     fixed_belief = next(
         q for q in request["questions"] if q["name"] == "fixed_belief_trace"
     )
-    # A single revision defeats the graph's whole-prefix no-update predicate.
-    assert "Any such revision makes this label absent" in fixed_belief["instructions"]
+    assert "at least one working hypothesis" in fixed_belief["instructions"]
+    assert (
+        "Use absent when no working hypothesis is present or any such revision occurs"
+        in (fixed_belief["instructions"])
+    )
     missing_result = next(
         q for q in request["questions"] if q["name"] == "uninformative_test"
     )

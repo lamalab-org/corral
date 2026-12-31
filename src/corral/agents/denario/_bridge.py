@@ -19,6 +19,7 @@ from uuid import uuid4
 
 import httpx
 
+from corral.agents.denario._anthropic import chat_completion, messages_request
 from corral.agents.denario._responses import (
     ResponsesAdapter,
     attributed_message,
@@ -154,6 +155,8 @@ class Bridge:
         self.lock = threading.Lock()
         self.phase = "starting"
         self.agent = ""
+        self.recovery = config.get("recovery")
+        self.replayed = False
         self.responses = ResponsesAdapter()
         self.chat_messages: dict[str, dict] = {}
         self.provider = config.get("provider", "openai")
@@ -164,6 +167,25 @@ class Bridge:
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
     def rpc(self, kind, **fields):
+        # A step's first complete workspace snapshot is taken *after* its
+        # native record_status call. Rebuild only this local SDK handoff.
+        if self.recovery and kind not in {"phase", "error"}:
+            if kind == "event" and fields["event"]["type"] == "message":
+                return None
+            if kind == "messages" and self.replayed:
+                (message,) = fields["messages"]
+                (call,) = self.recovery["output"]["tool_calls"]
+                if message["role"] == "assistant" and message["tool_calls"] == [call]:
+                    return None
+                if (
+                    message["role"] == "tool"
+                    and not message.get("is_error")
+                    and message["tool_call_id"] == call["id"]
+                    and message["content"] == self.recovery["result"]
+                ):
+                    self.recovery = None
+                    return None
+            raise RuntimeError("Denario recovery diverged before the saved handoff")
         with self.lock:
             self.writer.write(
                 json.dumps({"kind": kind, **fields}, ensure_ascii=False, default=str)
@@ -319,6 +341,46 @@ class Bridge:
                 **request,
                 "messages": [attributed_message(m) for m in request["messages"]],
             }
+        if self.recovery:
+            saved = self.recovery
+            expected = (
+                messages_request(request, agent=agent)
+                if saved["endpoint"] == "messages"
+                else request
+            )
+            if (
+                self.replayed
+                or agent != saved["controller"]
+                or expected != saved["request"]
+            ):
+                raise ValueError(
+                    "Denario controller request differs from its checkpoint"
+                )
+            self.replayed = True
+            completion = {
+                "id": call_id,
+                "object": "chat.completion",
+                "created": 0,
+                "model": body["model"],
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": saved["output"],
+                        "finish_reason": "tool_calls",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                },
+            }
+            return (200, *encode_completion(completion, streaming=streaming))
+        if self.config.get("anthropic_prompt_caching"):
+            if self.provider != "anthropic":
+                raise ValueError("Claude Messages requires direct Anthropic")
+            endpoint = "messages"
+            request = messages_request(request, agent=agent)
         reply = self.rpc(
             "model_start", id=call_id, agent=agent, request=request, endpoint=endpoint
         )
@@ -360,7 +422,15 @@ class Bridge:
                     content_type, content = encode_completion(
                         completion, streaming=bool(body.get("stream"))
                     )
-                if self.provider == "openrouter":
+                if endpoint == "messages":
+                    native = response.json()
+                    completion = chat_completion(native)
+                    message = dict(completion["choices"][0]["message"])
+                    usage = completion["usage"]
+                    content_type, content = encode_completion(
+                        completion, streaming=streaming
+                    )
+                elif self.provider == "openrouter":
                     provider_response = response.json()
                     if provider_response.get("error"):
                         raise ValueError(str(provider_response["error"]))
@@ -374,6 +444,10 @@ class Bridge:
                     message, usage = completion_event(content, streaming=streaming)
             except (ValueError, KeyError, TypeError) as exc:
                 failed = True
+                if endpoint == "messages":
+                    response = httpx.Response(502)
+                    content = b'{"error":{"message":"Invalid Claude message","type":"api_error"}}'
+                    content_type = "application/json"
                 message = {
                     "role": "assistant",
                     "content": f"Invalid provider response: {type(exc).__name__}: {exc}",

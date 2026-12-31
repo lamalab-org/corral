@@ -513,22 +513,19 @@ class AgentSession:
 
     async def execute_denario_code(self, *, arguments: dict) -> dict:
         """Run the SDK executor in the trial workspace under the launch policy."""
-        from corral.agents.denario._executor import (
-            DenarioCodeExecutor,
-            execute_local_code,
-        )
-
         workspace = self.native_tool_workspace
         if workspace is None:
             raise PermissionError("Denario code execution requires a native workspace")
         if not permissions.enabled():
+            from corral.agents.denario._executor import execute_local_code
+
             return await execute_local_code(workspace, arguments)
         cancel = threading.Event()
         worker = asyncio.create_task(
             asyncio.to_thread(
                 permissions.run_worker,
-                "tool",
-                (DenarioCodeExecutor, arguments),
+                "denario_code",
+                arguments,
                 workspace,
                 workspace_access="read_write",
                 share_workspace_outputs=True,

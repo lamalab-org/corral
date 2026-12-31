@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import json
 import math
+import weakref
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
@@ -199,6 +200,8 @@ class DecisionsAnnotator:
         pattern_thresholds: str | Mapping[str, float] | None = None,
         motif_names: Sequence[str] | None = None,
         tool_output_max_chars: int = DEFAULT_REVIEW_TOOL_OUTPUT_CHARS,
+        explain_actionable_only: bool = False,
+        batch_explanations: bool = False,
     ) -> None:
         if timeout_s <= 0 or not math.isfinite(timeout_s):
             raise ValueError("timeout_s must be finite and positive")
@@ -227,10 +230,38 @@ class DecisionsAnnotator:
         self.include_explanations = include_explanations
         self.stream_explanations = stream_explanations
         self.explanation_concurrency = explanation_concurrency
+        self.explain_actionable_only = explain_actionable_only
+        self.batch_explanations = batch_explanations
+        self._owned_clients: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, AsyncOpenAI
+        ] = weakref.WeakKeyDictionary()
         self.pattern_thresholds, self.selection_policy = resolve_pattern_thresholds(
             pattern_thresholds
         )
         self.selection_policy["backend"] = "decisions"
+
+    def _get_client(self) -> AsyncOpenAI:
+        if self.client is not None:
+            return self.client
+        loop = asyncio.get_running_loop()
+        client = self._owned_clients.get(loop)
+        if client is None:
+            from openai import AsyncOpenAI
+
+            client = AsyncOpenAI(
+                api_key=self.api_key,
+                base_url=self.base_url,
+                timeout=self.timeout_s,
+                max_retries=self.max_retries,
+            )
+            self._owned_clients[loop] = client
+        return client
+
+    async def aclose(self) -> None:
+        loop = asyncio.get_running_loop()
+        client = self._owned_clients.pop(loop, None)
+        if client is not None:
+            await client.close()
 
     async def _request(
         self, client: AsyncOpenAI, body: dict[str, Any]
@@ -254,16 +285,25 @@ class DecisionsAnnotator:
         task: str | list[dict[str, Any]],
         available_tools,
     ) -> tuple[dict[str, dict[str, Any]], tuple[dict[str, Any], ...]]:
+        from corral.epistemic_analysis.live_checks import LiveCheck
+
         # The limit belongs to this assessment: shared annotators keep concurrent
         # trials independent, and can be reused across event loops.
         gate = asyncio.Semaphore(self.explanation_concurrency)
 
-        async def explain(motif):
+        if self.batch_explanations:
+            live_group = [m for m in candidates if isinstance(m, LiveCheck)]
+            motif_group = [m for m in candidates if not isinstance(m, LiveCheck)]
+            groups = [g for g in (motif_group, live_group) if g]
+        else:
+            groups = [[motif] for motif in candidates]
+
+        async def explain(group):
             async with gate:
                 return await explain_patterns(
                     client,
                     model=self.explanation_model,
-                    motifs=[motif],
+                    motifs=group,
                     trajectory=trajectory,
                     task=task,
                     available_tools=available_tools,
@@ -278,7 +318,7 @@ class DecisionsAnnotator:
                     ),
                 )
 
-        pending = [asyncio.create_task(explain(motif)) for motif in candidates]
+        pending = [asyncio.create_task(explain(group)) for group in groups]
         try:
             results = await asyncio.gather(*pending)
         except BaseException:
@@ -319,7 +359,19 @@ class DecisionsAnnotator:
         assessments = tuple(
             self._select(a) for a in _parse_assessments(payload, motifs)
         )
-        candidate_names = {a.name for a in assessments if a.feedback_candidate}
+        if self.explain_actionable_only:
+            from corral.epistemic_analysis.patterns import DESCRIPTIVE_ANTIPATTERNS
+
+            candidate_names = {
+                a.name
+                for a in assessments
+                if a.feedback_candidate
+                and a.status == "active"
+                and a.kind == "antipattern"
+                and a.name not in DESCRIPTIVE_ANTIPATTERNS
+            }
+        else:
+            candidate_names = {a.name for a in assessments if a.feedback_candidate}
         explanation_payloads = ()
         if candidate_names and self.include_explanations:
             try:
@@ -433,22 +485,10 @@ class DecisionsAnnotator:
                 *(check.decision_question() for check in checks),
             ],
         }
-        if self.client is not None:
-            payload, assessments, explanation_payloads = await self._assess(
-                self.client, body, trajectory, task, motifs, available_tools
-            )
-        else:
-            from openai import AsyncOpenAI
-
-            async with AsyncOpenAI(
-                api_key=self.api_key,
-                base_url=self.base_url,
-                timeout=self.timeout_s,
-                max_retries=self.max_retries,
-            ) as client:
-                payload, assessments, explanation_payloads = await self._assess(
-                    client, body, trajectory, task, motifs, available_tools
-                )
+        client = self._get_client()
+        payload, assessments, explanation_payloads = await self._assess(
+            client, body, trajectory, task, motifs, available_tools
+        )
         usage = {
             "input_tokens": 0,
             "output_tokens": 0,

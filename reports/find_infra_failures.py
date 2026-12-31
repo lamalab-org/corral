@@ -205,8 +205,8 @@ def is_lfs_pointer(path: Path) -> bool:
 
 
 def load_report(path: Path) -> dict:
-    opener = lzma.open if path.suffix == ".xz" else gzip.open
-    with opener(path, "rt", encoding="utf-8") as f:
+    openers = {".xz": lzma.open, ".gz": gzip.open, ".json": open}
+    with openers[path.suffix](path, "rt", encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -319,10 +319,11 @@ def scan(
     reports: list[Path] | None = None,
     *,
     ablation: str | None = None,
+    rerun_collection: str | None = None,
 ) -> tuple[list[dict], list[str], int]:
     """Return findings, skipped Git LFS paths, and the number of trials scanned."""
     index = None
-    if ablation is None:
+    if ablation is None and rerun_collection is None:
         with (env_dir / "trials.csv").open(newline="", encoding="utf-8") as f:
             index = {row["execution_id"]: row for row in csv.DictReader(f)}
     rows, skipped, scanned = [], [], 0
@@ -333,7 +334,7 @@ def scan(
             skipped.append(report.relative_to(env_dir).as_posix())
             continue
         data = load_report(report)
-        if index is None:
+        if ablation is not None:
             agent, model = report.parent.name.split("__", 1)
             run = {
                 "environment": ablation,
@@ -343,6 +344,17 @@ def scan(
                 "run_id": data["metadata"]["benchmark_run_id"],
             }
         for task_id, task in data["task_results"].items():
+            if rerun_collection is not None:
+                metadata = data["metadata"]
+                run = {
+                    "environment": rerun_collection,
+                    "level": metadata["environment"]["by_task"][task_id]["runtime"][
+                        "options"
+                    ]["level"],
+                    "agent": metadata["agent"]["by_task"][task_id]["id"],
+                    "model": metadata["model"]["by_task"][task_id],
+                    "run_id": metadata["benchmark_run_id"],
+                }
             for slot, trial in enumerate(task["trials"]):
                 execution_id = trial["trial_id"]
                 if index is None:
@@ -553,13 +565,19 @@ def main() -> int:
         if args.environments or args.mini_v2:
             parser.error("--report cannot be combined with environments or --mini-v2")
         for report in sorted({path.resolve() for path in args.report}):
-            if not report.is_relative_to(reports_dir) or not re.fullmatch(
+            if not report.is_relative_to(reports_dir):
+                parser.error(f"invalid report path: {report}")
+            relative = report.relative_to(reports_dir).as_posix()
+            if re.fullmatch(r"[^/]+/reruns-review/[^/]+/[^/]+/report\.json", relative):
+                selected[report.parents[1]].append(report)
+            elif re.fullmatch(
                 r"(?:[^/]+/(?:full|mini-v2|l1-v4-additions)|ablations/mini-v2/[^/]+/[^/]+)"
                 r"/level_\d+/[^/]+/report\.json\.(?:gz|xz)",
-                report.relative_to(reports_dir).as_posix(),
+                relative,
             ):
+                selected[report.parents[2]].append(report)
+            else:
                 parser.error(f"invalid report path: {report}")
-            selected[report.parents[2]].append(report)
 
     variant = "mini-v2" if args.mini_v2 else "full"
     env_dirs = sorted(p.parent for p in reports_dir.glob(f"*/{variant}/trials.csv"))
@@ -581,8 +599,9 @@ def main() -> int:
         relative = env_dir.relative_to(reports_dir)
         name = relative.as_posix()
         ablation = name if len(relative.parts) == 4 else None
+        rerun_collection = name if relative.parts[1] == "reruns-review" else None
         indexes = ("trials.csv", "runs.csv") if args.report is None else ("trials.csv",)
-        if ablation is not None:
+        if ablation is not None or rerun_collection is not None:
             indexes = ()
         index_pointers = [
             filename for filename in indexes if is_lfs_pointer(env_dir / filename)
@@ -596,7 +615,12 @@ def main() -> int:
             # Unknown coverage must not be presented as zero infrastructure failures.
             results.append((name, "unknown", [], index_pointers, []))
             continue
-        rows, skipped, trials = scan(env_dir, selected.get(env_dir), ablation=ablation)
+        rows, skipped, trials = scan(
+            env_dir,
+            selected.get(env_dir),
+            ablation=ablation,
+            rerun_collection=rerun_collection,
+        )
         missing = missing_runs(env_dir) if args.report is None else []
         summarize(name, rows, trials, skipped)
         for run in missing:
