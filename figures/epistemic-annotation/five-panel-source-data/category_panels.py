@@ -2,7 +2,7 @@
 
 import numpy as np
 import scientist_baselines as scientists
-from aggregate import BEHAVIOURS, FAMILIES
+from aggregate import BEHAVIOURS, FAMILIES, TRIALS_PER_ARM
 from figure_style import axes
 
 TITLES = {
@@ -115,7 +115,8 @@ def category_prevalence(fig, rates, extra, titles):
                         gid=gid,
                     )
                     titles[gid] = (
-                        f"{scientists.LABELS[agent]} on Claude Opus 4.7, {TITLES[cat]} {val:.1f}%, 210 trials"
+                        f"{scientists.LABELS[agent]} on Claude Opus 4.7, "
+                        f"{TITLES[cat]} {val:.1f}%, {TRIALS_PER_ARM} trials"
                     )
         for x, tick in zip(ticks, ("0", "50", "100%"), strict=True):
             label(ax, x, TICK_Y, tick, size=6.8, color=MUTED, ha="center")

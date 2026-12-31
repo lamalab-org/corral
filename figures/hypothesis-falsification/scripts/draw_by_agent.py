@@ -3,13 +3,11 @@
 Run from the Corral checkout:
     python figures/hypothesis-falsification/scripts/draw_by_agent.py --paper-dir corral-paper
 
-The main rows use h_falsification, commit 8bc4ad33ee555483af1f4cdda21d59bfc39a57de.
-The AI Scientist rows use the same panels with timestamped action records.
-To refresh, run replay_ai_scientist.py, then pass the main figure's
---trials analysis/hypothesis_falsification/cross_environment/data/trials.csv.
+Run refresh.py first to update the shared trial table from the pinned datasets.
 """
 
 import argparse
+import json
 import sys
 from io import StringIO
 from math import sqrt
@@ -27,6 +25,7 @@ sys.path.insert(
 )
 
 # isort: split
+from environment_names import ENVIRONMENTS as NAMES
 from figure_style import SUPPLEMENT_WIDTH, rule, supplement_canvas
 from matplotlib import pyplot as plt
 from matplotlib.patches import Rectangle
@@ -39,8 +38,7 @@ HERE = Path(__file__).resolve().parents[1]
 CONFIDENCE_LEVEL = 0.95
 NAME = "falsification_by_agent"
 DATA = HERE / "data" / f"{NAME}.csv"
-AI_TRIALS = DATA.with_name("ai_scientist_trials.csv")
-ENVIRONMENTS = {"WetLab": "Wet lab", "Spectra": "Spectroscopy"}
+ENVIRONMENTS = {"WetLab": NAMES["wetlab"], "Spectra": NAMES["spectra_elucidation"]}
 MODELS = {
     "claude-opus-4-5-20251101": "Claude Opus 4.5",
     "claude-opus-4-7": "Claude Opus 4.7",
@@ -71,12 +69,7 @@ MEASURES = (
 
 def aggregate(trials):
     """Apply the main analysis's conditioning rules to each eligible trial once."""
-    main = pd.read_csv(trials)
-    extra = pd.read_csv(AI_TRIALS)
-    extra = extra[
-        extra.environment.ne("WetLab") | extra.evidence.isin(["unique", "ambiguous"])
-    ]
-    data = pd.concat([main, extra]).set_index("execution_id", verify_integrity=True)
+    data = pd.read_csv(trials).set_index("execution_id", verify_integrity=True)
     data = data.loc[data.environment.isin(ENVIRONMENTS)].copy()
     if not data.passed.isin([0, 1]).all() or data[KEYS].isna().any().any():
         raise ValueError("Missing or invalid trial metadata")
@@ -143,7 +136,7 @@ def draw(table):
     columns = []
     for j, (env, title) in enumerate(ENVIRONMENTS.items()):
         start = 107 + 143 * j
-        label(start + 65, 6, title, bold=True, align="center", size="large")
+        label(start + 65, 6, title, bold=True, align="center", size=10)
         rule(ax, start - 3, start + 134, 14)
         for m, (heading, num, den, color, marker) in enumerate(MEASURES):
             left = start + m * 70
@@ -237,14 +230,9 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=HERE)
     parser.add_argument("--paper-dir", type=Path)
     args = parser.parse_args()
-    table = (
-        aggregate(args.trials)
-        if args.trials
-        else pd.read_csv(DATA).set_index(KEYS, verify_integrity=True)
-    )
+    table = aggregate(args.trials or DATA.with_name("trials.csv"))
     fig = draw(table)
-    if args.trials:
-        DATA.parent.mkdir(parents=True, exist_ok=True)
+    if args.output_dir == HERE:
         table.to_csv(DATA)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     stem = args.output_dir / NAME
@@ -267,7 +255,15 @@ def main():
             percent(namespace, "FalsificationConfidenceLevel", CONFIDENCE_LEVEL, 0),
             count(namespace, "FalsificationOpusScaffolds", len(agents)),
         ]
-        publish_figure(args.paper_dir, namespace, __file__, entries, pdf, svg)
+        publish_figure(
+            args.paper_dir,
+            namespace,
+            __file__,
+            entries,
+            pdf,
+            svg,
+            source={"datasets": json.loads(DATA.with_name("sources.json").read_text())},
+        )
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Draw the portrait supplement figure for the reviewed Mini traces.
+"""Draw the portrait supplement figure for the annotated Mini traces.
 
 From the Corral root, run
 python figures/epistemic-annotation/five-panel-source-data/draw_prevalence.py --paper-dir corral-paper
@@ -14,7 +14,7 @@ import matplotlib as mpl
 mpl.use("Agg")
 
 import matplotlib.pyplot as plt
-from aggregate import MODELS
+from aggregate import MODELS, TRIALS_PER_ARM, annotation_sources
 from category_panels import HEADING, INK
 from figure_style import (
     CODING,
@@ -225,33 +225,29 @@ def export(fig, tips, stem):
     plt.close(fig)
 
 
-def validate_caption(data):
-    """Verify the sample sizes and comparison in the caption against the plotted data."""
+def validation_comparison(data):
+    """Count models with higher insufficient-validation rates under ReAct."""
     field = "check_insufficient_validation"
-    if any(values[field].total != 210 for values in data.values()):
+    if any(values[field].total != TRIALS_PER_ARM for values in data.values()):
         raise ValueError("Update the model denominators in the figure caption")
-    for _, _, model, native in MODELS:
-        if data[model, "react"][field].percent <= data[model, native][field].percent:
-            raise ValueError(
-                f"Check the validation comparison in the caption for {model}"
-            )
+    return sum(
+        data[model, "react"][field].percent > data[model, native][field].percent
+        for _, _, model, native in MODELS
+    )
 
 
 if __name__ == "__main__":
     args = output_options(__doc__)
     subsets = matched_mini()
     data = {key: rates(rows) for key, rows in subsets.items()}
-    validate_caption(data)
+    higher_react = validation_comparison(data)
     stem = args.output_dir / NAME
     with mpl.rc_context():
         fig, tips = draw(data)
         export(fig, tips, stem)
     if args.paper_dir is not None:
-        # The comparison excludes AFM. The environment table pools the two
-        # original scaffolds, so neither scientist arm enters this ratio.
-        rows = [
-            r for (_, arm), group in subsets.items() if arm not in LABELS for r in group
-        ]
+        # Match the environment table, which includes both scientist arms.
+        rows = [r for group in subsets.values() for r in group]
 
         def validation_rate(env):
             return rates([r for r in rows if r["environment"] == env])[
@@ -267,6 +263,7 @@ if __name__ == "__main__":
             count(namespace, "MiniComparisonTasks", len(tasks)),
             count(namespace, "MiniTracesPerBar", len(next(iter(subsets.values())))),
             count(namespace, "MiniComparedModels", len(MODELS)),
+            count(namespace, "MiniHigherValidationOmissionsReAct", higher_react),
             count(namespace, "MiniChecks", len(GROUPS["Per-trace checks"])),
             {
                 "id": f"{namespace}.MiniValidationRatio",
@@ -283,4 +280,5 @@ if __name__ == "__main__":
             entries,
             stem.with_suffix(".pdf"),
             stem.with_suffix(".svg"),
+            source=annotation_sources(),
         )

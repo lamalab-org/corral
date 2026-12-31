@@ -299,11 +299,20 @@ def main(argv: list[str] | None = None) -> None:
         "openalex", help="Calculate results from annual publication counts"
     )
     inputs = oa.add_mutually_exclusive_group()
-    inputs.add_argument("--counts", type=Path, default=DATA / "yearly_counts.csv")
+    inputs.add_argument(
+        "--counts",
+        type=Path,
+        help="Override the pinned release with a local counts file",
+    )
     inputs.add_argument(
         "--from-hf", action="store_true", help="Use the published annual counts"
     )
-    oa.add_argument("--revision", help="Hugging Face dataset revision (default main)")
+    oa.add_argument("--revision", help="Override the pinned Hugging Face revision")
+    oa.add_argument(
+        "--write-counts",
+        type=Path,
+        help="Save the annual table from the release as CSV",
+    )
     oa.add_argument("--output", type=Path, default=DATA / "openalex.json")
 
     args = parser.parse_args(argv)
@@ -328,10 +337,10 @@ def main(argv: list[str] | None = None) -> None:
             provenance=meta,
         )
         return
-    if args.from_hf:
-        source, entries = openalex_from_hf(args.revision or "main")
-    elif args.revision:
-        parser.error("--revision requires --from-hf")
+    if args.counts is None:
+        source, entries = openalex_from_hf(args.revision, counts=args.write_counts)
+    elif args.revision or args.write_counts:
+        parser.error("--revision and --write-counts cannot be combined with --counts")
     else:
         source, entries = openalex_results(args.counts, output=args.output)
     export_results(

@@ -106,14 +106,14 @@ def scaffold_key(fig, *, evidence=False):
         fig,
         [*main, *scientists.handles()],
         133,
-        LOWER_TOP - 17 if evidence else TOP - 18,
+        LOWER_TOP - 17 if evidence else TOP - 10,
         handlelength=1.5 if evidence else 1,
         fontsize=7.25,
     )
 
 
 def performance_panel(fig, performance, extra, titles):
-    letter(fig, "c", 1.3, TOP - 10)
+    letter(fig, "c", 1.3, TOP - 14)
     ax = axes(fig, 67, TOP, 168, HEIGHT, "panel-c")
     ax.set(
         xlim=(-10, 40),
@@ -121,16 +121,6 @@ def performance_panel(fig, performance, extra, titles):
         ylim=(HEIGHT, 0),
         yticks=[],
         xlabel=r"Pass$\,^5$ difference (percentage points)",
-    )
-    ax.text(
-        0.5,
-        -5.7,
-        "Epistemic minus each baseline (mean ± 1 SE)",
-        transform=ax.get_yaxis_transform(),
-        size=7.1,
-        va="center",
-        ha="center",
-        **BOLD,
     )
     ax.spines["left"].set_visible(False)
     ax.tick_params(length=2.2)
@@ -189,22 +179,6 @@ def performance_panel(fig, performance, extra, titles):
             titles[gid] = (
                 f"{name}, Epistemic minus {arm}, mean Pass⁵ difference "
                 f"{signed(rate)} ± {hi - rate:.1f} pp (1 bootstrap SE)"
-            )
-            ax.annotate(
-                signed(rate),
-                (hi, y),
-                xytext=(3.6, 0),
-                textcoords="offset points",
-                ha="left",
-                va="center",
-                color=style["color"],
-                size=6.7,
-                bbox={
-                    "boxstyle": "square,pad=0.01",
-                    "fc": BAND if i in SHADED_ROWS else "white",
-                    "ec": "none",
-                },
-                **opts,
             )
 
 

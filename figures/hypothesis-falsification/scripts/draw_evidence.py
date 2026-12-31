@@ -10,6 +10,8 @@ import matplotlib as mpl
 mpl.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
+from matplotlib.patches import Circle, Polygon, Rectangle
+from matplotlib.transforms import Affine2D
 
 sys.path.insert(
     0,
@@ -20,6 +22,7 @@ sys.path.insert(
 )
 
 # isort: split
+from environment_names import ENVIRONMENTS
 from figure_style import save_svg
 from vector_pdf import save_pdf
 
@@ -36,7 +39,9 @@ ARMS = {
     "react/kimi-k3.1-pro": ("Kimi K3.1 Pro", NAVY, "^"),
 }
 STAGES = ("noticed", "suspected", "verified", "success")
-Y = (0, 1, 2, 3.35)
+# Centre and half-height of each row in panels a and b, in points from the top.
+ROWS = ((9, 9), (28.5, 9.5), (51, 12), (75, 9))
+ACCENT = "#125f5c"
 
 
 def wilson(n, total):
@@ -164,39 +169,166 @@ def style(arm):
     }
 
 
+def row_positions(rates, centre, half_height):
+    """Stack tied markers symmetrically without shifting their percentages."""
+    ties = {}
+    for arm, rate in rates.items():
+        ties.setdefault(rate, []).append(arm)
+    positions = {}
+    for arms in ties.values():
+        # Leave room for each marker's outline at both edges of the band.
+        span = len(arms) - 1
+        spacing = min(4.25, (2 * half_height - 4) / max(1, span))
+        for i, arm in enumerate(arms):
+            positions[arm] = centre + spacing * (i - span / 2)
+    return positions
+
+
+def stage_guide(ax, layout):
+    """Number the three nested checks. Task success is a separate outcome."""
+    guide = "#6b8792"
+    fills = ("#f1f5f7", "#e6edf1", "#dcefea")
+    common = {"transform": layout, "clip_on": False}
+    for i, fill in enumerate(fills):
+        y, radius = ROWS[i]
+        ax.add_patch(
+            Rectangle(
+                (1, y - radius),
+                230,
+                2 * radius,
+                ec="none",
+                fc=fill,
+                zorder=-2,
+                **common,
+            )
+        )
+        final = i == len(fills) - 1
+        if not final:
+            mid = (y + ROWS[i + 1][0]) / 2
+            ax.add_line(
+                Line2D(
+                    [7.5, 7.5],
+                    [y + 4.4, mid + 2],
+                    color=guide,
+                    lw=0.65,
+                    solid_capstyle="butt",
+                    zorder=2,
+                    **common,
+                )
+            )
+            ax.add_patch(
+                Polygon(
+                    [(5.9, mid + 1), (9.1, mid + 1), (7.5, mid + 4)],
+                    ec="none",
+                    fc=guide,
+                    zorder=3,
+                    **common,
+                )
+            )
+        ax.add_patch(
+            Circle(
+                (7.5, y),
+                4.35,
+                ec=ACCENT if final else guide,
+                fc=ACCENT if final else "white",
+                lw=0.6,
+                zorder=3,
+                **common,
+            )
+        )
+        ax.text(
+            7.5,
+            y,
+            str(i + 1),
+            ha="center",
+            va="center",
+            size=6,
+            color="white" if final else MUTED,
+            zorder=4,
+            **BOLD,
+            **common,
+        )
+    ax.add_line(
+        Line2D(
+            [1, 231],
+            [65, 65],
+            color="#8da9b3",
+            lw=0.55,
+            solid_capstyle="butt",
+            zorder=1,
+            **common,
+        )
+    )
+
+
 def intervention(fig, panel, top, data):
     label(fig, 1, top, panel, 8.5, **BOLD)
     label(fig, 216, top, "Pooled", 6.6, "center", color=MUTED)
-    ax = percent_axes(fig, 70, top + 6, 122, 84, panel)
-    ax.set_ylim(3.83, -0.48)
-    ax.axhline(
-        2.68, lw=0.65, color="#a6bac1", ls=":", xmin=-0.04, xmax=1.29, clip_on=False
+    left, width, height = 80, 113, 84
+    ax = percent_axes(fig, left, top + 6, width, height, panel)
+    ax.set_ylim(height, 0)
+    # Row guides span the labels and pooled column in points. Markers use percentages.
+    layout = (
+        Affine2D().scale(100 / width, 1).translate(-100 * left / width, 0)
+        + ax.transData
     )
-    for i, arm in enumerate(ARMS):
-        group = data["intervention"][arm]
-        rates = [100 * group[k] / group["judged"] for k in STAGES]
-        # Separate coincident estimates vertically, leaving the percentage unchanged.
-        y = [v + (i - 2) * 0.18 for v in Y]
-        ax.plot(rates[:3], y[:3], clip_on=False, **style(arm))
-        ax.plot(rates[3], y[3], clip_on=False, **style(arm))
-    overall = data["all_judged"]
-    rows = (
+    stage_guide(ax, layout)
+    labels = (
         "Noticed an anomaly",
-        "+ suspected a fault",
-        "+ tested reagent" if panel == "a" else "+ remeasured",
+        "Suspected a fault",
+        "Tested reagent" if panel == "a" else "Remeasured",
         "Passed the task",
     )
-    for stage, y, text in zip(STAGES, Y, rows, strict=True):
-        ax.text(-6, y, text, ha="right", va="center", size=6.9)
+    overall = data["all_judged"]
+    groups = data["intervention"]
+    points = {arm: [] for arm in ARMS}
+    for stage, (y, radius), text in zip(STAGES, ROWS, labels, strict=True):
+        color = ACCENT if stage == "verified" else INK
         ax.text(
-            120,
+            15,
+            y,
+            text,
+            transform=layout,
+            va="center",
+            ha="left",
+            size=6.9,
+            color=color,
+            **(BOLD if stage == "verified" else {}),
+        )
+        ax.text(
+            216,
             y,
             f"{100 * overall[stage] / overall['judged']:.0f}%",
-            ha="center",
+            transform=layout,
             va="center",
+            ha="center",
             size=7.1,
+            color=color,
             **BOLD,
         )
+        rates = {arm: 100 * groups[arm][stage] / groups[arm]["judged"] for arm in ARMS}
+        positions = row_positions(rates, y, radius)
+        for arm in ARMS:
+            points[arm].append((rates[arm], positions[arm]))
+
+    # Keep every connector behind the markers and stop at direct verification.
+    for i, (arm, series) in enumerate(points.items()):
+        params = style(arm)
+        line_color = tuple(0.78 * c + 0.22 for c in mpl.colors.to_rgb(params["color"]))
+        x, y = zip(*series[:3], strict=True)
+        ax.plot(
+            x, y, ls=params["ls"], lw=0.72, color=line_color, clip_on=False, zorder=2
+        )
+        params.update(ms=3, lw=0, ls="none")
+        for stage, (rate, position) in zip(STAGES, series, strict=True):
+            ax.plot(
+                [rate],
+                [position],
+                gid=f"point-{panel}-{i}-{stage}",
+                clip_on=False,
+                zorder=4,
+                **params,
+            )
 
 
 def legends(fig):
@@ -327,8 +459,8 @@ def render(data, stem):
     title = "Figure 4. Responses to faulty inputs and contradictory observations"
     step = timing["last_common_step"]
     description = (
-        "Input checks and submission errors in qualitative analysis and spectroscopy. "
-        f"Of {timing['runs']} ReAct and native coding runs in qualitative analysis "
+        f"Input checks and submission errors in {ENVIRONMENTS['wetlab']} and {ENVIRONMENTS['spectra_elucidation']}. "
+        f"Of {timing['runs']} runs in {ENVIRONMENTS['wetlab']} "
         f"with a contradicted answer, by operation {step} the observations had ruled "
         f"out the submitted mixture in {timing['ruled_out'][step]} runs and identified "
         f"the true mixture among tested alternatives in {timing['identified'][step]}."

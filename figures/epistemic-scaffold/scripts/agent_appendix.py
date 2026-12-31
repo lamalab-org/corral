@@ -7,9 +7,7 @@ For a plots-only build, pass --data-dir figures/epistemic-scaffold/data or run a
 draw_reliability.py, draw_contrasts.py, draw_hypotheses.py and draw_responses.py
 directly with the same --paper-dir option. Each reads its local CSV inputs.
 
-Refreshing the CSVs uses the pinned releases in sources.py and original reports
-at sources.TRIALS. Fetch any missing large reports with
-git lfs fetch origin a7c91fcd08b1ba74dcf559cc105d6521f064fade --include='reports/*/mini-v2/level_*/epistemic__*/report.json.gz,reports/resistor_network/mini-v2/level_2/react__claude-opus-5-5/report.json.gz'
+The default build reads all nine environments from the pinned Hub releases.
 """
 
 import argparse
@@ -22,25 +20,28 @@ import draw_hypotheses
 import draw_reliability
 import draw_responses
 import responses
+import scientist_hypotheses
 import sources as s
 
 
 def refresh(data_dir):
-    """Regenerate the nine CSV inputs for S4 to S7."""
+    """Regenerate the CSV inputs for S4 to S7."""
     data_dir.mkdir(parents=True, exist_ok=True)
-    tasks, exclusions = agent_data.task_distributions()
+    tasks, flags = agent_data.task_distributions()
     stats, counts = agent_data.indicators()
     tables = {
         "matched_tasks": tasks,
         "scientist_passes": agent_data.scientist_passes(tasks),
-        "refusal_exclusions": exclusions,
-        "react_flags": agent_data.react_flags(),
+        "refusals": flags,
+        "scientist_hypotheses": scientist_hypotheses.extract(),
+        "react_flags": list(s.reviewed_refusals().values()),
         "indicator_counts": counts,
         "indicator_contrasts": stats,
         "hypotheses": agent_data.hypothesis_rates(),
         "trial_audit": audit_trials.audit(),
         "feedback_events": list(responses.responses()),
     }
+    # Figure 5c owns agent_refusal_exclusions.csv. The appendix retains all tasks.
     for name, rows in tables.items():
         path = data_dir / f"agent_{name}.csv"
         agent_data.write_csv(path, rows)

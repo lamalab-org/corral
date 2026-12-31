@@ -9,11 +9,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
 DATA = HERE / "data"
-AUDIT = "8bc4ad33ee555483af1f4cdda21d59bfc39a57de"
-INTERVENTION = "64dfd92a616e91902f4d45ab48010490a650c80d"
 STAGES = ("noticed", "suspected", "verified", "verified_any", "success")
-REPLAY_AGENTS = ("react", "claude-code", "codex", "openhands")
-# Keep the audit cohort and its row order fixed across later model releases.
 MODELS = {
     "claude-opus-4-5-20251101": ("Claude Opus", "4.5"),
     "claude-opus-4-7": ("Claude Opus", "4.7"),
@@ -47,8 +43,8 @@ def audit_counts(rows):
 
 
 def mixture_replay(challenges):
-    """Track both events in the same ReAct and native coding runs in panel c."""
-    runs = [r for r in challenges if r["agent"] in REPLAY_AGENTS]
+    """Track both events on all contradicted submissions from panel c."""
+    runs = challenges
     lengths = [int(r["calls"]) for r in runs]
     ruled_out, identified = Counter(), Counter()
     for r, length in zip(runs, lengths, strict=True):
@@ -69,7 +65,7 @@ def mixture_replay(challenges):
     # events still count, even if it ended without a unique identification.
     steps = range(max(lengths) + 1)
     return {
-        "agents": REPLAY_AGENTS,
+        "agents": sorted({r["agent"] for r in runs}),
         "runs": len(runs),
         "last_common_step": min(lengths),
         "ruled_out": list(accumulate(ruled_out[i] for i in steps)),
@@ -141,7 +137,7 @@ def build_data():
         for model, (family, version) in MODELS.items()
     }
     result = {
-        "source": {"corral": AUDIT, "corral-paper": INTERVENTION},
+        "source": json.loads((DATA / "sources.json").read_text()),
         "models": models,
     }
     for env, name in (("WetLab", "wet_lab"), ("Spectra", "spectroscopy")):

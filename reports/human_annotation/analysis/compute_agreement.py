@@ -93,23 +93,15 @@ def summarize(cases):
 
 
 def review_counts(cases):
-    """Include human-only graphs in coverage without assigning comparison scores."""
+    """Compare the validated pairs with all labelled traces in the human exports."""
     paired = Counter(mini["environment"] for mini, _, _ in cases)
-    seen = {mini.get("source_trial_id", mini["trace_id"]) for mini, _, _ in cases}
-    human_only = Counter()
-    for env, doc in human_exports(human_only=True):
-        if env not in ENVIRONMENTS:
-            raise ValueError(f"Unknown environment {env}")
-        for name, draft in doc["traces"].items():
-            if not draft["nodes"]:
-                continue
-            source = doc["source_trace_ids"][name]
-            if source in seen:
-                raise ValueError(f"Duplicate review for {source}")
-            seen.add(source)
-            graph(draft)
-            human_only[env] += 1
-    return paired, human_only
+    labelled = Counter(
+        env
+        for env, doc in human_exports()
+        for draft in doc["traces"].values()
+        if draft["nodes"]
+    )
+    return paired, labelled - paired
 
 
 def main():

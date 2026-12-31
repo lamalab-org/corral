@@ -1,13 +1,12 @@
 """Audit panel d's flags and repeat comparisons without spectroscopy.
 
 Run with python -B figures/epistemic-scaffold/scripts/audit_flags.py.
-Use original reports from the trial index revision for all three scaffolds.
+Use the matching Mini v2 traces for all three scaffolds.
 A failed measurement can reveal the target even when the reviewer found no use
 of it. Keep those two counts separate and never export target strings.
 """
 
 import csv
-import gzip
 import json
 import sys
 from collections import Counter, defaultdict
@@ -38,33 +37,35 @@ def hsqc_check(messages, target):
 
 def spectroscopy_checks(balanced):
     """Join reports to the trial index before matching to the annotation sample."""
-    root = s.HERE.parents[1] / "tasks" / SPECTRA / "environments"
-    targets = {}
-    for path in root.glob("level_*/tasks_json/*.json"):
-        level = path.parents[1].name.removeprefix("level_")
-        for item in orjson.loads(path.read_bytes()):
-            key = SPECTRA, level, item["id"]
-            if key in balanced:
-                targets[key] = item["output"][0]["target"]
+    tasks = s.release.mini_tasks()
+    targets = {
+        key: orjson.loads(tasks[key])["output"][0]["target"]
+        for key in balanced
+        if key[0] == SPECTRA
+    }
 
-    reports = defaultdict(list)
-    for row in s.trial_index(SPECTRA):
-        model = row["model"]
-        if model not in s.MODELS or m.task(row) not in targets:
-            continue
-        if row["agent"] in ("react", "epistemic", s.NATIVE[model]):
-            reports[row["report_file"]].append(row)
+    reports = {
+        row["source_trial_id"]: row
+        for row in s.trial_index(SPECTRA)
+        if row["model"] in s.MODELS
+        and m.task(row) in targets
+        and s.arm(row) in s.AGENTS
+        and row["annotation_available"]
+    }
     checks = {}
-    for report, rows in reports.items():
-        raw = s.pinned_report(f"{SPECTRA}/mini-v2/{report}")
-        results = orjson.loads(gzip.decompress(raw))["task_results"]
-        for row in rows:
-            trial = int(row["trial"])
-            record = results[row["task_id"]]["trials"][trial]
-            key = m.task(row), row["model"], row["agent"], trial
-            if key in checks or record["trial_id"] != row["execution_id"]:
-                raise ValueError(f"Trial index mismatch for {key}")
-            checks[key] = hsqc_check(record["messages"], targets[m.task(row)])
+    for study in ("mini", "epistemic"):
+        for record in s.release.report_rows(
+            "traces", "execution_id", "messages_json", part=f"{study}-{SPECTRA}"
+        ):
+            row = reports.pop(record["execution_id"], None)
+            if row is None:
+                continue
+            key = m.task(row), row["model"], row["agent"], row["trial"]
+            checks[key] = hsqc_check(
+                orjson.loads(record["messages_json"]), targets[m.task(row)]
+            )
+    if reports:
+        raise ValueError("Missing spectroscopy reports")
     return checks
 
 
@@ -102,7 +103,9 @@ def audit():
             group["hsqc_trials"] += used
             group["hsqc_target_disclosed"] += leaked
             group["disclosed_and_flagged"] += leaked and bool(present)
-    if checks or not np.isfinite(flags).all():
+    if checks or np.isnan(flags).sum() != sum(
+        not r["annotation_available"] for r in s.release.epistemic_trials()
+    ):
         raise ValueError("Incomplete panel d audit")
 
     rows = []
@@ -121,11 +124,10 @@ def audit():
             row[key] = counts[key]
         rows.append(row)
 
-    # Panel c retains all non-spectroscopy tasks eligible for each model.
-    # Panel d uses the smaller intersection across models.
+    # Separate sensitivity analysis only. The plotted panels use all environments.
     keep = [t[0] != SPECTRA for t in tasks]
     paired = [t for t in tasks if t[0] != SPECTRA]
-    gains = m.differences(paired, refusals, 100 * passes[keep] ** 5)
+    gains = m.panel_c_estimates(paired, passes[keep])
     envs = np.array([t[0] for t in balanced])
     other = envs != SPECTRA
     subset = m.category_summary(flags[other], envs[other])

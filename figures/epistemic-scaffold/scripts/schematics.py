@@ -163,7 +163,7 @@ def agent(fig):
     ]:
         arrow(ax, left, right, y)
     label(ax, 550, 33, "No issue", color=TEAL)
-    label(ax, 56.5, 63, "Epistemic agent", bold=True, size=8.35)
+    label(ax, 56.5, 63, "Epistemic agent")
     for x, text in [
         (151, "Hypotheses"),
         (233, "Tool calls"),
@@ -181,30 +181,35 @@ def example(fig):
     ax.set(xlim=(-10, 640), ylim=(85, 0))
     ax.set_axis_off()
     y = 55
-    label(ax, 56.5, y, "Spectroscopy\nexample", bold=True, size=8.35)
-    label(ax, 151, 31, "Turns 1\N{EN DASH}4")
+    # Space the six actions across the full width, with feedback between actions.
+    acquire, plan, consider, propose, simulate, submit = (56.5, 164, 271, 378, 485, 592)
+    label(ax, acquire, 31, "Turns 1\N{EN DASH}4")
     path(
         ax,
         "M -15 -13 V 13 H 15 M -15 9 H -10.4 L -8.5 1 L -6.5 9 H -3.9 L -1.2 -10.8 "
         "L 1.5 9 H 4 L 6 -4.2 L 8 9 H 10 L 11.4 4 L 12.9 9 H 14.5",
-        151,
+        acquire,
         y,
         scale=0.9,
         lw=1.05,
     )
-    path(ax, "M 150 66 V 45", lw=0.9, dashed=True)
-    circle(ax, 150, 45, 1.8, TEAL)
-    claim(ax, 233, y, bubble=True, warning=True)
-    claim(ax, 328, y, bubble=True)
-    claim(ax, 411, y, warning=True, submitted=True)
-    monitor(ax, 506, y)
-    badge(ax, 516, y - 9, good=True)
-    claim(ax, 592, y, submitted=True)
-    for left, right in [(170, 216), (345, 396), (524, 577)]:
+    path(ax, f"M {acquire - 1} 66 V 45", lw=0.9, dashed=True)
+    circle(ax, acquire - 1, 45, 1.8, TEAL)
+    claim(ax, plan, y, bubble=True, warning=True)
+    claim(ax, consider, y, bubble=True)
+    claim(ax, propose, y, warning=True, submitted=True)
+    monitor(ax, simulate, y)
+    badge(ax, simulate + 10, y - 9, good=True)
+    claim(ax, submit, y, submitted=True)
+    for left, right in [
+        (acquire + 19, plan - 17),
+        (consider + 17, propose - 15),
+        (simulate + 18, submit - 15),
+    ]:
         arrow(ax, left, right, y)
     for x, reason in [
-        (280.5, "Premature commitment."),
-        (458.5, "Insufficient validation."),
+        ((plan + consider) / 2, "Premature commitment."),
+        ((propose + simulate) / 2, "Insufficient validation."),
     ]:
         path(
             ax,
@@ -219,13 +224,13 @@ def example(fig):
         reviewer(ax, x - 51, 19, 0.8)
         label(ax, x - 34, 13, "Reviewer feedback", ha="left", bold=True)
         label(ax, x - 34, 25, reason, ha="left")
-        arrow(ax, x - 30, x + 32, y, dashed=True)
+        arrow(ax, x - 36, x + 38, y, dashed=True)
     for x, text in [
-        (151, "Acquire spectra"),
-        (233, "Plan an oxime test"),
-        (328, "Consider an amide"),
-        (411, "Propose the oxime"),
-        (506, "Simulate candidates"),
-        (592, "Submit the amide"),
+        (acquire, "Acquire spectra"),
+        (plan, "Plan an oxime test"),
+        (consider, "Consider an amide"),
+        (propose, "Propose the oxime"),
+        (simulate, "Simulate candidates"),
+        (submit, "Submit the amide"),
     ]:
         label(ax, x, 75, text)

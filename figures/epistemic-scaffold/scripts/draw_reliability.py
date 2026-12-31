@@ -18,7 +18,6 @@ from matplotlib.patches import Circle, Wedge
 from scientist_baselines import COLORS, LABELS, OPUS
 
 REFUSAL = "#bd402e"
-SUSPECTED = "#bd7005"
 
 
 def task_symbol(ax, x, y, wins, color, radius=2.55):
@@ -36,42 +35,13 @@ def task_symbol(ax, x, y, wins, color, radius=2.55):
         ax.add_patch(Wedge((x, y), radius, -90, -90 + 72 * wins, color=color, lw=0))
 
 
-def excluded_symbol(ax, x, y, refused):
-    """Distinguish a refusal from the matching exclusion, even in greyscale."""
-    color = REFUSAL if refused else "#94a4ae"
+def refusal_ring(ax, x, y):
     ax.add_patch(
-        Circle(
-            (x, y),
-            2.55,
-            facecolor=color if refused else "white",
-            edgecolor=color,
-            lw=mpl.rcParams["axes.linewidth"],
-        )
-    )
-    ax.plot(
-        [x - 1.6, x + 1.6],
-        [y + 1.6, y - 1.6],
-        color="white" if refused else color,
+        Circle((x, y), 2.52, facecolor="none", edgecolor=REFUSAL, lw=0.65, zorder=4)
     )
 
 
-def suspected_symbol(ax, x, y, excluded):
-    """Opus ReAct had empty replies. The slash alone denotes a matched exclusion."""
-    ax.plot(
-        x,
-        y,
-        marker="D",
-        ms=5.3,
-        mec=SUSPECTED,
-        mew=0.8,
-        mfc=SUSPECTED if excluded else "white",
-        zorder=3,
-    )
-    if excluded:
-        ax.plot([x - 1.3, x + 1.3], [y + 1.3, y - 1.3], color="white", zorder=4)
-
-
-def reliability(means, tasks, exclusions, react_flags):
+def reliability(means, tasks, refusals):
     """Show the underlying task counts and the two tails of the success distribution."""
     ax = supplement_canvas(450)
     extension = 16.6 * len(LABELS)
@@ -80,7 +50,6 @@ def reliability(means, tasks, exclusions, react_flags):
     def identity(r):
         return tuple(r[k] for k in ("model", "environment", "level", "task_id"))
 
-    flags = {identity(r): r["status"] for r in react_flags}
     text(ax, 0, 6, "Passes per task", size=mpl.rcParams["axes.labelsize"], bold=True)
     for n in range(6):
         x = 70 + 19.5 * n
@@ -110,15 +79,11 @@ def reliability(means, tasks, exclusions, react_flags):
             )
     for i, (model, name) in enumerate(MODELS.items()):
         group = [t for t in tasks if t["model"] == model]
-        omitted = [t for t in exclusions if t["model"] == model]
+        flagged = {identity(t): t for t in refusals if t["model"] == model}
         y = 33 + i * 62 + (extension if i > list(MODELS).index(OPUS) else 0)
         rule(ax, 0, WIDTH, y - 6)
         text(ax, 0, y, name, size=mpl.rcParams["axes.labelsize"], bold=True)
-        coverage = (
-            f"{len(group)} included, {len(omitted)} excluded"
-            if omitted
-            else f"{len(group)} tasks"
-        )
+        coverage = f"{len(group)} tasks"
         text(ax, 178, y, coverage, align="right", color=None)
         arms = (*AGENTS, *LABELS) if model == OPUS else AGENTS
         for j, agent in enumerate(arms):
@@ -126,17 +91,13 @@ def reliability(means, tasks, exclusions, react_flags):
             center = y + 12.5 + j * 16.6
             text(ax, 0, center, labels[agent], color=color, bold=(j == 2))
             ordered = sorted(group, key=lambda r: r[agent], reverse=True)
-            for k, task in enumerate(ordered + omitted):
+            for k, task in enumerate(ordered):
                 col, row = divmod(k, 2)
-                x, cy = 44 + col * 6.55, center - 3.1 + row * 6.2
-                excluded = k >= len(ordered)
-                flag = flags.get(identity(task)) if agent == "react" else None
-                if flag == "suspected_refusal":
-                    suspected_symbol(ax, x, cy, excluded)
-                elif excluded:
-                    excluded_symbol(ax, x, cy, task[agent + "_refusals"] > 0)
-                else:
-                    task_symbol(ax, x, cy, task[agent], color)
+                x, cy = 44 + col * 5.12, center - 3.1 + row * 6.2
+                task_symbol(ax, x, cy, task[agent], color, radius=2.05)
+                info = flagged.get(identity(task), {})
+                if info.get(agent + "_refusals", 0):
+                    refusal_ring(ax, x, cy)
             if agent in LABELS:
                 series = np.mean(
                     [[pass_rates(t[agent], k) for k in range(1, 6)] for t in group],
@@ -163,12 +124,8 @@ def reliability(means, tasks, exclusions, react_flags):
                         bold=k == 4,
                     )
     rule(ax, 0, WIDTH, 400 + extension)
-    excluded_symbol(ax, 45, 409 + extension, True)
-    text(ax, 52, 409 + extension, "Refusal")
-    suspected_symbol(ax, 156, 409 + extension, True)
-    text(ax, 163, 409 + extension, "Suspected refusal")
-    excluded_symbol(ax, 283, 409 + extension, False)
-    text(ax, 290, 409 + extension, "Matched exclusion")
+    refusal_ring(ax, 159, 409 + extension)
+    text(ax, 166, 409 + extension, "At least one refusal")
     return ax.figure
 
 
@@ -188,11 +145,11 @@ def add_scientist_passes(tasks, rows):
     """Join only the S4 display rows. The model means still use the three shared arms."""
     opus = {task_key(t): t for t in tasks if t["model"] == OPUS}
     if (
-        len(opus) != 42
+        len(opus) != 54
         or len(rows) != len(opus)
         or {task_key(r) for r in rows} != opus.keys()
     ):
-        raise ValueError("Expected exactly the 42 matched Opus 4.7 tasks for S4")
+        raise ValueError("Expected exactly the 54 matched Opus 4.7 tasks for S4")
     for row in rows:
         for agent in LABELS:
             wins = int(row[agent])
@@ -204,16 +161,22 @@ def add_scientist_passes(tasks, rows):
 @mpl.rc_context()
 def build(data_dir, output_dir, paper_dir=None):
     tasks = read_csv(data_dir, "matched_tasks")
-    exclusions = read_csv(data_dir, "refusal_exclusions")
+    refusals = read_csv(data_dir, "refusals")
     flags = read_csv(data_dir, "react_flags")
-    for group, suffix in ((tasks, ""), (exclusions, "_refusals")):
+    for group, suffix in ((tasks, ""), (refusals, "_refusals")):
         for row in group:
             for arm in AGENTS:
                 row[arm + suffix] = int(row[arm + suffix])
     (circuit,) = flags
     if (
         circuit["environment"] != "resistor_network"
-        or circuit["status"] != "suspected_refusal"
+        or circuit["status"] != "refusal"
+        or not any(
+            r["model"] == circuit["model"]
+            and task_key(r) == task_key(circuit)
+            and r["react_refusals"] > 0
+            for r in refusals
+        )
     ):
         raise ValueError("Check the ReAct refusal annotation against the caption.")
     curves = performance(tasks)
@@ -221,17 +184,11 @@ def build(data_dir, output_dir, paper_dir=None):
         [t for t in tasks if t["environment"] != "spectra_elucidation"]
     )
     epi, native = (AGENTS.index(a) for a in ("epistemic", "native"))
-    if curves[-1, epi, 4, 1] <= max(
-        curves[-1, native, 4, 1], curves[-1, AGENTS.index("react"), 4, 1]
-    ):
-        raise ValueError(
-            "Check the comparison of five-trial success in the S4 caption."
-        )
     add_scientist_passes(tasks, read_csv(data_dir, "scientist_passes"))
     title = "Success across repeated trials by model and scaffold"
     publish(
         "reliability",
-        reliability(curves, tasks, exclusions, flags),
+        reliability(curves, tasks, refusals),
         title,
         output_dir,
         paper_dir,

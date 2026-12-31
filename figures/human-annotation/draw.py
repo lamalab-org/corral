@@ -6,7 +6,9 @@ Compute the plot and paper results from the same paired annotations.
 """
 
 import argparse
+import json
 import sys
+from collections import Counter
 from functools import partial
 from io import StringIO
 from pathlib import Path
@@ -17,6 +19,7 @@ mpl.use("Agg")
 
 import lama_aesthetics as lama
 import matplotlib.pyplot as plt
+from pyarrow import parquet
 
 sys.path.append(
     str(
@@ -27,11 +30,14 @@ sys.path.append(
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 # isort: split
+from environment_names import ENVIRONMENTS as NAMES
+from figures.scripts import figure_data as release
+from graph_rules import checked_graph
 from reports.human_annotation.analysis.compute_agreement import (
-    ENVIRONMENTS,
+    ENVIRONMENTS as ENVIRONMENT_IDS,
+)
+from reports.human_annotation.analysis.compute_agreement import (
     check_pairs,
-    load_cases,
-    review_counts,
     summarize,
 )
 from scripts.export_paper_results import count, percent, publish_figure
@@ -40,9 +46,12 @@ from vector_pdf import save_pdf
 HERE = Path(__file__).resolve().parent
 
 NAMESPACE = "human_annotation"
+ENVIRONMENTS = {env: NAMES[env] for env in ENVIRONMENT_IDS}
 FIRST_ROW = 22
 STEP = 18
-GUIDE_LEFT, GUIDE_WIDTH = 169, 123
+TRACES = 165
+GUIDE_LEFT, GUIDE_WIDTH = 193, 174
+TICKS = range(0, 101, 20)
 WIDTH = GUIDE_LEFT + GUIDE_WIDTH + 12
 
 # Match the category panels without importing their dataset or model dependencies.
@@ -55,9 +64,49 @@ METRICS = (
 )
 
 
+def load_cases():
+    """Keep the per-case reference graph and original message mapping as released."""
+    data = parquet.ParquetFile(release.shard(release.HUMAN, "data"))
+    seen = set()
+    for row in data.read().to_pylist():
+        eid = row["source_trial_id"]
+        report = release.outcomes()[eid]
+        if (
+            eid in seen
+            or report["study"] != "mini"
+            or release.slot(row) != release.slot(report)
+            or row["trace_id"] != report["trace_id"]
+        ):
+            raise ValueError(f"Duplicate or mismatched human annotation {eid}")
+        seen.add(eid)
+        reference = {
+            k: json.loads(row[f"reference_{k}_json"])
+            for k in ("nodes", "edges", "checks")
+        }
+        reference.update(
+            environment=row["environment"],
+            message_map=json.loads(row["message_map_json"] or "null"),
+        )
+        human = {k: json.loads(row[k + "_json"]) for k in ("nodes", "edges", "checks")}
+        # Score the recorded labels on both sides, including neutral nodes.
+        for record in (reference, human):
+            nodes, edges = checked_graph(
+                record["nodes"], record["edges"], reasoning=False
+            )
+            record.update(nodes=list(nodes.values()), edges=edges)
+        if (
+            sum(1 for _ in check_pairs(human["checks"], reference["checks"]))
+            != row["paired_check_count"]
+        ):
+            raise ValueError(f"Unexpected number of paired checks for {eid}")
+        yield reference, human, human["checks"]
+    if len(seen) != 80:
+        raise ValueError("Expected 80 paired human annotations")
+
+
 def agreement():
     cases = list(load_cases())
-    paired, unpaired = review_counts(cases)
+    paired = Counter(mini["environment"] for mini, _, _ in cases)
     rows, overall = summarize(cases)
     pairs = [
         pair for mini, _, human in cases for pair in check_pairs(human, mini["checks"])
@@ -98,21 +147,16 @@ def agreement():
             "ratings",
             "Trace and behaviour pairs rated by both and marked present by at least one.",
         ),
-        number("TotalTraces", len(cases) + unpaired.total(), "traces"),
+        number("TotalTraces", len(cases), "traces"),
         number("PairedEnvironments", len(paired)),
-        number("UnpairedRetro", unpaired["retrosynthesis"], "traces"),
     ]
-    counts = {
-        name: (paired[env] + unpaired[env], paired[env])
-        for env, name in ENVIRONMENTS.items()
-    }
-    counts["Overall"] = tuple(map(sum, zip(*counts.values(), strict=True)))
+    counts = {name: paired[env] for env, name in ENVIRONMENTS.items()}
+    counts["Overall"] = paired.total()
     scores = {}
     for env, name in [*ENVIRONMENTS.items(), ("Overall", "Overall")]:
-        values = overall if env == "Overall" else rows.get(env)
+        values = overall if env == "Overall" else rows[env]
         scores[name] = {
-            key: f"{100 * values[i]:.2f}" if values else ""
-            for i, (_, key, _, _) in enumerate(METRICS)
+            key: f"{100 * values[i]:.2f}" for i, (_, key, _, _) in enumerate(METRICS)
         }
     return counts, scores, entries
 
@@ -138,25 +182,17 @@ def marker(ax, x, y, index):
 
 def headings(ax):
     label(ax, 3, 6, "Environment", ha="left", color=MUTED)
-    label(ax, 107, 6, "Labeled", color=MUTED)
-    label(ax, 141, 6, "Paired", color=MUTED)
-    for i, x in enumerate((GUIDE_LEFT, 207, 244)):
+    label(ax, TRACES, 6, "Traces", color=MUTED)
+    for i, x in enumerate((GUIDE_LEFT, GUIDE_LEFT + 55, GUIDE_LEFT + 110)):
         marker(ax, x, 6, i)
         label(ax, x + 5, 6, METRICS[i][0], ha="left", size=7.1)
 
 
-def score_row(ax, y, row, scale):
-    if not any(row[key] for _, key, _, _ in METRICS):
-        label(
-            ax,
-            GUIDE_LEFT + GUIDE_WIDTH / 2,
-            y,
-            "No matching Mini graphs",
-            color=MUTED,
-            size=7,
-        )
-        return
+def score_x(value):
+    return GUIDE_LEFT + GUIDE_WIDTH * (value / 100)
 
+
+def score_row(ax, y, row):
     ax.plot(
         [GUIDE_LEFT, GUIDE_LEFT + GUIDE_WIDTH],
         [y, y],
@@ -164,8 +200,8 @@ def score_row(ax, y, row, scale):
         lw=0.65,
         solid_capstyle="butt",
     )
-    for fraction in scale.values():
-        x = GUIDE_LEFT + GUIDE_WIDTH * fraction
+    for tick in TICKS:
+        x = score_x(tick)
         ax.plot([x, x], [y - 2, y + 2], color="#b7c8ca", lw=0.5)
 
     # Offset the three markers vertically so close values remain distinguishable.
@@ -173,20 +209,10 @@ def score_row(ax, y, row, scale):
         value = float(row[key])
         if not 0 <= value <= 100:
             raise ValueError(f"{key} must be a percentage")
-        fraction = (value - min(scale)) / (100 - min(scale))
-        marker(ax, GUIDE_LEFT + GUIDE_WIDTH * fraction, y + (i - 1) * 4.5, i)
+        marker(ax, score_x(value), y + (i - 1) * 4.5, i)
 
 
 def draw(counts, scores):
-    values = (
-        float(row[key])
-        for row in scores.values()
-        for _, key, _, _ in METRICS
-        if row[key]
-    )
-    low = 50 if all(value >= 50 for value in values) else 0
-    scale = {low + i * ((100 - low) // 5): i / 5 for i in range(6)}
-
     lama.get_style("main")
     mpl.rcParams.update(
         {
@@ -205,16 +231,14 @@ def draw(counts, scores):
     ax.set_axis_off()
     ax.set_gid("agreement")
     headings(ax)
-    for i, (name, (n, paired)) in enumerate(counts.items()):
+    for i, (name, n) in enumerate(counts.items()):
         overall = name == "Overall"
         y = total_y if overall else FIRST_ROW + STEP * i
         label(ax, 3, y, name, ha="left", size=7.7, **HEADING)
-        for x, total in zip((107, 141), (n, paired), strict=True):
-            label(ax, x, y, str(total), **(HEADING if overall else {}))
-        score_row(ax, y, scores[name], scale)
-    for tick, fraction in scale.items():
-        x = GUIDE_LEFT + GUIDE_WIDTH * fraction
-        label(ax, x, total_y + 15, f"{tick}%", size=6.8, color=MUTED)
+        label(ax, TRACES, y, str(n), **(HEADING if overall else {}))
+        score_row(ax, y, scores[name])
+    for tick in TICKS:
+        label(ax, score_x(tick), total_y + 15, f"{tick}%", size=6.8, color=MUTED)
     return fig
 
 
@@ -258,6 +282,7 @@ if __name__ == "__main__":
             entries,
             pdf,
             source={
-                "analysis": "reports/human_annotation/analysis/compute_agreement.py"
+                "analysis": "reports/human_annotation/analysis/compute_agreement.py",
+                "datasets": release.provenance(release.HUMAN, release.REPORTS),
             },
         )

@@ -117,23 +117,31 @@ def openalex_results(
     return source, entries
 
 
-def openalex_from_hf(revision: str) -> tuple[dict, list[dict]]:
+def openalex_from_hf(
+    revision: str | None = None, *, counts: Path | None = None
+) -> tuple[dict, list[dict]]:
     """Fetch only the annual table and use the same calculation as local builds."""
     import pandas as pd
-    from huggingface_hub import HfApi, hf_hub_download
+    from figures.scripts import figure_data as release
 
-    commit = HfApi().dataset_info(HF_REPO, revision=revision).sha
-    with TemporaryDirectory() as tmp:
+    commit = release.REVISIONS[release.PUBLICATIONS]
+    if revision is None or revision == commit:
+        parquet = release.shard(release.PUBLICATIONS, "yearly_counts")
+    else:
+        from huggingface_hub import HfApi, hf_hub_download
+
+        commit = HfApi().dataset_info(HF_REPO, revision=revision).sha
         parquet = hf_hub_download(
-            HF_REPO,
-            f"yearly_counts/{HF_SHARD}",
-            repo_type="dataset",
-            revision=commit,
-            local_dir=tmp,
+            HF_REPO, f"yearly_counts/{HF_SHARD}", repo_type="dataset", revision=commit
         )
-        counts = Path(tmp) / "yearly_counts.csv"
-        pd.read_parquet(parquet).to_csv(counts, index=False)
-        source, entries = openalex_results(counts)
+    with TemporaryDirectory() as tmp:
+        table = Path(tmp) / "yearly_counts.csv"
+        pd.read_parquet(parquet).to_csv(table, index=False)
+        source, entries = openalex_results(table)
+        if counts is not None:
+            counts.parent.mkdir(parents=True, exist_ok=True)
+            counts.write_bytes(table.read_bytes())
+    source["datasets"] = {HF_REPO: commit}
     source["annual_counts"] = (
         f"hf://datasets/{HF_REPO}@{commit}/yearly_counts/{HF_SHARD}"
     )

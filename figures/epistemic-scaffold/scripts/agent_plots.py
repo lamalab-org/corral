@@ -7,7 +7,7 @@ from io import StringIO
 from pathlib import Path
 
 import draw
-from sources import DATA_DIR, HERE
+from sources import DATA_DIR, HERE, release
 
 sys.path.append(str(HERE.parents[1]))
 
@@ -75,6 +75,9 @@ def publish(name, fig, title, output_dir, paper_dir, *, counts, percentages=None
         entries,
         stem.with_suffix(".pdf"),
         stem.with_suffix(".svg"),
+        source={
+            "datasets": release.provenance(release.REPORTS, release.MINI, release.EPI)
+        },
     )
 
 

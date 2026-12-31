@@ -1,10 +1,4 @@
-"""Numerical results for the main plots, used by export_paper_results.py all.
-
-The annotation and feedback estimates use the pinned releases and trial indexes
-from their plotting scripts. The frontier reads both local series. The evidence
-counts are a copy of analysis/hypothesis_falsification/cross_environment/data/
-challenge_summary.csv at FALSIFICATION_REVISION, the same revision used for S8.
-"""
+"""Numerical results for the main plots from the same datasets as the figures."""
 
 import csv
 import hashlib
@@ -18,6 +12,7 @@ sys.path.insert(0, str(ROOT / "figures/epistemic-scaffold/scripts"))
 sys.path.insert(0, str(ROOT / "figures/cost-frontier"))
 sys.path.insert(0, str(ROOT / "figures/hypothesis-falsification/scripts"))
 import sources
+from sources import release
 
 # isort: split
 import aggregate
@@ -59,9 +54,7 @@ NUMBERS = [
     "Nine",
     "Ten",
 ]
-FALSIFICATION_REVISION = "8bc4ad33ee555483af1f4cdda21d59bfc39a57de"
 CHALLENGE_SUMMARY = FALSIFICATION / "data/challenge_summary.csv"
-SUMMARY_SHA256 = "59aa37060f81b4e69a73ae9406bd8f6d1183d9836f26cbcd2f9108e72aece1aa"
 
 
 def estimates(namespace, name, values, *, gap=False):
@@ -80,7 +73,7 @@ def estimates(namespace, name, values, *, gap=False):
 
 
 def annotation_results():
-    """Five-panel annotation figure, using the default matched non-AFM cohort."""
+    """Five-panel annotation figure, using all nine matched environments."""
     ns = "main_annotation"
     groups = scientists.matched_mini()
     rows = [r for group in groups.values() for r in group]
@@ -198,13 +191,11 @@ def frontier_results():
 
 
 def falsification_results():
-    """Recover the five plotted ratios and 95% Wilson bounds from the frozen counts."""
+    """Recover the five plotted ratios and 95% Wilson bounds from the two plotted environments."""
     ns = "main_falsification"
-    if hashlib.sha256(CHALLENGE_SUMMARY.read_bytes()).hexdigest() != SUMMARY_SHA256:
-        raise ValueError(f"{CHALLENGE_SUMMARY} does not match {FALSIFICATION_REVISION}")
     with CHALLENGE_SUMMARY.open(newline="") as stream:
         rows = list(csv.DictReader(stream))
-    if [r["environment"] for r in rows] != ["WetLab", "Spectra", "Psyco"]:
+    if [r["environment"] for r in rows] != ["WetLab", "Spectra"]:
         raise ValueError("Check the environments in the evidence follow-up summary")
     fields = {
         "eligible": "Eligible",
@@ -251,8 +242,7 @@ def main_figures():
         "main_annotation",
         {
             "figure": "figures/epistemic-annotation/five-panel-source-data/draw.py",
-            "revision": aggregate.REVISION,
-            "include_afm": False,
+            **aggregate.annotation_sources(),
         },
         list(annotation_results()),
     )
@@ -260,10 +250,15 @@ def main_figures():
         "main_scaffold",
         {
             "figure": "figures/epistemic-scaffold/scripts/feedback.py",
-            "mini_revision": sources.MINI[1],
-            "epistemic_revision": sources.EPI[1],
-            "trials_revision": sources.PERFORMANCE_TRIALS,
-            "annotation_trials_revision": sources.TRIALS,
+            "datasets": release.provenance(
+                release.MINI, release.EPI, release.REPORTS, release.SIMULATIONS
+            ),
+            "trials_revision": release.REVISIONS[release.REPORTS],
+            "panel_c_exclusions": {
+                "model": metrics.OPUS_55,
+                "rule": "Exclude each task with a recorded refusal in any arm from all three arms.",
+                "tasks": sorted(metrics.panel_c_exclusions()),
+            },
             "panel_c_bootstrap_samples": metrics.PERFORMANCE_SAMPLES,
             "panel_c_error_bars": "Mean ± 1 paired bootstrap SE, stratified by environment and level",
         },
@@ -273,16 +268,22 @@ def main_figures():
         "main_frontier",
         {
             "figure": "figures/cost-frontier/plot_pass5_vs_trace_cost_by_release.py",
-            "cohort": "mini-v2-shared-seven",
+            "cohort": "mini-v2",
+            "study": "mini",
+            "datasets": release.provenance(release.REPORTS),
         },
         list(frontier_results()),
     )
     yield (
         "main_falsification",
         {
-            "figure": "analysis/hypothesis_falsification/cross_environment/plots.py",
-            "revision": FALSIFICATION_REVISION,
-            "summary_sha256": SUMMARY_SHA256,
+            "figure": "figures/hypothesis-falsification/scripts/figure4.py",
+            "datasets": release.provenance(
+                release.REPORTS, release.INTERVENTION, release.SIMULATIONS
+            ),
+            "summary_sha256": hashlib.sha256(
+                CHALLENGE_SUMMARY.read_bytes()
+            ).hexdigest(),
         },
         list(falsification_results()),
     )

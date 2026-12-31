@@ -5,9 +5,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SYMMETRIC = {"tests", "competes_with"}
-# The corrected December 14 trials have no counterpart in the reviewed release.
-# Exempt just this study so a missing reference elsewhere still raises an error.
-HUMAN_ONLY_STUDIES = {"retrosynthesis-mini-v2-03b32bfb93-compact-5"}
 
 
 def edge(src, dst, relation):
@@ -32,16 +29,14 @@ def graph(record, message_map=None):
     return nodes, edges
 
 
-def human_exports(*, human_only):
+def human_exports():
     for path in (HERE / "human").glob("*.json"):
-        doc = json.loads(path.read_bytes())
-        if (doc["study_id"] in HUMAN_ONLY_STUDIES) == human_only:
-            yield path.stem, doc
+        yield path.stem, json.loads(path.read_bytes())
 
 
 def load_cases():
     directory = HERE / "human"
-    docs = dict(human_exports(human_only=False))
+    docs = dict(human_exports())
     expected = {
         (env, name)
         for env, d in docs.items()
@@ -49,6 +44,7 @@ def load_cases():
         if trace["nodes"]
     }
     seen = set()
+    seen_sources = set()
     for line in (HERE / "mini.jsonl").read_text().splitlines():
         mini = json.loads(line)
         env, name = mini["environment"], mini["case_id"]
@@ -57,9 +53,11 @@ def load_cases():
         if (
             source != mini.get("source_trial_id", mini["trace_id"])
             or mini["trace_id"] in seen
+            or source in seen_sources
         ):
             raise ValueError(f"Trace mismatch or duplicate for {name}")
         seen.add(mini["trace_id"])
+        seen_sources.add(source)
         draft = docs[env]["traces"][name]
         ratings = draft["checks"]
         if name == "wetlab-02":

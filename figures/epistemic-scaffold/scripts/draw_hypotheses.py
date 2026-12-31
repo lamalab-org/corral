@@ -10,20 +10,12 @@ from sources import ALL_MODELS, MODELS
 # isort: split
 import matplotlib as mpl
 from category_panels import HEADING, INK
+from environment_names import ENVIRONMENTS as NAMES
 from figure_style import CODING, plot_area, rule, supplement_canvas
 from figure_style import SUPPLEMENT_WIDTH as WIDTH
 from matplotlib.ticker import PercentFormatter
 
-ENVIRONMENTS = {
-    "spectra_elucidation": "Spectroscopy",
-    "wetlab": "Wet lab",
-    "resistor_network": "Circuit",
-    "psychometrics": "Psychometrics",
-    "retrosynthesis": "Retrosynthesis",
-    "inference_opt": "ML optimisation",
-    "corral_md": "Molecular dynamics",
-    "stargazer": "Stargazer",
-}
+ENVIRONMENTS = NAMES
 
 
 def model_heatmaps(ax, data, environments, order):
@@ -47,7 +39,7 @@ def model_heatmaps(ax, data, environments, order):
     colours = np.where(
         luminance < 0.179, "white", np.where(luminance < 0.26, "black", INK)
     )
-    left, gap, top, height = 72, 10, 320, 122
+    left, gap, top, height = 116, 10, 320, 122
     width = (WIDTH - left - gap) / 2
     step = width / len(models)
     text(ax, 0, 282, "b", size="large", bold=True)
@@ -88,7 +80,7 @@ def model_heatmaps(ax, data, environments, order):
                     bold=True,
                 )
                 rule(ax, x + j * step + 1, x + (j + count) * step - 1, 302)
-            text(ax, x + (j + 0.5) * step, 311, version, align="center")
+            text(ax, x + (j + 0.5) * step, 311, version, align="center", size="small")
         for (i, j), value in np.ndenumerate(values[:, :, metric]):
             text(
                 grid,
@@ -124,9 +116,9 @@ def hypotheses(rows, environments):
     text(ax, 0, 6, "a", bold=True, size="large")
     axis = plot_area(ax, 29, 20, 330, 225)
     axis.set(
-        xlim=(55, 90),
+        xlim=(40, 90),
         ylim=(25, 75),
-        xticks=range(55, 91, 5),
+        xticks=range(40, 91, 5),
         yticks=range(25, 76, 10),
         xlabel="Test result interpreted (%)",
     )
@@ -136,7 +128,7 @@ def hypotheses(rows, environments):
     axis.grid(color=edge, alpha=0.3)
     # Diagonals mark equal differences between the two cumulative rates.
     for gap in (0, 10, 20, 30, 40):
-        a, b = max(55, 25 + gap), min(90, 75 + gap)
+        a, b = max(40, 25 + gap), min(90, 75 + gap)
         axis.plot([a, b], [a - gap, b - gap], ls="--", color=edge, alpha=0.72, zorder=1)
         if gap <= 10:
             caption = "Equal rates" if gap == 0 else "10 pp gap"
@@ -159,12 +151,13 @@ def hypotheses(rows, environments):
 
     # Offset labels in print points while keeping each marker in data coordinates.
     offsets = {
+        "afm": (12, 14),
         "corral_md": (10, 4),
         "inference_opt": (-12, -7),
         "stargazer": (15, 4),
         "spectra_elucidation": (16, 3),
         "wetlab": (12, 7),
-        "resistor_network": (-9, -7),
+        "resistor_network": (10, -5),
         "psychometrics": (-10, -19),
         "retrosynthesis": (13, -6),
     }
@@ -223,7 +216,10 @@ def build(data_dir, output_dir, paper_dir=None):
         )
     if sum(int(r["reviewed"]) for r in audit) != reviewed:
         raise ValueError("The audit and hypothesis counts refer to different samples.")
-    title = "The gap between interpretation and further testing is largest in the wet lab and spectroscopy"
+    title = (
+        "The gap between interpretation and further testing is largest in "
+        f"{ENVIRONMENTS['wetlab']} and {ENVIRONMENTS['spectra_elucidation']}"
+    )
     publish(
         "hypotheses",
         hypotheses(rows, ENVIRONMENTS),

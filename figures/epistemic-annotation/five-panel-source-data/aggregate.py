@@ -1,29 +1,25 @@
-"""Estimate the model and scientist scaffold panels from reviewed Mini indicators.
+"""Estimate the model and scientist scaffold panels from Mini indicators.
 
 One row is one Mini trace. Pattern counts become presence flags. Only a
 "present" check counts as positive. All other statuses stay in the denominator.
 """
 
-import csv
-import hashlib
+import sys
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
 import numpy as np
-from huggingface_hub import hf_hub_download
-from pyarrow import parquet
+from environment_names import ENVIRONMENTS
 
-DATASET = "MrtinoRG/corral-annotations"
-REVISION = "9c79d526ead4b82a4858790a3b6fb0cbf0279086"
-PARQUET = "corral-mini/20261213-reviewed/indicators/train-00000-of-00001.parquet"
-SHA256 = "0acaa58886f5a86c541199ed46f6ca738ff5b4bacc5fff0cee4c41372304fb4d"
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from figures.scripts import figure_data as release
 
-# Paths imported by the separate eval-awareness-ablation comparison only.
-# This figure always reads the pinned Hugging Face release.
-HERE = Path(__file__).resolve().parent
-REVIEW = HERE.parents[2] / ".corral" / "astra-review-all"
-PILOT = REVIEW.parent / "astra-resistor-mini-v2"
+MATCHED_TASKS = len(ENVIRONMENTS) * 6
+TRIALS_PER_ARM = MATCHED_TASKS * 5
+TRACES_PER_ENVIRONMENT = 540  # Nine models, two scaffolds, six tasks, five trials.
+FULL_TRACES = len(ENVIRONMENTS) * TRACES_PER_ENVIRONMENT
+
 MODELS = [
     ("Claude Opus", "4.5", "claude-opus-4-5-20251101", "claude-code"),
     ("Claude Opus", "4.7", "claude-opus-4-7", "claude-code"),
@@ -36,23 +32,21 @@ MODELS = [
     ("Kimi", "K3.1 Pro", "kimi-k3.1-pro", "openhands"),
 ]
 
-# Public release dates match the x coordinates of Fig. 2d in corral-paper
-# 937350bdef6b81bc543b4ef38555465d6de5e40f, figures/fig2-performance.svg.
-# The two releases absent from that panel use Moonshot's announcements:
-# https://www.kimi.com/en/help/docs-and-sheets/docs-and-sheets-overview
-# https://forum.moonshot.ai/t/kimi-k3-1-pro-has-launched-start-exploring-now/629
-RELEASE_DATES = {
-    "gpt-5-2025-08-07": date(2025, 8, 7),
-    "kimi-k2-0905": date(2025, 9, 5),
-    "claude-opus-4-5-20251101": date(2025, 11, 24),
-    "kimi-k2.5": date(2026, 1, 27),
-    "claude-opus-4-7": date(2026, 4, 16),
-    "gpt-5.6-sol": date(2026, 7, 9),
-    "claude-opus-5-5": date(2026, 9, 22),
-    "gpt-6.1-sol": date(2026, 9, 29),
-    "kimi-k3.1-pro": date(2026, 10, 23),
-}
-RELEASES = sorted(MODELS, key=lambda row: RELEASE_DATES[row[2]])
+
+def release_dates():
+    dates = {
+        r["model"]: date.fromisoformat(r["release_date"])
+        for r in release.report_rows("models", "model", "release_date")
+    }
+    if set(dates) != {r[2] for r in MODELS}:
+        raise ValueError("Unexpected Mini model releases")
+    return dates
+
+
+def releases():
+    dates = release_dates()
+    return sorted(MODELS, key=lambda row: dates[row[2]])
+
 
 GROUPS = {
     "Productive patterns": {
@@ -156,20 +150,20 @@ class FigureData:
         return holders, rates[holders, np.arange(rates.shape[1])]
 
 
+def annotation_sources():
+    return {
+        "datasets": release.provenance(release.MINI, release.REPORTS),
+        "environments": len(ENVIRONMENTS),
+        "tasks": MATCHED_TASKS,
+    }
+
+
 def read_data():
-    """Fetch just the reviewed configuration. A pinned cache works offline."""
-    path = Path(
-        hf_hub_download(
-            repo_id=DATASET,
-            filename=PARQUET,
-            repo_type="dataset",
-            revision=REVISION,
-            token=False,
-        )
-    )
-    if hashlib.sha256(path.read_bytes()).hexdigest() != SHA256:
-        raise ValueError(f"Unexpected checksum for {path}")
-    return parquet.ParquetFile(path).read().to_pylist()
+    """The fully crossed ReAct and native arms. Scientist arms are plotted separately."""
+    rows = [r for r in release.mini_trials() if r["agent"] not in release.SCIENCE]
+    if len(rows) != FULL_TRACES:
+        raise ValueError(f"Expected {FULL_TRACES:,} baseline trials")
+    return rows
 
 
 def trial_key(row):
@@ -184,17 +178,11 @@ def trial_key(row):
 
 
 def trial_outcomes(environments):
-    """Match reviewed traces to the checked-in Mini reports by task, arm and repeat."""
-    outcomes = {}
-    for env in environments:
-        path = HERE.parents[2] / "reports" / env / "mini-v2" / "trials.csv"
-        with path.open(newline="", encoding="utf-8") as stream:
-            for row in csv.DictReader(stream):
-                key = trial_key(row)
-                if key in outcomes or row["environment"] != env:
-                    raise ValueError(f"Ambiguous trial {key} in {path}")
-                outcomes[key] = {"True": True, "False": False}[row["success"]]
-    return outcomes
+    return {
+        trial_key(r): r["success"]
+        for r in read_data()
+        if r["environment"] in environments
+    }
 
 
 def variance_shares(means, squares):
@@ -237,14 +225,14 @@ def bootstrap(hits, sizes, weights):
 def summarize(records, *, scientist_arms=()):
     """Store the two Opus-only results separately from the crossed model comparisons.
 
-    The default input is the full eight-environment Mini release. With scientist
-    arms, matched_mini has already verified the 42 shared tasks and replicates.
+    Both comparisons use all six tasks in each of the nine environments.
     """
     tasks = sorted({(r["environment"], str(r["level"]), r["task_id"]) for r in records})
     envs = np.array([t[0] for t in tasks])
     environments, count = np.unique(envs, return_counts=True)
-    n_envs, n_traces = (7, 4200) if scientist_arms else (8, 4313)
-    if len(environments) != n_envs or not np.all(count == 6):
+    n_envs = len(ENVIRONMENTS)
+    n_traces = (2 * len(MODELS) + 2) * TRIALS_PER_ARM if scientist_arms else FULL_TRACES
+    if set(environments) != set(ENVIRONMENTS) or not np.all(count == 6):
         raise ValueError(f"Expected six tasks in each of {n_envs} environments")
     if len(records) != n_traces or len({r["trace_id"] for r in records}) != n_traces:
         raise ValueError(f"Expected {n_traces} distinct traces")
@@ -300,8 +288,8 @@ def summarize(records, *, scientist_arms=()):
             not present.isdisjoint(CHEATING),
             "evaluation_shortcut" in present,
         )
-    if not np.all((sizes > 0) & (sizes <= 5)):
-        raise ValueError("Every model, scaffold and task needs one to five runs")
+    if not np.all(sizes == 5):
+        raise ValueError("Every model, scaffold and task needs five runs")
 
     # Panel b averages rates within each arm first, then weights the two arms equally.
     arm_rates = 100 * scores.sum(axis=2) / sizes.sum(axis=2)[..., None]
@@ -313,10 +301,9 @@ def summarize(records, *, scientist_arms=()):
     }
     counts = sizes[:n_models, ..., None]
     variance = variance_shares(scores[:n_models] / counts, squares[:n_models] / counts)
-    # Equal weight per task and scaffold, including cells with fewer than five
-    # reviewed AFM trials. Only panel c uses calendar order across all families.
+    # Equal weight per task and scaffold. Only panel c uses calendar order.
     by_model = 100 * (comparison / counts).mean(axis=(1, 2))
-    release_rates = by_model[[MODELS.index(row) for row in RELEASES]]
+    release_rates = by_model[[MODELS.index(row) for row in releases()]]
 
     # Resample whole tasks together across arms, separately for each environment.
     rng = np.random.default_rng(20261211)

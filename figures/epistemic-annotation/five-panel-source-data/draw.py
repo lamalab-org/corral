@@ -2,11 +2,8 @@
 
 Run python -B draw.py to rebuild the SVG next to the workflow artwork.
 Use --formats svg pdf png for all exports. The first run downloads the
-reviewed_indicators Parquet file (439 kB) into the Hugging Face cache.
-Panel c also reads outcomes from reports/*/mini-v2/trials.csv in this checkout.
-Use --include-afm with a separate --output-dir for the alternative retaining
-all original ReAct and coding scaffold trials. The two Opus-only comparisons
-always use the 42 non-AFM tasks in data/scientist_indicators.csv.
+pinned Mini annotations and execution summary. All arms use 54 tasks across
+nine environments. See figures/README.md for the release details.
 
 Use the project environment with numpy, pyarrow, huggingface_hub, Matplotlib,
 fontTools, lama-aesthetics and CMU Sans Serif (including the bold face).
@@ -19,38 +16,39 @@ import matplotlib as mpl
 import matplotlib.dates as mdates
 import numpy as np
 import scientist_baselines as scientists
-from aggregate import FAMILIES, RELEASE_DATES, RELEASES, read_data, summarize
+from aggregate import FAMILIES, MATCHED_TASKS, release_dates, releases, summarize
 from category_panels import PANEL_C_LEFT, category_prevalence
+from environment_names import ENVIRONMENTS
 from figure_style import CODING, FIG, REACT, axes, export, figure, letter
-from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
-from matplotlib.patches import Patch
 from matplotlib.path import Path as MarkerPath
 from workflow import workflow
 
 
 def release_comparison(fig, data, titles):
-    """Plot each rate on its release date, with steps only at new records."""
+    """Fit each trial rate against elapsed time, weighting releases equally."""
     series = (
         ("Pass@1", "#244964", "o", "-"),
         ("Warranted reasoning", "#a44624", "s", (0, (3, 1.65))),
     )
     # Each pair of points shares one model label. Only labels move, never dates.
     label_offsets = {
-        "gpt-5-2025-08-07": (4, 23, "center"),
-        "kimi-k2-0905": (8, 5, "center"),
+        "gpt-5-2025-08-07": (4, 7, "center"),
+        "kimi-k2-0905": (5, -1, "left"),
         "claude-opus-4-5-20251101": (0, 5, "center"),
-        "kimi-k2.5": (0, 5, "center"),
+        "kimi-k2.5": (0, 6, "center"),
         "claude-opus-4-7": (0, 7, "right"),
         "gpt-5.6-sol": (1, 5, "right"),
         "claude-opus-5-5": (-4, 1, "right"),
         "gpt-6.1-sol": (3, 5, "right"),
         "kimi-k3.1-pro": (-4, -8, "right"),
     }
-    shade = "#deedf2"
-    leaders, best = data.leaders
-    dates = [RELEASE_DATES[model] for _, _, model, _ in RELEASES]
+    models = releases()
+    released = release_dates()
+    dates = [released[model] for _, _, model, _ in models]
     x = mdates.date2num(dates)
+    years = (x - x[0]) / 365.25
+    slopes, intercepts = np.polyfit(years, data.release_rates, 1)
     ax = axes(fig, 346, 201, 168, 141, "panel-c")
     ax.set(
         xlim=(x[0] - 25, x[-1] + 20),
@@ -65,73 +63,38 @@ def release_comparison(fig, data, titles):
     ax.spines["bottom"].set_bounds(x[0], x[-1])
     ax.spines["bottom"].set_position(("outward", 4))
     ax.grid(axis="y", color="#dce3e6", linewidth=0.4)
-    ax.fill_between(
-        x,
-        best[:, 1],
-        best[:, 0],
-        step="post",
-        color=shade,
-        lw=0,
-        zorder=0,
-        gid="panel-c-shading",
-    )
     handles = []
-    others = []
     for k, (name, color, marker, style) in enumerate(series):
         symbol = {
             "marker": marker,
             "color": color,
-            "ms": 3.45,
+            "ms": 3.55,
             "mec": "white",
             "mew": 0.45,
         }
-        other = {
-            "marker": marker,
-            "color": color,
-            "ms": 3.5,
-            "mfc": "white",
-            "mew": 0.75,
-            "ls": "none",
-        }
-        handles.append(Line2D([], [], **symbol, lw=1.2, ls=style))
-        others.append(Line2D([], [], **other))
-        ax.step(
-            x,
-            best[:, k],
-            where="post",
+        label = f"{name}\n{slopes[k]:+.1f} pp/year"
+        handles.append(Line2D([], [], **symbol, lw=1.2, ls=style, label=label))
+        trend_id = f"panel-c-line-{k + 1}"
+        ax.plot(
+            x[[0, -1]],
+            intercepts[k] + slopes[k] * years[[0, -1]],
             color=color,
             ls=style,
             lw=1.15,
-            gid=f"panel-c-line-{k + 1}",
+            gid=trend_id,
         )
-        for i, (family, version, model, _) in enumerate(RELEASES):
-            lead = i == leaders[i, k]
+        titles[trend_id] = (
+            f"{name} linear trend, {slopes[k]:+.1f} percentage points per year"
+        )
+        for i, (family, version, model, _) in enumerate(models):
             rate = data.release_rates[i, k]
             gid = f"panel-c-{k + 1}-{model}"
-            if lead:
-                ax.plot(x[i], rate, **symbol, ls="none", gid=gid, zorder=4)
-            else:
-                ax.plot(x[i], rate, **other, clip_on=False, zorder=3, gid=gid)
+            ax.plot(x[i], rate, **symbol, ls="none", gid=gid, zorder=4 - k)
             titles[gid] = (
                 f"{family} {version}, {dates[i].isoformat()}, {name} {rate:.1f}%"
-                + (" (new record)" if lead else "")
             )
-    for i, (family, version, model, _) in enumerate(RELEASES):
+    for i, (family, version, model, _) in enumerate(models):
         dx, dy, align = label_offsets[model]
-        if model == "gpt-5-2025-08-07":
-            ax.annotate(
-                "",
-                (x[i], data.release_rates[i, 0]),
-                xytext=(0, dy),
-                textcoords="offset points",
-                arrowprops={
-                    "arrowstyle": "-",
-                    "color": "#93a5b0",
-                    "lw": 0.55,
-                    "shrinkA": 1.5,
-                    "shrinkB": 3,
-                },
-            )
         ax.annotate(
             f"{family.removeprefix('Claude ')} {version}",
             (x[i], data.release_rates[i, 0]),
@@ -144,9 +107,7 @@ def release_comparison(fig, data, titles):
             zorder=5,
         )
     ax.legend(
-        handles=[handles[0], tuple(others), handles[1], Patch(fc=shade, ec="none")],
-        labels=[series[0][0], "Other scores", series[1][0], "Gap between records"],
-        handler_map={tuple: HandlerTuple(ndivide=None, pad=0.3)},
+        handles=handles,
         ncols=2,
         loc="center",
         bbox_to_anchor=(0.45, 1.148),
@@ -286,7 +247,7 @@ def outcome_legend(fig, handles):
     )
 
 
-def draw(data, *, include_afm=False):
+def draw(data):
     extra = data.scientists
     titles = {}
     fig = figure(189)
@@ -319,17 +280,23 @@ def draw(data, *, include_afm=False):
             fig,
             data.shortcuts,
             "e",
-            290,
-            "Shortcuts in ML Opt (%)",
+            293,
+            "Shortcuts (%)\n" + ENVIRONMENTS["inference_opt"],
             [0, 25, 50, 75, 100],
         )
         add_references(fig, "d", "cheating flag", extra.cheating, titles)
-        add_references(fig, "e", "ML Opt shortcuts", extra.shortcuts, titles)
+        add_references(
+            fig,
+            "e",
+            f"{ENVIRONMENTS['inference_opt']} shortcuts",
+            extra.shortcuts,
+            titles,
+        )
         outcome_legend(fig, handles)
     coverage = (
-        "ReAct and the coding scaffolds cover 48 tasks. AI Scientist and Denario cover 42 tasks without AFM."
-        if include_afm
-        else "The matched comparison covers 42 tasks without AFM."
+        f"All 20 model and scaffold combinations cover {MATCHED_TASKS} tasks "
+        f"across {len(ENVIRONMENTS)} environments, including {ENVIRONMENTS['afm']}. "
+        "Each task has five trials per combination."
     )
     description = (
         "Panel a shows two analyses of the same conversation. In the warrant graph, evidence (E1) "
@@ -339,11 +306,11 @@ def draw(data, *, include_afm=False):
         f"{coverage} AI Scientist and Denario use Claude Opus 4.7. "
         "In b, d and e the orange diamond marks AI Scientist and the purple plus marks Denario. "
         "Panel b shows average indicator rates for each category. Model points average the two original scaffolds equally. "
-        "Panel c compares Pass@1 with a proxy for warranted reasoning, the percentage of reviewed traces "
+        "Panel c compares Pass@1 with a proxy for warranted reasoning, the percentage of annotated traces "
         "with none of the ten annotated reasoning breakdowns. Tasks and both original scaffolds receive equal weight. "
-        "Steps track the highest rate on each measure as of each release date. "
-        "Filled symbols mark new records, open symbols show other scores and the shading shows the difference between records. "
-        "Panel e uses six ML Opt tasks per scaffold."
+        "Points show the observed rates. Each line is a separate least-squares fit against release date, "
+        "with equal weight per model. The slopes are in percentage points per year. "
+        f"Panel e uses six {ENVIRONMENTS['inference_opt']} tasks per scaffold."
     )
     return fig, description, titles
 
@@ -353,11 +320,11 @@ if __name__ == "__main__":
     parser.add_argument(
         "--formats", nargs="+", choices=("svg", "pdf", "png"), default=["svg"]
     )
-    parser.add_argument("--output-dir", type=Path, default=FIG)
+    parser.add_argument("--output-dir", type=Path)
     parser.add_argument(
         "--include-afm",
         action="store_true",
-        help="Retain AFM in the original two scaffolds.",
+        help="AFM is included by default. Keep the legacy with-afm output directory.",
     )
     args = parser.parse_args()
     groups = scientists.matched_mini()
@@ -365,9 +332,6 @@ if __name__ == "__main__":
         [row for group in groups.values() for row in group],
         scientist_arms=[(scientists.OPUS, agent) for agent in scientists.LABELS],
     )
-    if args.include_afm:
-        original = summarize(read_data())
-        original.scientists = data.scientists
-        data = original
-    fig, description, titles = draw(data, include_afm=args.include_afm)
-    export(fig, args.output_dir, args.formats, description, titles)
+    fig, description, titles = draw(data)
+    output_dir = args.output_dir or (FIG / "with-afm" if args.include_afm else FIG)
+    export(fig, output_dir, args.formats, description, titles)

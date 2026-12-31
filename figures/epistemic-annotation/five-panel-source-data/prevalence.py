@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
-from aggregate import read_data
+from aggregate import release
 
 # Use the order of the supplement's definition tables. Breaks fit the portrait figure.
 GROUPS = {
@@ -90,11 +90,9 @@ def rates(rows):
     return results
 
 
-def reviewed_traces_by(key):
-    """Use the same pinned, checksum-verified reviewed release as the five-panel figure."""
-    rows = read_data()
-    if len(rows) != 4313 or len({row["trace_id"] for row in rows}) != len(rows):
-        raise ValueError("Expected 4,313 distinct Mini traces")
+def annotation_traces_by(key):
+    """Include all twenty Mini model and scaffold combinations."""
+    rows = release.mini_trials()
     subsets = defaultdict(list)
     for row in rows:
         subsets[key(row)].append(row)
