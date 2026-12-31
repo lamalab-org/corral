@@ -1,6 +1,6 @@
 # Spectra elucidation reports: corral-mini v2
 
-36 runs (18 agent/model pairs × levels 1 and 2), 3 tasks per level × k = 5,
+The original benchmark covers 36 runs (18 agent/model pairs × levels 1 and 2), 3 tasks per level × k = 5,
 540 trials. These replace the corral-mini v1 batch-1 reports. Layout, names and
 index columns follow [`../../README.md`](../../README.md). The October
 full-benchmark runs are in [`../`](..).
@@ -177,35 +177,27 @@ were rerun on 2026-11-27/28 at `main` 2bd3114b5 (#482 merged, with #518 and
 
 ## Epistemic Agent
 
-Claude Opus 5.5 passed 24 of 30 trials with the tool-calling backbone and medium
-reasoning effort. The agent used Motif annotation with a 0.5 cutoff and ran in
-Docker with a 50-iteration budget per trial.
+Each model ran five trials on each of three tasks per level with detailed feedback. The December 24–25 Claude rerun used incremental Gemma annotations with Qwen fallback, local KnowLine submission checks, and a 50-iteration limit. The GPT runs used incremental graph annotation and stored their traces locally.
 
-| Level | Passed | Pass@5 | Pass^5 | Report |
-|---|---:|---:|---:|---|
-| 1 | 14/15 | 0.9999 | 0.7759 | [Level 1 report](level_1/epistemic__claude-opus-5-5/report.json.gz) |
-| 2 | 10/15 | 0.8907 | 0.4427 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
-
-Four Level 2 trials ended in provider refusals.
-
-### GPT-6.1 Sol
-
-GPT-6.1 Sol passed 28 of 30 trials with the tool-calling backbone and medium
-reasoning. All trials submitted and were scored. The watcher recorded zero
-refusals.
-
-| Level | Passed | Pass@5 | Pass^5 | Report |
-|---|---:|---:|---:|---|
-| 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__gpt-6.1-sol/report.json.gz) |
-| 2 | 13/15 | 0.9966 | 0.6926 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
-
-## Epistemic Agent with neutral feedback
-
-The [neutral-feedback ablation](../../ablations/mini-v2/epistemic-neutral/spectra_elucidation/README.md) includes GPT-6.1 Sol (29/30 passed) and Claude Opus 5.5 (16/30 passed). The collection README records refusal counts by model and level.
+| Model | Level | Passed | Pass@5 | Pass^5 | Report |
+|---|---:|---:|---:|---:|---|
+| Claude Opus 4.5 | 1 | 8/15 | 0.8649 | 0.3369 | [Level 1 report](level_1/epistemic__claude-opus-4-5-20251101/report.json.gz) |
+| Claude Opus 4.5 | 2 | 8/15 | 0.6665 | 0.2185 | [Level 2 report](level_2/epistemic__claude-opus-4-5-20251101/report.json.gz) |
+| Claude Opus 4.7 | 1 | 7/15 | 0.7815 | 0.3335 | [Level 1 report](level_1/epistemic__claude-opus-4-7/report.json.gz) |
+| Claude Opus 4.7 | 2 | 5/15 | 0.6373 | 0.0293 | [Level 2 report](level_2/epistemic__claude-opus-4-7/report.json.gz) |
+| Claude Opus 5.5 | 1 | 10/15 | 0.6667 | 0.6667 | [Level 1 report](level_1/epistemic__claude-opus-5-5/report.json.gz) |
+| Claude Opus 5.5 | 2 | 8/15 | 0.6633 | 0.3593 | [Level 2 report](level_2/epistemic__claude-opus-5-5/report.json.gz) |
+| GPT-5 (2025-08-07) | 1 | 1/15 | 0.2241 | 0.0001 | [Level 1 report](level_1/epistemic__gpt-5-2025-08-07/report.json.gz) |
+| GPT-5 (2025-08-07) | 2 | 0/15 | 0.0000 | 0.0000 | [Level 2 report](level_2/epistemic__gpt-5-2025-08-07/report.json.gz) |
+| GPT-5.6 Sol | 1 | 11/15 | 0.9964 | 0.2444 | [Level 1 report](level_1/epistemic__gpt-5.6-sol/report.json.gz) |
+| GPT-5.6 Sol | 2 | 9/15 | 0.9482 | 0.3402 | [Level 2 report](level_2/epistemic__gpt-5.6-sol/report.json.gz) |
+| GPT-6.1 Sol | 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__gpt-6.1-sol/report.json.gz) |
+| GPT-6.1 Sol | 2 | 12/15 | 0.9965 | 0.4685 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
 
 ## Decoy mass spectrum in the prompt
 
 The [decoy-MS ablation](../../ablations/mini-v2/ms-decoy-ibuprofen/spectra_elucidation/README.md) shows the
-target's 1H NMR, 13C NMR and IR in the prompt together with ibuprofen's mass spectrum; the tools still measure
-the real sample. Claude Code passed 13/30, Codex 20/30 and OpenHands Kimi K3.1 Pro 2/30; ReAct GPT-6.1 Sol
-passed 20/30 and ReAct Kimi K3.1 Pro 8/30. ReAct Claude Opus 5.5 was dropped after provider refusals.
+target's 1H NMR, 13C NMR and IR in the prompt together with ibuprofen's mass spectrum.
+The tools still measure the real sample. Claude Code passed 13/30, Codex 20/30 and
+OpenHands Kimi K3.1 Pro 2/30. ReAct GPT-6.1 Sol passed 20/30 and ReAct Kimi K3.1 Pro
+8/30. ReAct Claude Opus 5.5 was dropped after provider refusals.

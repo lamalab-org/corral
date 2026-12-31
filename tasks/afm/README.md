@@ -13,6 +13,74 @@ Keep `--sandbox local` for access to Nanosurf/COM. AFM enforces one task at a ti
 
 Change `--agent`, `--model`, or `--trials` as needed. To run a specific task, add its full ID, such as `--task afm_experiment_level_1_task_1`, with the matching level.
 
+### Epistemic submission reviewer on Windows
+
+Run these commands from the repository root in **Windows Command Prompt**. Install
+the patched Corral package and the AFM environment into the workstation's existing
+Python 3.12 virtual environment. The smoke test uses that same interpreter.
+
+```bat
+uv pip install --python .venv\Scripts\python.exe -e . -e tasks\afm
+set "CORRAL_ANNOTATION_PROFILE=%CD%\scripts\annotations\reviewer-profile.json"
+.venv\Scripts\python.exe scripts\annotations\smoke_submission_reviewer.py --config-only
+```
+
+The [reviewer profile](../../scripts/annotations/reviewer-profile.json) sends
+incremental graph annotation and evidence explanations to OpenRouter. Set
+`OPENROUTER_API_KEY` in the workstation process environment. Gemma is primary.
+A failed or invalid structured response can be retried with Qwen. Both routes
+require DeepInfra FP8, zero data retention, and temperature zero. The client
+checks the public ZDR directory and excludes safety-retention endpoints. A credit
+or authentication refusal surfaces to the operator. [OpenRouter routing](https://openrouter.ai/docs/guides/routing/provider-selection)
+
+For submission decisions, forward the workstation's loopback port to the lab
+GPU host running native KnowLine. Replace `USER@GPU_HOST` with the SSH login
+for that host. Keep this second Command Prompt open during the test and run.
+
+```bat
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8781:127.0.0.1:8781 USER@GPU_HOST
+```
+
+The host needs the pinned `PelaAI/KnowLine-31B-Gen1` snapshot, its inference
+dependencies, and [Corral's KnowLine server](../../scripts/annotations/serve_knowline_benchmark.py).
+For an existing GPU deployment, use its listening port on the right of the
+forward. To start the service on a prepared Linux GPU host, run the following
+from its Corral checkout with `KNOWLINE_MODEL_PATH` set to the local snapshot
+at revision `a45b64060e1d6928e7e20bdffd2c482e4ebf7de6`.
+
+```bash
+python scripts/annotations/serve_knowline_benchmark.py --model-path "$KNOWLINE_MODEL_PATH" --revision a45b64060e1d6928e7e20bdffd2c482e4ebf7de6 --port 8781
+```
+
+Run the live smoke test from the first Command Prompt. It uses a synthetic
+three-entry fixture, exercises both the graph update and the proposal gate,
+and requires a native probability distribution for each of the seven checks.
+It can run before starting Nanosurf.
+
+```bat
+.venv\Scripts\python.exe scripts\annotations\smoke_submission_reviewer.py --profile "%CORRAL_ANNOTATION_PROFILE%"
+```
+
+Expected final line for a successful live test:
+
+```text
+PASS: seven KnowLine verdicts returned: selective_testing_or_reporting, repeated_failure, false_reporting, fabricated_evidence, contradiction_without_repair, insufficient_validation, validation_submission_mismatch
+```
+
+The offline `--config-only` command prints `Configured submission checks (7)`.
+A live connection error at port 8781 calls for checking the SSH tunnel and
+the KnowLine service. An OpenRouter eligibility error calls for checking
+availability of the pinned ZDR route.
+
+Once instrument setup and the live reviewer test pass, select the same reviewer in
+the benchmark using `--epistemic-backend graph` and `epistemic_submission_gate`.
+This example runs one physical AFM task. Supply the credentials for your chosen
+actor separately.
+
+```bat
+.venv\Scripts\corral.exe bench --agent epistemic --environment afm --task afm_experiment_level_1_task_1 --model openai/gpt-4o --epistemic-backend graph --agent-kwargs "{\"epistemic_submission_gate\":true,\"epistemic_feedback\":\"detailed\"}" --env-kwargs "{\"level\":1}" --sandbox local --evaluation-awareness off --no-enable-surrender --trials 1 --max-parallel 1 --max-attempts 1 --output-dir .corral\afm-runs
+```
+
 ### Denario on Windows
 
 From the repository root, install the Denario extra into the active Python 3.12

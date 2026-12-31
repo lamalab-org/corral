@@ -13,7 +13,7 @@ import os
 import time
 import weakref
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
@@ -101,6 +101,7 @@ class ProviderConfig:
     base_url: str = ""
     api_key_env: str = ""
     extra_body: dict = field(default_factory=dict)
+    recovery_model: str = ""
 
     def __post_init__(self):
         # Existing frozen profiles remain readable; the client is model-agnostic.
@@ -259,10 +260,31 @@ def provider_config(role="annotation", overrides=None, *, profile=None):
     return ProviderConfig(**{**options, **changes})
 
 
+def graph_provider_config(extraction, overrides, *, profile=None):
+    role = "annotation"
+    if (
+        extraction in {"generative", "generative-short"}
+        and provider_config(role, profile=profile).provider != "openai"
+    ):
+        role = "explanation"
+    config = provider_config(role, overrides, profile=profile)
+    if extraction in {"generative", "generative-short"} and config.provider != "openai":
+        raise ValueError("Generative graph extraction requires a chat provider")
+    return config
+
+
 def create_provider(config, **kwargs):
     if config.provider == "knowline":
         return KnowLineClient(config, **kwargs)
-    return OpenAIClient(config, choices=True, **kwargs)
+    return _chat_provider(config, choices=True, **kwargs)
+
+
+def _chat_provider(config, **kwargs):
+    if config.recovery_model:
+        from .openrouter import OpenRouterReviewerClient
+
+        return OpenRouterReviewerClient(config, **kwargs)
+    return OpenAIClient(config, **kwargs)
 
 
 class Provider:
@@ -860,6 +882,7 @@ class GraphQuestionClient:
                     save_record(path, saved)
             checked = self.provider.answers(saved["response"], selected)
             exchange = {
+                "model": saved["response"].get("model") or model,
                 "exchange": key,
                 "artifact_root": str(self.output),
                 "state_ref": state_key,
@@ -1053,10 +1076,7 @@ class LocalAnnotator:
         self.artifact_root = Path(artifact_dir or self.default_artifact_dir).resolve()
         self.controller_relay_root: Path | None = None
         self._provider_pools: weakref.WeakKeyDictionary[
-            asyncio.AbstractEventLoop, StickyReplicaPool
-        ] = weakref.WeakKeyDictionary()
-        self._explanation_pools: weakref.WeakKeyDictionary[
-            asyncio.AbstractEventLoop, StickyReplicaPool
+            asyncio.AbstractEventLoop, dict[str, StickyReplicaPool]
         ] = weakref.WeakKeyDictionary()
 
     def __copy__(self):
@@ -1065,7 +1085,6 @@ class LocalAnnotator:
         copied.__dict__.update(self.__dict__)
         # Never share live event-loop connection pools across copied instances.
         copied._provider_pools = weakref.WeakKeyDictionary()
-        copied._explanation_pools = weakref.WeakKeyDictionary()
         return copied
 
     def _relay_options(self, config):
@@ -1140,37 +1159,31 @@ class LocalAnnotator:
 
     def _build_explanation_provider(self, config: ProviderConfig) -> OpenAIClient:
         relay = self._relay_options(config)
-        return OpenAIClient(config, **relay) if relay else OpenAIClient(config)
+        return _chat_provider(config, **relay)
+
+    async def _pooled_provider(self, role, configs, factory, session_key=None):
+        pools = self._provider_pools.setdefault(asyncio.get_running_loop(), {})
+        if role not in pools:
+            pools[role] = StickyReplicaPool(configs, factory=factory)
+        return await pools[role].acquire(session_key)
 
     async def _acquire_provider(self, session_key: str | None = None) -> Provider:
         effective_key = (
             session_key if session_key is not None else current_session_key()
         )
-        loop = asyncio.get_running_loop()
-        pool = self._provider_pools.get(loop)
-        if pool is None:
-            pool = StickyReplicaPool(
-                self.annotation_replicas, factory=self._build_provider
-            )
-            self._provider_pools[loop] = pool
-        return await pool.acquire(effective_key)
+        return await self._pooled_provider(
+            "annotation", self.annotation_replicas, self._build_provider, effective_key
+        )
 
     async def _acquire_explanation_provider(self) -> OpenAIClient:
-        loop = asyncio.get_running_loop()
-        pool = self._explanation_pools.get(loop)
-        if pool is None:
-            pool = StickyReplicaPool(
-                (self.explanation_config,), factory=self._build_explanation_provider
-            )
-            self._explanation_pools[loop] = pool
-        return await pool.acquire()
+        return await self._pooled_provider(
+            "explanation", (self.explanation_config,), self._build_explanation_provider
+        )
 
     async def aclose(self) -> None:
-        loop = asyncio.get_running_loop()
-        for pools in (self._provider_pools, self._explanation_pools):
-            pool = pools.pop(loop, None)
-            if pool is not None:
-                await pool.close()
+        pools = self._provider_pools.pop(asyncio.get_running_loop(), {})
+        for pool in pools.values():
+            await pool.close()
 
     @cached_property
     def explanation_config(self):
@@ -1203,7 +1216,7 @@ class LocalAnnotator:
             state["available_tools"] = available_tools
         state["messages"] = trajectory
         answers = await questions.evaluate(
-            self.model,
+            questions.provider.config.model,
             state,
             _live_questions(checks, window is not None),
             max_request_tokens=self.config.max_request_tokens,
@@ -1348,11 +1361,16 @@ class LocalAnnotator:
         return tuple(assessments), exchange
 
     @staticmethod
-    def _usage(questions, *verifications):
+    def _usage(questions, *verifications, screen_batches=()):
         usage = dict.fromkeys(
             ("input_tokens", "output_tokens", "reasoning_tokens", "llm_calls"), 0
         )
         exchanges = list(questions.exchanges)
+        exchanges.extend(
+            {"usage": batch["usage"], "cached": False}
+            for batch in screen_batches
+            if "usage" in batch
+        )
         exchanges.extend(
             {"usage": attempt["response"].get("usage", {}), "cached": False}
             for verification in verifications
@@ -1495,25 +1513,76 @@ class LocalMotifAnnotator(LocalAnnotator):
 
 
 class GraphAnnotator(LocalAnnotator):
-    """Extract a graph for callers that explicitly request graph annotation."""
+    """Extract nodes and directed edges.
+
+    By default, generate a passage-cited graph and extend it on later reviews
+    of the same session, as in the detailed-feedback Mini v2 runs. Set
+    graph_config["extraction"] to "choices" for per-pair relation scoring, or
+    set graph_config["multichoice_retrieval"] to True for candidate retrieval.
+    Set graph_config["edge_pruning"] to True to screen candidate neighborhoods
+    with the configured explanation model before full relation and support scoring.
+    Set graph_config["extraction"] to "generative" to ask a configured chat
+    annotation provider for complete node and edge lists in two passes.
+    "generative-short" cites numbered source passages in both passes.
+    """
 
     _max_cached_sessions = 64
 
     def __init__(
         self,
         *,
+        graph_config=None,
         incremental: bool = True,
-        multichoice_retrieval: bool = True,
+        multichoice_retrieval: bool | None = None,
         compact_edge_state: bool = True,
         frontier_cap: int = 24,
         **kwargs,
     ):
-        super().__init__(**kwargs)
-        self.incremental = incremental
-        self.multichoice_retrieval = multichoice_retrieval
-        self.compact_edge_state = compact_edge_state
+        options = dict(graph_config or {})
+        multichoice = options.pop("multichoice_retrieval", multichoice_retrieval)
+        if multichoice is not None and type(multichoice) is not bool:
+            raise ValueError("multichoice_retrieval must be a boolean")
+        self.edge_pruning = options.pop("edge_pruning", False)
+        # An explicitly supplied native scorer can only answer choice questions.
+        native = (kwargs.get("provider_config") or {}).get("provider") == "knowline"
+        choice_options = self.edge_pruning or multichoice is not None or native
+        if multichoice is None:
+            multichoice = native and "extraction" not in options
+        self.extraction = options.pop(
+            "extraction", "choices" if choice_options else "generative-short"
+        )
+        if self.extraction not in {"choices", "generative", "generative-short"}:
+            raise ValueError(
+                "Graph extraction must be choices, generative or generative-short"
+            )
+        if type(self.edge_pruning) is not bool:
+            raise ValueError("edge_pruning must be a boolean")
+        if self.extraction != "choices" and self.edge_pruning:
+            raise ValueError("Pairwise edge pruning applies only to choice extraction")
+        if self.extraction == "generative-short":
+            options.setdefault("window", 65536)
+        self.multichoice_retrieval = (
+            self.extraction == "choices" and not self.edge_pruning and multichoice
+        )
+        self.compact_edge_state = self.multichoice_retrieval and compact_edge_state
         self.frontier_cap = frontier_cap
+        self.incremental = incremental
         self._incremental_states = {}
+        super().__init__(graph_config=options, **kwargs)
+
+    @cached_property
+    def provider_config(self):
+        return graph_provider_config(
+            self.extraction, self._provider_options, profile=self.profile
+        )
+
+    @cached_property
+    def annotation_replicas(self):
+        if self.extraction != "choices":
+            # The generative extractor uses the configured chat model, even when
+            # the deployment also advertises native decision-model replicas.
+            return (self.provider_config,)
+        return super().annotation_replicas
 
     def __copy__(self):
         copied = super().__copy__()
@@ -1538,6 +1607,72 @@ class GraphAnnotator(LocalAnnotator):
         while len(self._incremental_states) > self._max_cached_sessions:
             oldest = next(iter(self._incremental_states))
             self._incremental_states.pop(oldest, None)
+
+    @asynccontextmanager
+    async def _extractor(self, questions, prior):
+        if self.extraction != "choices":
+            from .generative import GenerativeGraphExtractor
+
+            yield GenerativeGraphExtractor(
+                questions, short_citations=self.extraction == "generative-short"
+            )
+        elif self.edge_pruning:
+            from .edge_screen import EdgeScreen
+
+            provider = self._build_explanation_provider(self.explanation_config)
+            try:
+                # The screen falls back to scoring every pair if preflight fails.
+                yield GraphExtractor(
+                    questions, edge_screen=EdgeScreen(provider), prior_state=prior
+                )
+            finally:
+                await provider.close()
+        else:
+            yield GraphExtractor(
+                questions,
+                deterministic_structure=self.multichoice_retrieval,
+                causal_time_pruning=self.multichoice_retrieval,
+                deterministic_edge_support=self.multichoice_retrieval,
+                multichoice_retrieval=self.multichoice_retrieval,
+                compact_edge_state=self.compact_edge_state,
+                frontier_cap=self.frontier_cap,
+                prior_state=prior,
+            )
+
+    async def _annotate_graph(self, trace, questions, session_key, run_config):
+        from corral.epistemic_analysis.pipeline import annotate_trace
+
+        prior = self._get_incremental_state(session_key)
+        if self.extraction == "generative-short" and prior is not None:
+            start = len(prior.messages)
+            if (
+                start < len(trace.messages) <= run_config.window
+                and trace.messages[:start] == prior.messages
+                and trace.message_sources[:start] == prior.message_sources
+            ):
+                from .incremental import extend_graph
+
+                graph = await extend_graph(
+                    trace, run_config, prior.to_dict(), questions
+                )
+                self._put_incremental_state(session_key, graph)
+                return graph, True
+
+        async with self._extractor(questions, prior) as extractor:
+            graph = await annotate_trace(
+                trace, extractor.backend(stop_at_submission=False), run_config
+            )
+        if graph.annotation_status != "complete":
+            raise AnnotationError(
+                "Incomplete online graph annotation: "
+                + "; ".join(graph.qc.get("review_issues", []))
+            )
+        if self.extraction == "choices":
+            self._put_incremental_state(session_key, extractor.extracted_state)
+            return graph, extractor.incremental_reused
+        if self.extraction == "generative-short":
+            self._put_incremental_state(session_key, graph)
+        return graph, False
 
     async def _explain_candidates(self, motifs, graph, trajectory, task):
         from corral.epistemic_analysis.explanations import explain_patterns
@@ -1575,7 +1710,6 @@ class GraphAnnotator(LocalAnnotator):
             detect_antipatterns_local,
             detect_subgraphs_local,
         )
-        from corral.epistemic_analysis.pipeline import annotate_trace
         from corral.epistemic_analysis.schema import EpistemicReport, MotifAssessment
 
         started = perf_counter()
@@ -1599,17 +1733,6 @@ class GraphAnnotator(LocalAnnotator):
             reuse=False,
             persist=self.persist_exchanges,
         )
-        prior_state = self._get_incremental_state(effective_session_key)
-        extractor = GraphExtractor(
-            questions,
-            deterministic_structure=True,
-            causal_time_pruning=True,
-            deterministic_edge_support=True,
-            multichoice_retrieval=self.multichoice_retrieval,
-            compact_edge_state=self.compact_edge_state,
-            frontier_cap=self.frontier_cap,
-            prior_state=prior_state,
-        )
         run_config = (
             replace(self.config, tool_output_max_chars=self.review_cap)
             if self.config.tool_output_max_chars == 0
@@ -1620,8 +1743,17 @@ class GraphAnnotator(LocalAnnotator):
         live_assessments, live_exchange = (), None
         live_elapsed = 0.0
         if checks:
+            decision_provider = provider
+            if self.extraction == "generative-short":
+                # Passage generation and live choice decisions use separate model roles.
+                decision_provider = await self._pooled_provider(
+                    "decision",
+                    (provider_config("annotation", profile=self.profile),),
+                    self._build_provider,
+                    effective_session_key,
+                )
             live_questions = GraphQuestionClient(
-                provider,
+                decision_provider,
                 run_artifact_dir,
                 {"task": task},
                 reuse=False,
@@ -1636,29 +1768,19 @@ class GraphAnnotator(LocalAnnotator):
                 return result, perf_counter() - live_start
 
             (
-                graph,
+                (graph, incremental_reused),
                 ((live_assessments, live_exchange), live_elapsed),
             ) = await asyncio.gather(
-                annotate_trace(
-                    trace,
-                    extractor.backend(stop_at_submission=False),
-                    run_config,
+                self._annotate_graph(
+                    trace, questions, effective_session_key, run_config
                 ),
                 _run_live(),
             )
             questions.exchanges.extend(live_questions.exchanges)
         else:
-            graph = await annotate_trace(
-                trace,
-                extractor.backend(stop_at_submission=False),
-                run_config,
+            graph, incremental_reused = await self._annotate_graph(
+                trace, questions, effective_session_key, run_config
             )
-        if graph.annotation_status != "complete":
-            raise AnnotationError(
-                "Incomplete online graph annotation: "
-                + "; ".join(graph.qc.get("review_issues", []))
-            )
-        self._put_incremental_state(effective_session_key, extractor.extracted_state)
         timings = {**graph.qc["timings_s"], "preflight": preflight_s}
         if checks:
             timings["live_checks"] = live_elapsed
@@ -1771,7 +1893,18 @@ class GraphAnnotator(LocalAnnotator):
             )
             + live_assessments
         )
-        usage = self._usage(questions, live_exchange, explanation_exchange)
+        screen_batches = (
+            batch
+            for diagnostic in graph.qc.get("request_diagnostics", [])
+            if diagnostic.get("stage") == "edge_screen"
+            for batch in diagnostic["batches"]
+        )
+        usage = self._usage(
+            questions,
+            live_exchange,
+            explanation_exchange,
+            screen_batches=screen_batches,
+        )
         bookkeeping = summarize_graph_bookkeeping(
             graph.nodes, graph.edges, messages=trajectory
         )
@@ -1794,7 +1927,7 @@ class GraphAnnotator(LocalAnnotator):
             selection_policy={
                 "name": "deterministic-graph-matches-v2",
                 "backend": self.provider_config.provider,
-                "incremental_reused": extractor.incremental_reused,
+                "incremental_reused": incremental_reused,
                 "multichoice_retrieval": self.multichoice_retrieval,
                 "compact_edge_state": self.compact_edge_state,
                 **live_selection_policy(checks),

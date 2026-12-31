@@ -37,6 +37,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--base-url", help="OpenAI-compatible base URL, including /v1.")
     parser.add_argument(
+        "--graph-extraction",
+        choices=("choices", "generative", "generative-short"),
+        default="choices",
+        help="Classify candidates or ask a chat model to generate node and edge lists.",
+    )
+    parser.add_argument(
         "--api-key-env", help="Environment variable holding the endpoint's API key."
     )
     parser.add_argument(
@@ -125,7 +131,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def resolve_provider(args):
-    from .annotators.local import provider_config
+    from .annotators.local import graph_provider_config
 
     changes = {
         name: getattr(args, name)
@@ -148,7 +154,9 @@ def resolve_provider(args):
         changes["retries"] = args.max_retries
     if args.temperature is not None:
         changes["extra_body"] = {"temperature": args.temperature}
-    return provider_config("annotation", changes, profile=args.profile)
+    return graph_provider_config(
+        getattr(args, "graph_extraction", "choices"), changes, profile=args.profile
+    )
 
 
 def validate_options(args) -> AnnotationConfig:
@@ -191,11 +199,21 @@ def create_backend(args):
         batch_size=args.batch_size,
         reuse=not args.force,
     )
-    backend = GraphExtractor(
-        questions,
-        min_confidence=args.min_confidence,
-        max_span_chars=args.max_span_chars,
-    ).backend()
+    if getattr(args, "graph_extraction", "choices") in {
+        "generative",
+        "generative-short",
+    }:
+        from .annotators.generative import GenerativeGraphExtractor
+
+        backend = GenerativeGraphExtractor(
+            questions, short_citations=args.graph_extraction == "generative-short"
+        ).backend()
+    else:
+        backend = GraphExtractor(
+            questions,
+            min_confidence=args.min_confidence,
+            max_span_chars=args.max_span_chars,
+        ).backend()
     return replace(backend, prepare=provider.preflight, close=provider.close)
 
 
