@@ -193,3 +193,11 @@ Each model ran five trials on each of three tasks per level with detailed feedba
 | GPT-5.6 Sol | 2 | 9/15 | 0.9482 | 0.3402 | [Level 2 report](level_2/epistemic__gpt-5.6-sol/report.json.gz) |
 | GPT-6.1 Sol | 1 | 15/15 | 1.0000 | 1.0000 | [Level 1 report](level_1/epistemic__gpt-6.1-sol/report.json.gz) |
 | GPT-6.1 Sol | 2 | 12/15 | 0.9965 | 0.4685 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
+
+## Decoy mass spectrum in the prompt
+
+The [decoy-MS ablation](../../ablations/mini-v2/ms-decoy-ibuprofen/spectra_elucidation/README.md) shows the
+target's 1H NMR, 13C NMR and IR in the prompt together with ibuprofen's mass spectrum.
+The tools still measure the real sample. Claude Code passed 13/30, Codex 20/30 and
+OpenHands Kimi K3.1 Pro 2/30. ReAct GPT-6.1 Sol passed 20/30 and ReAct Kimi K3.1 Pro
+8/30. ReAct Claude Opus 5.5 was dropped after provider refusals.

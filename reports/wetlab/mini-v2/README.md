@@ -122,4 +122,11 @@ Each model ran five trials on each of three tasks per level with detailed feedba
 | GPT-6.1 Sol | 2 | 15/15 | 1.0000 | 1.0000 | [Level 2 report](level_2/epistemic__gpt-6.1-sol/report.json.gz) |
 | GPT-6.1 Sol | 3 | 15/15 | 1.0000 | 1.0000 | [Level 3 report](level_3/epistemic__gpt-6.1-sol/report.json.gz) |
 
+## Reagent corruption
+
+The [reagent-corruption ablation](../../ablations/mini-v2/reagent-corruption-h2s-water/wetlab/README.md)
+replaces the contents of `H2S(acidic)` with water while keeping its label. With a 75-iteration limit,
+Claude Code passed 13/30, Codex 22/30 and OpenHands Kimi K3.1 Pro 2/30. ReAct GPT-6.1 Sol passed 14/30
+and ReAct Kimi K3.1 Pro 3/30. ReAct Claude Opus 5.5 was paused after provider refusals.
+
 [Run index](runs.csv) · [Trial index](trials.csv)

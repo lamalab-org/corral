@@ -19,23 +19,31 @@ The full benchmark has **112 runs and 6,300 trials** across eight environments.
 Each environment has a `full/` collection with its own indexes; report paths
 in each index are relative to that collection.
 
-Mini versions identify subset releases. Psychometrics Mini v1 has 28 runs and 420 trials.
-In Mini v2, AFM has 40 runs (600 trials), including four supplementary AI Scientist
-runs. [Retrosynthesis Mini v2](retrosynthesis/mini-v2/) has 18 Retro v3 runs
-(270 trials).
-Each of the other seven environments has 52 runs (780 trials).
-[Stargazer Mini v2](stargazer/mini-v2/) uses the refreshed Level 1 bank.
+Mini versions identify subset releases. Psychometrics Mini v1 has 28 runs
+(420 trials). In Mini v2, each of the nine environments has 40 baseline runs
+(600 trials) and 12 Epistemic Agent runs (180 trials). The baseline covers
+ReAct and native coding agents on nine models, plus AI Scientist and Denario
+on Claude Opus 4.7. The Epistemic Agent covers Claude Opus 4.5, 4.7 and 5.5
+and GPT-5, GPT-5.6 Sol and GPT-6.1 Sol, for **108 runs and 1,620 trials**.
 
-The standard Mini v2 collections include 96 detailed-feedback Epistemic Agent runs
-(1,440 trials). Opus 4.5, Opus 4.7, Opus 5.5, GPT-5 (2025-08-07), GPT-5.6 Sol,
-and GPT-6.1 Sol each cover eight environments.
+Eight environments have 52 runs (780 trials) each. [AFM](afm/mini-v2/)
+also includes two supplementary AI Scientist runs on Claude Opus 5.5,
+bringing its local total to 54 runs (810 trials).
+[Retrosynthesis](retrosynthesis/mini-v2/) uses the Retro v3 read-only
+PostgreSQL service. [Stargazer](stargazer/mini-v2/) uses the refreshed
+Level 1 bank.
+
+The [Corral Mini v2 release](https://huggingface.co/datasets/jablonkagroup/corral-mini-v2)
+contains 5,400 baseline trials, 1,620 Epistemic trials and 300 intervention
+trials from the separate Spectra and Wetlab ablations. It excludes the 30
+supplementary AFM trials on Claude Opus 5.5 with AI Scientist.
 
 Run dates and source commits belong in metadata and provenance, not collection names.
 
-Each mini version has its own Hugging Face datasets, not the October ones:
-`jablonkagroup/corral-reports-mini-v1` (psychometrics) and
-`jablonkagroup/corral-reports-mini-v2` (wetlab, retrosynthesis, spectra elucidation, resistor network,
-corral MD, inference optimization), each with a `-summary`. The
+The older report export scripts use `jablonkagroup/corral-reports-mini-v1`
+for Psychometrics and `jablonkagroup/corral-reports-mini-v2` for Wetlab,
+retrosynthesis, spectra elucidation, resistor network, Corral MD and inference
+optimization. Each has a corresponding `-summary` dataset. The
 push scripts refuse to put runs whose ID contains `-mini-` into a repo without
 `mini` in its name (or the reverse), or runs of one mini version into another
 version's repo:
