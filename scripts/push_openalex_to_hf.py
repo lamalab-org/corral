@@ -1,6 +1,6 @@
 """Update the five OpenAlex dataset configs together, preserving unrefreshed years.
 
-Run `python scripts/push_openalex_to_hf.py --report-dir analysis/results/openalex_2026
+Run `python scripts/push_openalex_to_hf.py --report-dir .corral/openalex/2026
 --dry-run` to prepare a release. Omit --dry-run to publish. The annual snapshots
 in figures/openalex must already include the years in the new report.
 """
@@ -24,10 +24,10 @@ from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download
 from loguru import logger
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from analysis.openalex.openalex_results import HF_REPO, HF_SHARD, openalex_results
+from figures.openalex.openalex_results import HF_REPO, HF_SHARD, openalex_results
 
 ROOT = Path(__file__).resolve().parents[1]
-CACHE = ROOT / "analysis/results/openalex_hf"
+CACHE = ROOT / ".corral/openalex/hf"
 ANNUAL = ROOT / "figures/openalex"
 YEAR = "publication_year"
 CONFIGS = (

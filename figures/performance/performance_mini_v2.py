@@ -12,6 +12,7 @@ import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
+from itertools import pairwise
 from pathlib import Path
 from statistics import mean
 
@@ -35,32 +36,41 @@ from figures.scripts.export_task_scores import scores  # noqa: E402
 sys.path.insert(0, str(HERE.parent / "epistemic-annotation/five-panel-source-data"))
 # isort: split
 import scientist_baselines as scientists  # noqa: E402
-from category_panels import HEADING as BOLD  # noqa: E402
 from environment_names import ENVIRONMENTS  # noqa: E402
 from figure_style import (  # noqa: E402
     BODY_SIZE,
     GRID,
-    HEADING_SIZE,
     INK,
     MUTED,
     NEUTRAL_FILL,
+    PANEL_FACE,
+    PANEL_SIZE,
     RELEASE_FORMAT,
     RELEASE_TICKS,
     SUCCESS,
     TEAL_SHADES,
+    W,
     figure,
     save_svg,
     scaffold_symbol,
 )
 from vector_pdf import save_pdf  # noqa: E402
 
-# Keep presentation labels separate from the release's task identifiers.
+# Figure 1c sets the left-to-right order. The last field is the gap in points
+# between environments in a group, allowing for their different label widths.
 ENVIRONMENT_GROUPS = (
-    ("Execution & simulation", ("afm", "corral_md")),
-    ("Planning & optimization", ("retrosynthesis", "inference_opt")),
-    ("Observational inference", ("stargazer", "psychometrics")),
-    ("Experimental inference", ("spectra_elucidation", "resistor_network", "wetlab")),
+    ("Execution & simulation", ("afm", "corral_md"), 5.6),
+    (
+        "Experimental inference",
+        ("wetlab", "resistor_network", "spectra_elucidation"),
+        4.85,
+    ),
+    ("Observational inference", ("stargazer", "psychometrics"), 6.3),
+    ("Planning & optimization", ("retrosynthesis", "inference_opt"), 8.25),
 )
+GROUP_FILL = "#e1e9ed"
+ENVIRONMENT_WIDTH = 33.2
+GROUP_PADDING = 2.85
 # Preserve the order of the environment estimates in the paper results.
 ENVIRONMENT_IDS = (
     "afm",
@@ -96,7 +106,6 @@ NATIVE = {"Claude": "claude-code", "OpenAI": "codex", "Kimi": "openhands"}
 # Keep zero visible against both the white and the shaded model rows.
 STRIP_COLOURS = TEAL_SHADES([0.1, 0.27, 0.44, 0.61, 0.79, 1])
 SPINE, ZERO_LINE = "#8aa0aa", "#758d99"
-# Pair the shared body and heading sizes with one size for compact labels.
 DETAIL_SIZE = 6.25
 PLOT_BOTTOM, PLOT_TOP, TITLE_Y = 0.155, 0.87, 0.066
 WIDTHS = (2.37, 2.42, 2.41)
@@ -152,22 +161,11 @@ def summarise(rows, estimator):
 
 
 def strip_order(models, successes, tasks):
-    """Order by success within generations, task groups and environments."""
+    """Order models within generations and tasks within each environment by success."""
     core = [
         (m, a) for m, (family, _) in models.items() for a in ("react", NATIVE[family])
     ]
-    env_mean = {
-        env: mean(successes[pair, t] for pair in core for t in tasks if t[0] == env)
-        for env in ENVIRONMENT_IDS
-    }
-    kinds = sorted(
-        ENVIRONMENT_GROUPS, key=lambda group: -mean(env_mean[e] for e in group[1])
-    )
-    envs = [
-        e
-        for _, members in kinds
-        for e in sorted(members, key=env_mean.get, reverse=True)
-    ]
+    envs = [env for _, members, _ in ENVIRONMENT_GROUPS for env in members]
     task_mean = defaultdict(int)
     for (_, task), count in successes.items():
         task_mean[task] += count
@@ -255,38 +253,49 @@ def letter(fig, char, width, height):
         0.02 / width,
         1 - 0.035 / height,
         char,
-        fontsize=HEADING_SIZE,
-        **BOLD,
+        fontsize=PANEL_SIZE,
         color=INK,
         va="top",
+        **PANEL_FACE,
     )
+
+
+def strip_layout(columns, width):
+    """Lay out task cells, environment labels and heading bands in print points."""
+    inner = sum((len(envs) - 1) * gap for _, envs, gap in ENVIRONMENT_GROUPS)
+    remaining = width - len(ENVIRONMENT_IDS) * ENVIRONMENT_WIDTH - inner
+    group_gap = remaining / (len(ENVIRONMENT_GROUPS) - 1)
+    edges, cells, centres, bands = [0.0], [], {}, []
+    for name, members, gap in ENVIRONMENT_GROUPS:
+        for i, env in enumerate(members):
+            if cells:
+                # Empty mesh columns keep the task and label positions aligned.
+                cells.append(None)
+                edges.append(edges[-1] + (gap if i else group_gap))
+            left = edges[-1]
+            if i == 0:
+                start = left - GROUP_PADDING
+            centres[env] = left + ENVIRONMENT_WIDTH / 2
+            tasks = [task for task in columns if task[0] == env]
+            cells.extend(tasks)
+            edges.extend(
+                np.linspace(left, left + ENVIRONMENT_WIDTH, len(tasks) + 1)[1:]
+            )
+        bands.append((name, start, edges[-1] + GROUP_PADDING))
+    return edges, cells, centres, bands
 
 
 def task_strip(fig, models, successes, tasks, releases):
     width = sum(WIDTHS)
     letter(fig, "a", width, HEIGHTS[0])
     rows, columns = strip_order(models, successes, tasks)
-    edges, centres, groups, x = [0.0], [], {}, 0.0
-    kind = {env: members for _, members in ENVIRONMENT_GROUPS for env in members}
-    previous = None
-    for task in columns:
-        env = task[0]
-        if previous is not None and previous != env:
-            # The two-column groups have the widest pairs of headings.
-            gutter = 1.5 if len(kind[env]) == 2 else 1.0
-            x += 1.85 if kind[previous] != kind[env] else gutter
-            edges.append(x)
-            centres.append(None)
-        groups.setdefault(env, []).append(x + 0.5)
-        x += 1
-        edges.append(x)
-        centres.append(task)
-        previous = env
-    grid = np.array(
-        [[successes[row, t] if t else np.nan for t in centres] for row in rows]
-    )
     left, right = 1.48 / width, 1 - 0.53 / width
     inch = 1 / (width * (right - left))
+    grid_width = W * (right - left)
+    edges, cells, centres, bands = strip_layout(columns, grid_width)
+    grid = np.array(
+        [[successes[row, t] if t else np.nan for t in cells] for row in rows]
+    )
     # End the model bands at the 100% edge of the success track.
     start, span = 1 + 0.08 * inch, 0.34 * inch
     # Wider gaps separate model generations.
@@ -343,7 +352,6 @@ def task_strip(fig, models, successes, tasks, releases):
                 va="center",
                 color=INK,
                 fontsize=BODY_SIZE,
-                **BOLD,
             )
             ax.text(
                 x_name,
@@ -421,11 +429,11 @@ def task_strip(fig, models, successes, tasks, releases):
             color=MUTED,
             transform=ax.get_yaxis_transform(),
         )
-    for env, xs in groups.items():
+    for env, centre in centres.items():
         # Use the same names and line breaks as Figure 1c.
         name = ENVIRONMENTS[env].replace(" ", "\n", 1 if env == "stargazer" else -1)
         ax.text(
-            (min(xs) + max(xs)) / 2,
+            centre,
             -1.45,
             name,
             ha="center",
@@ -434,18 +442,43 @@ def task_strip(fig, models, successes, tasks, releases):
             fontsize=DETAIL_SIZE,
             color=INK,
         )
-    # Kinds of task above their environments, as in the overview.
-    for name, members in ENVIRONMENT_GROUPS:
-        xs = [x for env in members if env in groups for x in groups[env]]
+    # Carry the gaps between Figure 1c's heading bands through the shaded rows.
+    for (_, _, end), (_, begin, _) in pairwise(bands):
+        ax.axvspan(
+            end,
+            begin,
+            ymin=-0.01,
+            ymax=1.01,
+            fc="white",
+            ec="none",
+            clip_on=False,
+            zorder=0.5,
+        )
+    # Position both the bands and their labels relative to the top of panel a.
+    height = HEIGHTS[0] * 72
+    heading = blended_transform_factory(ax.transData, fig.transSubfigure)
+    band_bottom = 1 - 32.1 / height
+    for name, begin, end in bands:
+        ax.add_patch(
+            plt.Rectangle(
+                (begin, band_bottom),
+                end - begin,
+                11.8 / height,
+                transform=heading,
+                fc=GROUP_FILL,
+                ec="none",
+                clip_on=False,
+            )
+        )
         ax.text(
-            (min(xs) + max(xs)) / 2,
-            -2.96,
+            (begin + end) / 2,
+            band_bottom + 2.235 / height,
             name,
+            transform=heading,
             ha="center",
             va="bottom",
             color=INK,
             fontsize=BODY_SIZE,
-            **BOLD,
         )
     ax.text(
         start + span / 2,
@@ -548,7 +581,7 @@ def reliability(fig, trends, dates):
             ax.plot(released, fitted[:, k], **style, markevery=[])
             style["ls"] = "none"
             ax.plot(released, records[:, k], **style, clip_on=False, zorder=3)
-        ax.set_title(name, fontsize=BODY_SIZE, color=INK, pad=5, **BOLD)
+        ax.set_title(name, fontsize=BODY_SIZE, color=INK, pad=5, weight="normal")
         if index == 0:
             first_ax = ax
             ax.set_ylim(-5, 100)
@@ -659,7 +692,7 @@ def environment_slopes(fig, rates):
                     zorder=0,
                     gid=f"environment-band-{order[row]}",
                 )
-        ax.set_title(label, fontsize=BODY_SIZE, color=INK, pad=5, **BOLD)
+        ax.set_title(label, fontsize=BODY_SIZE, color=INK, pad=5, weight="normal")
         ax.set_xticks(ticks)
         ax.set_xlim(ticks[0], ticks[-1])
         for row, env in enumerate(order):
@@ -849,7 +882,6 @@ def difference_panel(fig, columns):
             va="center",
             fontsize=BODY_SIZE,
             color=INK,
-            **BOLD,
             transform=blended_transform_factory(ax.transData, fig.transSubfigure),
         )
 
@@ -946,8 +978,8 @@ def render(output, estimator, paper_dir=None):
     draw(data, output)
     if estimator == "rates":
         # The single-figure command uses the same result group as the full build.
-        from scripts.export_paper_results import publish_figure
-        from scripts.main_figure_results import performance_figure
+        from figures.scripts.export_paper_results import publish_figure
+        from figures.scripts.main_figure_results import performance_figure
 
         namespace, source, entries = performance_figure(data, output)
         publish_figure(

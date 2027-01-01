@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from figures.scripts import figure_data as release
+from figures.scripts.pass_metrics import pass_at_k, pass_pow_k
 
 FIELDS = (
     "environment",
@@ -66,7 +67,7 @@ def scores():
         ):
             raise ValueError(f"Task and trial records disagree for {key}")
         p = r["successes"] / 5
-        if (p, 1 - (1 - p) ** 5, p**5) != (
+        if (p, pass_at_k(p), pass_pow_k(p)) != (
             r["pass_at_1"],
             r["pass_at_5"],
             r["pass_hat_5"],

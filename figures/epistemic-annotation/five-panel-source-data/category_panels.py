@@ -3,7 +3,7 @@
 import numpy as np
 import scientist_baselines as scientists
 from aggregate import BEHAVIOURS, FAMILIES, TRIALS_PER_ARM
-from figure_style import BODY_SIZE, HEADING_SIZE, INK, MUTED, NEUTRAL_FILL, axes
+from figure_style import BODY_SIZE, INK, MUTED, NEUTRAL_FILL, axes
 
 TITLES = {
     "Testing": "Inadequate testing",
@@ -20,9 +20,6 @@ CATEGORY_ROWS = {name: 42 + i * ROW_STEP for i, name in enumerate(BEHAVIOURS)}
 TICK_Y = max(CATEGORY_ROWS.values()) + 17
 # Symbols and their vertical offsets follow the version order in each family.
 MARKERS = (("o", "#91b5b7"), ("^", "#458789"), ("s", "#154e57"))
-
-
-HEADING = {"weight": "bold", "stretch": "expanded"}
 
 
 def label(ax, x, y, text, *, size=BODY_SIZE, color=INK, ha="left", **kwargs):
@@ -50,13 +47,13 @@ def category_prevalence(fig, rates, extra, titles):
                 ec="none",
                 zorder=0,
             )
-        label(ax, 0, y, TITLES[cat], **HEADING)
+        label(ax, 0, y, TITLES[cat])
     width = 60
     for i, ((family, versions), left) in enumerate(
         zip(FAMILIES.items(), (81, 156, 231), strict=True)
     ):
         centre = left + width / 2
-        label(ax, centre, 5, family, ha="center", size=HEADING_SIZE, **HEADING)
+        label(ax, centre, 5, family, ha="center")
         for offset, version, (marker, colour) in zip(
             (-24, 0, 24), versions, MARKERS, strict=True
         ):

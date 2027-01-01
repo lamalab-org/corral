@@ -40,7 +40,7 @@ from sources import AGENTS, HERE
 
 # isort: split
 import scientist_baselines as scientists
-from category_panels import HEADING, INK, MUTED, TITLES, label
+from category_panels import INK, MUTED, TITLES, label
 from environment_names import ENVIRONMENTS
 from figure_style import BODY_SIZE, REACT, TEAL_SHADES, W, axes, letter, save_svg
 from matplotlib.colorbar import Colorbar
@@ -77,7 +77,7 @@ def category_panel(fig, summary, titles):
         if i % 2 == 0:
             ax.axhspan(y - step / 2, y + step / 2, fc=draw.BAND, ec="none", zorder=0)
         name = ROW_LABELS[category]
-        label(ax, 2, y, name, **HEADING)
+        label(ax, 2, y, name)
         for j, (factor, heading) in enumerate(FACTORS.items()):
             value = summary.variance[factor][i]
             gid = f"panel-d-{category.lower()}-{factor}"
@@ -139,7 +139,7 @@ def evidence_panel(fig, panels, extra, titles):
     rows.set(xlim=(0, 250), ylim=(draw.HEIGHT, 0))
     rows.set_axis_off()
     rows.set_zorder(2)  # Keep the model names above the first plot's row bands.
-    for i, (name, y) in enumerate(zip(draw.MODEL_NAMES, draw.CENTRES, strict=True)):
+    for name, y in zip(draw.MODEL_NAMES, draw.CENTRES, strict=True):
         rows.text(
             55,
             y,
@@ -147,7 +147,6 @@ def evidence_panel(fig, panels, extra, titles):
             ha="right",
             va="center",
             color=INK,
-            **(HEADING if i == draw.MEAN_ROW else {}),
         )
     width = 81
     for x, scope, measure, cmp in (
@@ -353,8 +352,9 @@ def save(fig, titles, output_dir=None):
         path,
         "Scaffold performance, variance in reasoning errors, hypothesis evaluation and testing depth",
         "AI Scientist and Denario appear exclusively on the Claude Opus 4.7 row of c and e. "
-        "In panel c, points indicate mean paired differences in Pass⁵ between the epistemic "
-        "agent and each baseline. Error bars denote ±1 standard error estimated from "
+        "Panel c compares the probability of five successes in five independent attempts (Pass⁵). "
+        "Each point averages task-level differences between the epistemic agent and a baseline. "
+        "Error bars denote ±1 standard error estimated from "
         f"{PERFORMANCE_SAMPLES:,} paired bootstrap resamples of tasks, stratified by environment "
         "and difficulty level. The overall mean weights each model equally. "
         "In panel c, a recorded refusal in any scaffold excludes that task for Opus 5.5 "

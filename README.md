@@ -834,6 +834,18 @@ for the Python API, checkpoint semantics, and reproducible local/Docker checks.
    pre-commit install --hook-type commit-msg --hook-type pre-push
    ```
 
+### Running tests
+
+From the repository root, `uv run pytest` runs the tests for `src/corral` in
+`tests/`. CI runs the tooling and shared task checks separately.
+
+```bash
+uv run pytest scripts/tests scripts/annotations/tests reports/tests figures/tests
+uv run pytest tasks/tests
+```
+
+Individual environments keep their own tests in `tasks/<environment>/tests/`.
+
 ## 📋 Advanced Usage
 
 ### Tool Creation

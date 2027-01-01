@@ -1,4 +1,4 @@
-"""Draw supplementary Figure S4 (success across repeated trials) from local CSV data.
+"""Draw supplementary Figure S5 (success across repeated trials) from local CSV data.
 
 python figures/epistemic-scaffold/scripts/draw_reliability.py --paper-dir corral-paper
 """
@@ -50,13 +50,13 @@ def reliability(means, tasks, refusals):
     def identity(r):
         return tuple(r[k] for k in ("model", "environment", "level", "task_id"))
 
-    text(ax, 0, 6, "Passes per task", size=mpl.rcParams["axes.labelsize"], bold=True)
+    text(ax, 0, 6, "Passes per task", size=mpl.rcParams["axes.labelsize"])
     for n in range(6):
         x = 70 + 19.5 * n
         task_symbol(ax, x, 6, n, NAVY, 3.55)
         text(ax, x + 6, 6, str(n))
-    for x, title in [(242, "At least one pass (%)"), (337, "All pass (%)")]:
-        text(ax, x, 6, title, align="center", bold=True)
+    for x, title in [(242, "Pass@k (%)"), (337, r"Pass$^k$ (%)")]:
+        text(ax, x, 6, title, align="center")
     text(ax, 0, 20, "Scaffold", color=None)
     text(ax, 112, 20, "Tasks ordered by passes", align="center", color=None)
     for k in range(5):
@@ -82,14 +82,14 @@ def reliability(means, tasks, refusals):
         flagged = {identity(t): t for t in refusals if t["model"] == model}
         y = 33 + i * 62 + (extension if i > list(MODELS).index(OPUS) else 0)
         rule(ax, 0, WIDTH, y - 6)
-        text(ax, 0, y, name, size=mpl.rcParams["axes.labelsize"], bold=True)
+        text(ax, 0, y, name, size=mpl.rcParams["axes.labelsize"])
         coverage = f"{len(group)} tasks"
         text(ax, 178, y, coverage, align="right", color=None)
         arms = (*AGENTS, *LABELS) if model == OPUS else AGENTS
         for j, agent in enumerate(arms):
             color = COLORS[agent] if agent in LABELS else draw.symbol(j)["color"]
             center = y + 12.5 + j * 16.6
-            text(ax, 0, center, labels[agent], color=color, bold=(j == 2))
+            text(ax, 0, center, labels[agent], color="black")
             ordered = sorted(group, key=lambda r: r[agent], reverse=True)
             for k, task in enumerate(ordered):
                 col, row = divmod(k, 2)
@@ -112,7 +112,6 @@ def reliability(means, tasks, refusals):
                     center,
                     f"{series[k, 0]:.1f}",
                     align="right",
-                    bold=k == 4,
                 )
                 if k:
                     text(
@@ -121,7 +120,6 @@ def reliability(means, tasks, refusals):
                         center,
                         f"{series[k, 1]:.1f}",
                         align="right",
-                        bold=k == 4,
                     )
     rule(ax, 0, WIDTH, 400 + extension)
     refusal_ring(ax, 159, 409 + extension)
@@ -130,7 +128,7 @@ def reliability(means, tasks, refusals):
 
 
 def performance(tasks):
-    """Average over subsets of trials, then tasks within a model, then models."""
+    """Average per-task probabilities within each model, then weight models equally."""
     rates = np.array([[pass_rates(n, k) for k in range(1, 6)] for n in range(6)])
     means = []
     for model in MODELS:
@@ -142,19 +140,19 @@ def performance(tasks):
 
 
 def add_scientist_passes(tasks, rows):
-    """Join only the S4 display rows. The model means still use the three shared arms."""
+    """Join only the S5 display rows. The model means still use the three shared arms."""
     opus = {task_key(t): t for t in tasks if t["model"] == OPUS}
     if (
         len(opus) != 54
         or len(rows) != len(opus)
         or {task_key(r) for r in rows} != opus.keys()
     ):
-        raise ValueError("Expected exactly the 54 matched Opus 4.7 tasks for S4")
+        raise ValueError("Expected exactly the 54 matched Opus 4.7 tasks for S5")
     for row in rows:
         for agent in LABELS:
             wins = int(row[agent])
             if row["model"] != OPUS or not 0 <= wins <= 5:
-                raise ValueError(f"Invalid S4 pass count for {agent}, {task_key(row)}")
+                raise ValueError(f"Invalid S5 pass count for {agent}, {task_key(row)}")
             opus[task_key(row)][agent] = wins
 
 
@@ -183,9 +181,9 @@ def build(data_dir, output_dir, paper_dir=None):
     sensitivity = performance(
         [t for t in tasks if t["environment"] != "spectra_elucidation"]
     )
-    epi, native = (AGENTS.index(a) for a in ("epistemic", "native"))
+    epi, native, react = (AGENTS.index(a) for a in ("epistemic", "native", "react"))
     add_scientist_passes(tasks, read_csv(data_dir, "scientist_passes"))
-    title = "Success across repeated trials by model and scaffold"
+    title = "Pass@k and Pass^k across repeated trials by model and scaffold"
     publish(
         "reliability",
         reliability(curves, tasks, refusals),
@@ -195,12 +193,23 @@ def build(data_dir, output_dir, paper_dir=None):
         counts={
             "CircuitEmptyReplies": int(circuit["empty_replies"]),
             "ComparisonTasks": len({task_key(t) for t in tasks}),
+            "ComparisonPairs": len(tasks),
         },
         percentages={
             "EpistemicPassAtFive": curves[-1, epi, 4, 0],
             "NativePassAtFive": curves[-1, native, 4, 0],
             "EpistemicPassAllFive": curves[-1, epi, 4, 1],
             "NativePassAllFive": curves[-1, native, 4, 1],
+            "ReActPassAllFive": curves[-1, react, 4, 1],
+            # S13 counts observed five-for-five outcomes on the full S5 roster.
+            **{
+                f"{label}ObservedAllFive": 100 * np.mean([t[arm] == 5 for t in tasks])
+                for arm, label in (
+                    ("react", "ReAct"),
+                    ("native", "Native"),
+                    ("epistemic", "Epistemic"),
+                )
+            },
             "EpistemicPassAllWithoutSpectroscopy": sensitivity[-1, epi, 4, 1],
             "NativePassAllWithoutSpectroscopy": sensitivity[-1, native, 4, 1],
         },

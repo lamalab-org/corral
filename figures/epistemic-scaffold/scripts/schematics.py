@@ -8,7 +8,6 @@ from workflow import svg_path, workflow_svg
 TEAL, RED = "#155057", "#c62236"
 BORDER = "#54647a"
 SCALE = W / 650
-BOLD = {"weight": "bold", "stretch": "expanded"}
 
 
 def path(
@@ -47,8 +46,8 @@ def box(ax, x, y, w, h, r, fill, edge="none"):
     )
 
 
-def label(ax, x, y, s, *, bold=False, ha="center", color="black"):
-    ax.text(x, y, s, ha=ha, va="center", color=color, **(BOLD if bold else {}))
+def label(ax, x, y, s, *, ha="center", color="black"):
+    ax.text(x, y, s, ha=ha, va="center", color=color)
 
 
 def arrow(ax, left, right, y, dashed=False):
@@ -148,10 +147,12 @@ def agent(fig):
     badge(ax, bounds.x0 - padding - radius, 13)
 
     y = 43
-    icon(ax, "agent", 56.5, y, scale=1.6)
+    # Match the 22-unit width of the speech bubble and monitor.
+    icon_scale = 2.1
+    icon(ax, "agent", 56.5, y, scale=icon_scale)
     claim(ax, 151, y, bubble=True)
     monitor(ax, 233, y)
-    icon(ax, "environment", 328, y, scale=1.6)
+    icon(ax, "environment", 328, y, scale=icon_scale)
     claim(ax, 411, y)
     reviewer(ax, 506, y)
     claim(ax, 592, y, submitted=True)
@@ -219,11 +220,11 @@ def example(fig):
             x,
             18,
             color=BORDER,
-            fill=FLAG_FILL,
+            fill=NEUTRAL_FILL,
             lw=0.9,
         )
         reviewer(ax, x - 51, 19, 0.8)
-        label(ax, x - 34, 13, "Reviewer feedback", ha="left", bold=True)
+        label(ax, x - 34, 13, "Reviewer feedback", ha="left")
         label(ax, x - 34, 25, reason, ha="left")
         arrow(ax, x - 36, x + 38, y, dashed=True)
     for x, text in [

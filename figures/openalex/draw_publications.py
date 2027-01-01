@@ -11,11 +11,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from analysis.openalex.openalex_results import openalex_from_hf
-from scripts.export_paper_results import publish_figure
+from figures.openalex.openalex_results import openalex_from_hf
+from figures.scripts.export_paper_results import publish_figure
 
 HERE = Path(__file__).resolve().parent
-PLOTTER = HERE.parents[1] / "analysis/openalex/plot_ai_scientists_yearly.py"
+PLOTTER = HERE / "plot_ai_scientists_yearly.py"
 
 
 if __name__ == "__main__":
@@ -30,10 +30,15 @@ if __name__ == "__main__":
         [sys.executable, PLOTTER, "--counts", counts, "--comparison-output", pdf],
         check=True,
     )
-    if args.paper_dir is not None:
-        source.update(
-            plot_script_sha256=hashlib.sha256(PLOTTER.read_bytes()).hexdigest(),
-        )
-        publish_figure(
-            args.paper_dir, "openalex", __file__, entries, pdf, source=source
-        )
+    source.update(
+        plot_script_sha256=hashlib.sha256(PLOTTER.read_bytes()).hexdigest(),
+    )
+    publish_figure(
+        args.paper_dir,
+        "openalex",
+        __file__,
+        entries,
+        pdf,
+        source=source,
+        snapshot=args.output_dir / "openalex.json",
+    )

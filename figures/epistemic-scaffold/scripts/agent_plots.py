@@ -1,4 +1,4 @@
-"""Shared typography, CSV input and vector export for supplementary figures S4 to S7."""
+"""Shared typography, CSV input and vector export for supplementary figures S5 to S9."""
 
 import argparse
 import csv
@@ -13,15 +13,15 @@ sys.path.append(str(HERE.parents[1]))
 
 # isort: split
 # Import draw first to locate the shared annotation figure style.
-from category_panels import HEADING, INK
+from category_panels import INK
+from figures.scripts.export_paper_results import count, percent, publish_figure
 from matplotlib import pyplot as plt
-from scripts.export_paper_results import count, percent, publish_figure
 from vector_pdf import save_pdf
 
 NAVY = draw.symbol(2)["color"]
 
 
-def text(ax, x, y, value, *, size=None, align="left", bold=False, color=INK):
+def text(ax, x, y, value, *, size=None, align="left", color=INK):
     ax.text(
         x,
         y,
@@ -30,7 +30,6 @@ def text(ax, x, y, value, *, size=None, align="left", bold=False, color=INK):
         va="center",
         size=size,
         color=color,
-        **(HEADING if bold else {}),
     )
 
 
@@ -57,8 +56,6 @@ def publish(name, fig, title, output_dir, paper_dir, *, counts, percentages=None
     stem = output_dir / f"agent_{name}"
     output_dir.mkdir(parents=True, exist_ok=True)
     save(fig, stem, title)
-    if paper_dir is None:
-        return
     namespace = f"agent_{name}"
     entries = [
         count(namespace, key, value, prefix="Agent") for key, value in counts.items()
@@ -75,6 +72,7 @@ def publish(name, fig, title, output_dir, paper_dir, *, counts, percentages=None
         entries,
         stem.with_suffix(".pdf"),
         stem.with_suffix(".svg"),
+        snapshot=output_dir / f"{namespace}.json",
         source={
             "datasets": release.provenance(release.REPORTS, release.MINI, release.EPI)
         },

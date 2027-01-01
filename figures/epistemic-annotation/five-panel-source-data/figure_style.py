@@ -16,7 +16,9 @@ from vector_pdf import save_pdf
 HERE = Path(__file__).resolve().parent
 FIG = HERE.parent
 W = 183 * 72 / 25.4
-BODY_SIZE, HEADING_SIZE = 7, 8.5
+BODY_SIZE, PANEL_SIZE = 7, 8
+# Only panel letters use bold. Matplotlib classifies CMU Sans Bold as expanded.
+PANEL_FACE = {"weight": "bold", "stretch": "expanded"}
 INK, MUTED, GRID = "#192532", "#475e6d", "#dce3e6"
 SUCCESS = "#244964"
 REACT, CODING = "#166864", "#8b4266"
@@ -57,7 +59,7 @@ def scaffold_symbol(arm):
 
 
 def supplement_canvas(height):
-    """Use the unmodified main style for S2 and S4 to S7, with editable vector text."""
+    """Use the unmodified main style for supplementary figures, with editable vector text."""
     lama.get_style("main")
     mpl.rcParams.update(
         {"svg.fonttype": "none", "svg.hashsalt": "corral-mini", "pdf.fonttype": 42}
@@ -67,6 +69,20 @@ def supplement_canvas(height):
     ax = fig.add_axes((0, 0, 1, 1), xlim=(0, SUPPLEMENT_WIDTH), ylim=(height, 0))
     ax.set_axis_off()
     return ax
+
+
+def supplement_letter(ax, x, y, char):
+    """Reserve the bold CMU Sans face for panel letters in the supplement."""
+    ax.text(
+        x,
+        y,
+        char,
+        ha="left",
+        va="center",
+        color=INK,
+        size="large",
+        **PANEL_FACE,
+    )
 
 
 def plot_area(canvas, left, top, width, height):
@@ -102,7 +118,7 @@ def figure(height_mm):
         {
             "font.family": "CMU Sans Serif",
             "font.size": BODY_SIZE,
-            "axes.labelsize": HEADING_SIZE,
+            "axes.labelsize": BODY_SIZE,
             "xtick.labelsize": BODY_SIZE,
             "ytick.labelsize": BODY_SIZE,
             "text.color": "#273f4a",
@@ -137,10 +153,9 @@ def letter(fig, char, x, top, *, colour=INK):
         char,
         va="top",
         color=colour,
-        weight="bold",
-        stretch="expanded",
-        size=HEADING_SIZE,
+        size=PANEL_SIZE,
         gid="letter-" + char,
+        **PANEL_FACE,
     )
 
 
@@ -155,6 +170,8 @@ def save_svg(fig, path, title, description, tips):
     svg = stream.getvalue().replace(
         "</title>", f"</title>\n <desc>{escape(description)}</desc>", 1
     )
+    # MathText marks regular CMU Sans glyphs as medium in SVG. Match the PDF.
+    svg = svg.replace("font-weight: 500; ", "")
     for gid, label in tips.items():
         group = f'<g id="{gid}">'
         if svg.count(group) != 1:

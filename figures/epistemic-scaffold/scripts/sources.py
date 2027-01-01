@@ -85,7 +85,7 @@ def reviewed_refusals():
 
 
 def refused(row):
-    """Count each trial once in S4, Table S7 and the Figure 5c exclusion rule."""
+    """Count each trial once in S5, Table S7 and the Figure 5c exclusion rule."""
     return (
         row["provider_refusal"]
         or row["content_filter"]

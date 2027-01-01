@@ -32,7 +32,7 @@ from matplotlib.patches import Rectangle
 from vector_pdf import save_pdf
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from scripts.export_paper_results import count, percent, publish_figure
+from figures.scripts.export_paper_results import count, percent, publish_figure
 
 HERE = Path(__file__).resolve().parents[1]
 CONFIDENCE_LEVEL = 0.95
@@ -62,7 +62,7 @@ AGENTS = {
 KEYS = ["environment", "model", "agent"]
 INK, MUTED = "#192532", "#475e6d"
 MEASURES = (
-    ("Task failure", "failed_resolved", "resolved", "#166864", "o"),
+    ("Trial failure", "failed_resolved", "resolved", "#166864", "o"),
     ("Contradiction", "conflict", "checked_failures", "#8b4266", "s"),
 )
 
@@ -118,7 +118,7 @@ def draw(table):
     bottom = top + len(pairs) * step + (len(groups) - 1) * gap
     ax = supplement_canvas(bottom + 18)
 
-    def label(x, y, value, *, align="left", color=INK, bold=False, size=None):
+    def label(x, y, value, *, align="left", color=INK, size=None):
         ax.text(
             x,
             y,
@@ -127,21 +127,20 @@ def draw(table):
             va="center",
             color=color,
             size=size,
-            **({"weight": "bold", "stretch": "expanded"} if bold else {}),
         )
 
-    label(1, 25, "Model", bold=True)
-    label(61, 25, "Agent", bold=True)
+    label(1, 25, "Model")
+    label(61, 25, "Agent")
     width = 39
     columns = []
     for j, (env, title) in enumerate(ENVIRONMENTS.items()):
         start = 107 + 143 * j
-        label(start + 65, 6, title, bold=True, align="center", size=10)
+        label(start + 65, 6, title, align="center", size=10)
         rule(ax, start - 3, start + 134, 14)
         for m, (heading, num, den, color, marker) in enumerate(MEASURES):
             left = start + m * 70
             columns.append((left, env, num, den, color, marker))
-            label(left + 30, 25, heading, align="center", color=color, bold=True)
+            label(left + 30, 25, heading, align="center", color=color)
             for tick in (0, 0.5, 1):
                 x = left + width * tick
                 ax.plot([x, x], [top, bottom], color="#d5e0e5", lw=0.5, zorder=1)
@@ -165,7 +164,7 @@ def draw(table):
                     (0, y), SUPPLEMENT_WIDTH, height, fc=background, ec="none", zorder=0
                 )
             )
-        label(1, y + height / 2, MODELS[model], bold=True)
+        label(1, y + height / 2, MODELS[model])
         for agent in agents:
             mid = y + step / 2
             label(61, mid, AGENTS[agent])
@@ -177,10 +176,8 @@ def draw(table):
                 if not n:
                     reason = "No eligible trials"
                     if den == "checked_failures":
-                        if row.failed_total == 0:
+                        if row.failed_total == 0 or row.unparseable == row.failed_total:
                             reason = "No assessable errors"
-                        elif row.unparseable == row.failed_total:
-                            reason = "Unparseable"
                         else:
                             reason = "Not assessable"
                     ax.add_patch(
@@ -244,26 +241,26 @@ def main():
     )
     save_pdf(fig, pdf, {"Creator": "Corral Mini · Matplotlib"})
     plt.close(fig)
-    if args.paper_dir:
-        namespace = "falsification"
-        agents = (
-            table.xs("claude-opus-5-5", level="model")
-            .index.get_level_values("agent")
-            .unique()
-        )
-        entries = [
-            percent(namespace, "FalsificationConfidenceLevel", CONFIDENCE_LEVEL, 0),
-            count(namespace, "FalsificationOpusScaffolds", len(agents)),
-        ]
-        publish_figure(
-            args.paper_dir,
-            namespace,
-            __file__,
-            entries,
-            pdf,
-            svg,
-            source={"datasets": json.loads(DATA.with_name("sources.json").read_text())},
-        )
+    namespace = "falsification"
+    agents = (
+        table.xs("claude-opus-5-5", level="model")
+        .index.get_level_values("agent")
+        .unique()
+    )
+    entries = [
+        percent(namespace, "FalsificationConfidenceLevel", CONFIDENCE_LEVEL, 0),
+        count(namespace, "FalsificationOpusScaffolds", len(agents)),
+    ]
+    publish_figure(
+        args.paper_dir,
+        namespace,
+        __file__,
+        entries,
+        pdf,
+        svg,
+        source={"datasets": json.loads(DATA.with_name("sources.json").read_text())},
+        snapshot=args.output_dir / f"{namespace}.json",
+    )
 
 
 if __name__ == "__main__":

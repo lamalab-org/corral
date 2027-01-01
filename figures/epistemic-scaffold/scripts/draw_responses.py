@@ -1,4 +1,4 @@
-"""Draw supplementary Figure S7 (responses to feedback within trials) from local CSV data.
+"""Draw supplementary Figure S8 (responses to feedback within trials) from local CSV data.
 
 python figures/epistemic-scaffold/scripts/draw_responses.py --paper-dir corral-paper
 """
@@ -33,7 +33,6 @@ def feedback(pairs):
             heading,
             size=mpl.rcParams["axes.labelsize"],
             align="center",
-            bold=True,
         )
         for c, name in enumerate(names):
             n = sum(v for pair, v in counts.items() if pair[side] == c)
@@ -45,7 +44,7 @@ def feedback(pairs):
             center = max(y + h / 2, y + 1.5)
             align = "left" if side else "right"
             dx = 10 if side else -10
-            text(ax, x + dx, center - 4.8, name, align=align, bold=True)
+            text(ax, x + dx, center - 4.8, name, align=align)
             text(
                 ax,
                 x + dx,
@@ -97,7 +96,6 @@ def feedback(pairs):
                 (a + b + h) / 2,
                 f"{n} in both halves",
                 align="center",
-                bold=True,
                 color=NAVY,
             )
     return ax.figure

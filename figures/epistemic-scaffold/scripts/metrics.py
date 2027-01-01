@@ -19,6 +19,7 @@ from sources import (
 # isort: split
 # sources locates the common annotation modules.
 from aggregate import BEHAVIOURS, CHEATING, GROUPS
+from figures.scripts.pass_metrics import pass_pow_k
 from graph_rules import checked_graph, reasoning_node
 from scientist_baselines import LABELS as SCIENTISTS
 from scientist_baselines import OPUS
@@ -135,8 +136,8 @@ def panel_c_exclusions():
 
 
 def panel_c_estimates(tasks, pass_rates):
-    """Apply the same task exclusions to the observed Pass⁵ gaps and every paired draw."""
-    return differences(tasks, panel_c_exclusions(), 100 * pass_rates**5)
+    """Estimate Pass⁵ per task before taking differences and resampling tasks."""
+    return differences(tasks, panel_c_exclusions(), 100 * pass_pow_k(pass_rates))
 
 
 def trial_flags(row):
@@ -167,35 +168,47 @@ class CategorySummary:
     intervals: tuple[np.ndarray, np.ndarray] | None = None
 
 
-def category_summary(scores, environments):
-    """Additive variance shares over observed trials, allowing unbalanced cells.
-
-    Incremental projections in the displayed order reproduce the orthogonal
-    decomposition on complete grids. Missing annotations contribute no rows.
-    """
+def category_observations(scores, environments):
+    """Keep the same observed trials and categorical predictors for 5d and S9."""
     environments = np.asarray(environments)
     if environments.shape != (len(scores),):
         raise ValueError("Expected one environment per task")
     valid = np.isfinite(scores).all(axis=-1)
     if np.any(np.isfinite(scores).any(axis=-1) != valid):
         raise ValueError("Partially missing category vector")
-    task_idx, model, arm, _ = np.nonzero(valid)
-    y = scores[valid]
+    task_idx, model, arm, repeat = np.nonzero(valid)
+    groups = {
+        "model": model,
+        "scaffold": arm,
+        "interaction": model * scores.shape[2] + arm,
+        "environment": environments[task_idx],
+        "task": task_idx,
+    }
+    return scores[valid], repeat, groups
+
+
+def category_designs(groups):
+    """Yield the nested least-squares designs in Figure 5d column order."""
+    design = np.ones((len(groups["model"]), 1))
+    for label, group in groups.items():
+        _, idx = np.unique(group, return_inverse=True)
+        design = np.column_stack([design, np.eye(idx.max() + 1)[idx, 1:]])
+        yield label, design
+
+
+def category_summary(scores, environments):
+    """Additive variance shares over observed trials, allowing unbalanced cells.
+
+    Incremental projections in the displayed order reproduce the orthogonal
+    decomposition on complete grids. Missing annotations contribute no rows.
+    """
+    y, _, groups = category_observations(scores, environments)
     total = np.sum((y - y.mean(axis=0)) ** 2, axis=0)
     if (total == 0).any():
         raise ValueError("Variance shares are undefined for a constant category")
     shares = {}
     previous = total
-    design = np.ones((len(y), 1))
-    for label, group in (
-        ("model", model),
-        ("scaffold", arm),
-        ("interaction", model * scores.shape[2] + arm),
-        ("environment", environments[task_idx]),
-        ("task", task_idx),
-    ):
-        _, idx = np.unique(group, return_inverse=True)
-        design = np.column_stack([design, np.eye(idx.max() + 1)[idx, 1:]])
+    for label, design in category_designs(groups):
         coef = np.linalg.lstsq(design, y, rcond=None)[0]
         residual = ((y - design @ coef) ** 2).sum(axis=0)
         shares[label] = 100 * np.maximum(previous - residual, 0) / total
@@ -351,7 +364,7 @@ def scientist_estimates(tasks, refusals, pass_rates):
         bounds = np.percentile(replicates, INTERVAL_PERCENTILES, axis=0)
         return np.stack((mean, *bounds))
 
-    gaps = 100 * (pass_rates[:, opus, 2, None] ** 5 - (wins / 5) ** 5)
+    gaps = 100 * (pass_pow_k(pass_rates[:, opus, 2, None]) - pass_pow_k(wins / 5))
     results = interval(trial_means(shares[:, None])[:, 0])
     return {
         "performance": interval(gaps, performance=True),
@@ -360,10 +373,9 @@ def scientist_estimates(tasks, refusals, pass_rates):
     }
 
 
-def measurements():
-    """Use a single execution roster throughout panels c through f."""
-    tasks, refusals, pass_rates = matched_tasks()
-    shape = (*pass_rates.shape, 5)
+def trial_measures(tasks):
+    """Score each annotated repeat once, before any task averaging or exclusions."""
+    shape = (len(tasks), len(MODELS), len(AGENTS), 5)
     coverage = np.full((*shape, 2), np.nan)
     scores = np.full((*shape, len(CATEGORIES)), np.nan)
     # Retain the individual checks for the paper's numerical results.
@@ -387,6 +399,13 @@ def measurements():
 
     if (depth >= 0).sum(axis=(0, 1, 3)).tolist() != [1620, 1620, 1604]:
         raise ValueError("Unexpected annotated trial counts")
+    return coverage, scores, errors, depth
+
+
+def measurements():
+    """Use a single execution roster throughout panels c through f."""
+    tasks, refusals, pass_rates = matched_tasks()
+    coverage, scores, errors, depth = trial_measures(tasks)
     performance = panel_c_estimates(tasks, pass_rates)
     categories = matched_categories(tasks, scores)
     panels = comparisons(tasks, refusals, coverage)

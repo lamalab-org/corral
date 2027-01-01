@@ -14,6 +14,10 @@ original [v1 release](../src/corral/subsets/corral_mini_v1.json) remains
 available by version. Levels without report data in other environments (e.g.
 wetlab L1, retrosynthesis L1, samplemath) are not part of the mini.
 
+## Reproduce the paper selection
+
+Run `python figures/mini-selection/draw.py` from the Corral root to replay the final v2 release from [the public full-environment reports](https://huggingface.co/datasets/jablonkagroup/corral-full-envs-reports). The [appendix workflow](../figures/README.md#selecting-corral-mini-v2-figures-s10-and-s11) verifies the 54 task IDs and exports [selection and cost by level](../figures/mini-selection/mini_selection.csv) and [scores by configuration and level](../figures/mini-selection/mini_scores.csv). Use this workflow for the paper. It includes the orbit refresh, inference exclusions and archived Retrosynthesis reports. The historical method comparisons below use earlier task pools.
+
 ## Run the mini
 
 `corral bench` runs the latest mini (v2) by default. Run v1 only with
@@ -111,7 +115,7 @@ Against the level without these tasks, the new set has Spearman 1.00 and costs
 $605 for the seven agents × 5 trials ($619 for the old set). The full scores in
 the tables and figures below still include the excluded tasks.
 
-Reproduce the manifest with:
+The following historical command predates the Stargazer refresh and the removal of the local Retrosynthesis reports. Use the paper workflow above for the final manifest.
 
 ```bash
 python scripts/build_corral_mini.py --version 2 --output PATH \
@@ -169,7 +173,7 @@ seven agents and five trials. If costs also tie, minimize mean squared Pass^5
 score error, then use seed 0 to break any remaining tie. Spearman, cost, and
 score error are rounded to nine decimals before comparing ties.
 
-The [tie audit](rank_cost_pass_hat_5_ties.csv) gives, for every environment and
+The [updated tie audit](../figures/mini-selection/mini_selection.csv) gives, for every environment and
 level, the number of eligible sets, the number tied at the best rank, and the
 number still tied after cost and score error. Cost resolves every best-rank
 tie in v2; no random tie break was needed. For example, all 120 three-task

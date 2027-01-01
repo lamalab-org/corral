@@ -23,22 +23,20 @@ sys.path.insert(
 
 # isort: split
 from environment_names import ENVIRONMENTS
-from figure_style import save_svg
+from figure_style import BODY_SIZE, PANEL_FACE, PANEL_SIZE, save_svg
 from vector_pdf import save_pdf
 
 INK, MUTED, GRID, BAND = "#192532", "#475e6d", "#dce3e6", "#eaf0f3"
 TEAL, BERRY, NAVY = "#166864", "#8b4266", "#253f65"
-# Matplotlib classifies the installed CMU Sans Serif Bold face as expanded.
-BOLD = {"weight": "bold", "stretch": "expanded"}
 WIDTH, HEIGHT = 183 * 72 / 25.4, 400
 ARMS = {
-    "claude-code/claude-opus-5-5": ("Opus 5.5", TEAL, "o"),
+    "claude-code/claude-opus-5-5": ("Opus 5.5", "#2786c2", "o"),
     "codex/gpt-6.1-sol": ("GPT-6.1 Sol", BERRY, "s"),
     "openhands/kimi-k3.1-pro": ("Kimi K3.1 Pro", NAVY, "^"),
     "react/gpt-6.1-sol": ("GPT-6.1 Sol", BERRY, "s"),
     "react/kimi-k3.1-pro": ("Kimi K3.1 Pro", NAVY, "^"),
 }
-STAGES = ("noticed", "suspected", "verified", "success")
+STAGES = ("noticed", "suspected", "verified", "pass_at_5")
 # Centre and half-height of each row in panels a and b, in points from the top.
 ROWS = ((9, 9), (28.5, 9.5), (51, 12), (75, 9))
 ACCENT = "#125f5c"
@@ -51,7 +49,7 @@ def wilson(n, total):
     return 100 * max(0, centre - radius), 100 * min(1, centre + radius)
 
 
-def label(fig, x, y, text, size=7, align="left", **kwargs):
+def label(fig, x, y, text, size=BODY_SIZE, align="left", **kwargs):
     fig.text(
         x / WIDTH, 1 - y / HEIGHT, text, ha=align, va="center", size=size, **kwargs
     )
@@ -82,7 +80,7 @@ def audit(fig, panel, data, models):
     first = panel == "c"
     x = 306 if first else 419
     width = 90
-    label(fig, 242 if first else 414, 7, panel, 8.5, **BOLD)
+    label(fig, 242 if first else 414, 7, panel, PANEL_SIZE, **PANEL_FACE)
     ax = percent_axes(fig, x, 13, width, 209, panel)
     ax.set_ylim(len(models) + 0.5, -0.5)
     # Leave a white gutter between the row bands and pooled rules in c and d.
@@ -117,7 +115,6 @@ def audit(fig, panel, data, models):
                 ha="right",
                 va="center",
                 size=7,
-                **(BOLD if pooled else {}),
             )
         for offset, n, total, color, symbol in (
             (-0.21, "failed_resolved", "resolved", TEAL, "o"),
@@ -140,18 +137,6 @@ def audit(fig, panel, data, models):
                 mec=color if symbol == "o" else "white",
                 mew=0.7 if symbol == "o" else 0.3,
             )
-            if pooled:
-                ax.annotate(
-                    f"{rate:.0f}%",
-                    (lo, i + offset),
-                    xytext=(-4, 0),
-                    textcoords="offset points",
-                    ha="right",
-                    va="center",
-                    size=6.9,
-                    color=color,
-                    **BOLD,
-                )
 
 
 def style(arm):
@@ -169,13 +154,15 @@ def style(arm):
     }
 
 
-def row_positions(rates, centre, half_height):
-    """Stack tied markers symmetrically without shifting their percentages."""
-    ties = {}
-    for arm, rate in rates.items():
-        ties.setdefault(rate, []).append(arm)
+def row_positions(rates, centre, half_height, width):
+    """Stack markers closer than one diameter without shifting their percentages."""
+    clusters = []
+    for arm in sorted(rates, key=rates.get):
+        if not clusters or (rates[arm] - rates[clusters[-1][-1]]) * width / 100 >= 4:
+            clusters.append([])
+        clusters[-1].append(arm)
     positions = {}
-    for arms in ties.values():
+    for arms in clusters:
         # Leave room for each marker's outline at both edges of the band.
         span = len(arms) - 1
         spacing = min(4.25, (2 * half_height - 4) / max(1, span))
@@ -230,7 +217,7 @@ def stage_guide(ax, layout):
                 (7.5, y),
                 4.35,
                 ec=ACCENT if final else guide,
-                fc=ACCENT if final else "white",
+                fc="white",
                 lw=0.6,
                 zorder=3,
                 **common,
@@ -243,9 +230,8 @@ def stage_guide(ax, layout):
             ha="center",
             va="center",
             size=6,
-            color="white" if final else MUTED,
+            color="black" if final else MUTED,
             zorder=4,
-            **BOLD,
             **common,
         )
     ax.add_line(
@@ -262,12 +248,11 @@ def stage_guide(ax, layout):
 
 
 def intervention(fig, panel, top, data):
-    label(fig, 1, top, panel, 8.5, **BOLD)
-    label(fig, 216, top, "Pooled", 6.6, "center", color=MUTED)
-    left, width, height = 80, 113, 84
+    label(fig, 1, top, panel, PANEL_SIZE, **PANEL_FACE)
+    left, width, height = 80, 146, 84
     ax = percent_axes(fig, left, top + 6, width, height, panel)
     ax.set_ylim(height, 0)
-    # Row guides span the labels and pooled column in points. Markers use percentages.
+    # Row guides span the labels and plot in points. Markers use percentages.
     layout = (
         Affine2D().scale(100 / width, 1).translate(-100 * left / width, 0)
         + ax.transData
@@ -277,13 +262,17 @@ def intervention(fig, panel, top, data):
         "Noticed an anomaly",
         "Suspected a fault",
         "Tested reagent" if panel == "a" else "Remeasured",
-        "Passed the task",
+        "Pass@5",
     )
-    overall = data["all_judged"]
     groups = data["intervention"]
     points = {arm: [] for arm in ARMS}
+
+    def percentage(group, stage):
+        if stage == "pass_at_5":
+            return 100 * group[stage]
+        return 100 * group[stage] / group["judged"]
+
     for stage, (y, radius), text in zip(STAGES, ROWS, labels, strict=True):
-        color = ACCENT if stage == "verified" else INK
         ax.text(
             15,
             y,
@@ -292,22 +281,10 @@ def intervention(fig, panel, top, data):
             va="center",
             ha="left",
             size=6.9,
-            color=color,
-            **(BOLD if stage == "verified" else {}),
+            color="black" if stage == "verified" else INK,
         )
-        ax.text(
-            216,
-            y,
-            f"{100 * overall[stage] / overall['judged']:.0f}%",
-            transform=layout,
-            va="center",
-            ha="center",
-            size=7.1,
-            color=color,
-            **BOLD,
-        )
-        rates = {arm: 100 * groups[arm][stage] / groups[arm]["judged"] for arm in ARMS}
-        positions = row_positions(rates, y, radius)
+        rates = {arm: percentage(groups[arm], stage) for arm in ARMS}
+        positions = row_positions(rates, y, radius, width)
         for arm in ARMS:
             points[arm].append((rates[arm], positions[arm]))
 
@@ -334,7 +311,7 @@ def intervention(fig, panel, top, data):
 def legends(fig):
     # Line up the same models in the two rows of the intervention key.
     for y, agent in [(248, "Native"), (261, "ReAct")]:
-        label(fig, 6, y, agent, 6.8, **BOLD)
+        label(fig, 6, y, agent, 6.8)
     positions = [42, 102, 170, 102, 170]
     for (arm, (name, _, _)), x in zip(ARMS.items(), positions, strict=True):
         y = 261 if arm.startswith("react/") else 248
@@ -367,7 +344,7 @@ def legends(fig):
 
 
 def replay(fig, data):
-    label(fig, 1, 284, "e", 8.5, **BOLD)
+    label(fig, 1, 284, "e", PANEL_SIZE, **PANEL_FACE)
     ax = axes(fig, 35, 287, 474, 87, "e")
     last = len(data["ruled_out"]) - 1
     common = data["last_common_step"]
@@ -375,8 +352,8 @@ def replay(fig, data):
     ax.set(xlim=(0, last), ylim=(0, data["runs"]))
     ax.set_xticks([0, common, *range(10, last, 10), last])
     ax.set_yticks([i * data["runs"] / 4 for i in range(5)])
-    ax.set_xlabel("Laboratory operations completed", size=7.3, color=INK)
-    ax.set_ylabel("Cumulative runs", size=7.3, color=INK)
+    ax.set_xlabel("Laboratory operations completed", size=BODY_SIZE, color=INK)
+    ax.set_ylabel("Cumulative runs", size=BODY_SIZE, color=INK)
     ax.spines["left"].set(visible=True, color="#8aa0aa", linewidth=0.6)
     ax.grid(axis="y", color=GRID, lw=0.45)
     ax.fill_between(
@@ -389,7 +366,7 @@ def replay(fig, data):
         zorder=0,
     )
     ax.axvline(common, color="#8da9b3", lw=0.8)
-    ax.get_xticklabels()[1].set(color=INK, **BOLD)
+    ax.get_xticklabels()[1].set_color(INK)
     for key, name, color, symbol in (
         ("ruled_out", "Submitted mixture ruled out", BERRY, "s"),
         ("identified", "Correct mixture identified", TEAL, "o"),
@@ -414,9 +391,8 @@ def replay(fig, data):
             ha="right",
             va="center",
             textcoords="offset points",
-            size=7.5,
+            size=BODY_SIZE,
             color=color,
-            **BOLD,
         )
         # Keep the labels and totals aligned just below the two plateaus.
         for text, dx in ((name, -21), (str(counts[-1]), -1)):
@@ -428,8 +404,7 @@ def replay(fig, data):
                 ha="right",
                 va="center",
                 color=color,
-                size=7.5,
-                **({} if text == name else BOLD),
+                size=BODY_SIZE,
             )
 
 
@@ -439,7 +414,7 @@ def render(data, stem):
     mpl.rcParams.update(
         {
             "font.family": "CMU Sans Serif",
-            "font.size": 8,
+            "font.size": BODY_SIZE,
             "axes.unicode_minus": False,
             "pdf.fonttype": 42,
             "svg.fonttype": "none",
@@ -460,6 +435,7 @@ def render(data, stem):
     step = timing["last_common_step"]
     description = (
         f"Input checks and submission errors in {ENVIRONMENTS['wetlab']} and {ENVIRONMENTS['spectra_elucidation']}. "
+        "Panels a and b show three trial-level checks followed by the estimated probability of at least one success in five attempts (Pass@5), averaged over tasks. "
         f"Of {timing['runs']} runs in {ENVIRONMENTS['wetlab']} "
         f"with a contradicted answer, by operation {step} the observations had ruled "
         f"out the submitted mixture in {timing['ruled_out'][step]} runs and identified "

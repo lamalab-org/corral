@@ -71,7 +71,7 @@ def counts(revision):
 
 
 def verify_tasks(path, flags):
-    """Check S4's task rings against S7 cell by cell, before any exclusions."""
+    """Check S5's task rings against S7 cell by cell, before any exclusions."""
     cells = Counter()
     seen = set()
     rings = 0
@@ -80,7 +80,7 @@ def verify_tasks(path, flags):
             model, env = row["model"], row["environment"]
             key = model, env, row["level"], row["task_id"]
             if key in seen:
-                raise ValueError(f"Duplicate task in Figure S4: {key}")
+                raise ValueError(f"Duplicate task in Figure S5: {key}")
             seen.add(key)
             for arm in s.AGENTS:
                 agent = s.NATIVE[model] if arm == "native" else arm
@@ -91,10 +91,10 @@ def verify_tasks(path, flags):
                 rings += n > 0
     if cells != flags:
         raise ValueError(
-            f"Refusal counts disagree. S4 excess {cells - flags}, S7 excess {flags - cells}"
+            f"Refusal counts disagree. S5 excess {cells - flags}, S7 excess {flags - cells}"
         )
     sys.stderr.write(
-        f"Verified {rings} Figure S4 rings covering {sum(flags.values())} Table S7 refusals.\n"
+        f"Verified {rings} Figure S5 rings covering {sum(flags.values())} Table S7 refusals.\n"
     )
 
 
@@ -171,9 +171,15 @@ def main():
     parser.add_argument(
         "--verify-tasks",
         type=Path,
-        help="Compare the S4 task CSV with every table cell",
+        help="Compare the S5 task CSV with every table cell",
     )
-    parser.add_argument("--paper-dir", type=Path, help="Update a corral-paper checkout")
+    destination = parser.add_mutually_exclusive_group()
+    destination.add_argument(
+        "--paper-dir", type=Path, help="Update a corral-paper checkout"
+    )
+    destination.add_argument(
+        "--snapshot", type=Path, help="Write the Table S7 result group for Snakemake"
+    )
     parser.add_argument(
         "--check", action="store_true", help="Check the paper without writing"
     )
@@ -190,6 +196,13 @@ def main():
         verify_tasks(args.verify_tasks, flags)
     rows = table(slots, flags, revision)
     if not args.paper_dir:
+        if args.snapshot:
+            group = {"schema_version": 1, "source": {}}
+            update_results(group, revision, summary)
+            args.snapshot.parent.mkdir(parents=True, exist_ok=True)
+            args.snapshot.write_text(
+                json.dumps(group, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
         sys.stdout.write(rows)
         return
 

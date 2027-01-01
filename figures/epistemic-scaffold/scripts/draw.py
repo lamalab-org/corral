@@ -8,9 +8,7 @@ from sources import AGENTS, MODELS
 import matplotlib as mpl
 import numpy as np
 import scientist_baselines as scientists
-from category_panels import HEADING as BOLD
-from category_panels import INK
-from figure_style import GRID, NEUTRAL_FILL, axes, figure, letter, scaffold_symbol
+from figure_style import GRID, INK, NEUTRAL_FILL, axes, figure, letter, scaffold_symbol
 from matplotlib.lines import Line2D
 
 LABELS = {"react": "ReAct", "native": "Native", "epistemic": "Epistemic"}
@@ -121,7 +119,6 @@ def performance_panel(fig, performance, extra, titles):
         EDGES[MEAN_ROW], color=LINE, lw=0.55, xmin=xmin, xmax=xmax, clip_on=False
     )
     for i, (name, centre) in enumerate(zip(MODEL_NAMES, CENTRES, strict=True)):
-        opts = BOLD if i == MEAN_ROW else {}
         ax.text(
             -0.055,
             centre,
@@ -130,7 +127,6 @@ def performance_panel(fig, performance, extra, titles):
             ha="right",
             va="center",
             color=INK,
-            **opts,
         )
         agents = list(AGENTS[:2])
         if i == OPUS_ROW:

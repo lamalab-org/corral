@@ -1,4 +1,4 @@
-"""Draw supplementary Figure S5 (epistemic patterns and checks on matched tasks) from local CSV data.
+"""Draw supplementary Figure S6 (epistemic patterns and checks on matched tasks) from local CSV data.
 
 python figures/epistemic-scaffold/scripts/draw_contrasts.py --paper-dir corral-paper
 """
@@ -29,6 +29,7 @@ def key(ax, left, top, arms=AGENTS):
     ]
     ax.legend(
         handles=keys,
+        labelcolor="black",
         loc="center",
         bbox_to_anchor=(left / WIDTH, 1 - top / ax.get_ylim()[0]),
         ncols=len(keys),
@@ -50,20 +51,11 @@ def contrasts(stats):
         5,
         "Epistemic difference (percentage points)",
         align="center",
-        bold=True,
     )
-    text(ax, 169, 5, "Traces (%)", align="center", bold=True)
+    text(ax, 169, 5, "Traces (%)", align="center")
     columns = [137, 166, 200]
     for j, arm in enumerate(AGENTS):
-        text(
-            ax,
-            columns[j],
-            19,
-            draw.LABELS[arm],
-            bold=True,
-            align="center",
-            color=draw.symbol(j)["color"],
-        )
+        text(ax, columns[j], 19, draw.LABELS[arm], align="center", color="black")
 
     # Keep the intervals in data coordinates. The left-hand numbers and
     # right-hand points share the same vertical positions in the layout.
@@ -77,9 +69,7 @@ def contrasts(stats):
     axis.axvline(0, color=edge, zorder=0)
     y = 34
     for title, measures in GROUPS.items():
-        text(
-            ax, 0, y, title, bold=True, size=mpl.rcParams["axes.labelsize"], color=NAVY
-        )
+        text(ax, 0, y, title, size=mpl.rcParams["axes.labelsize"], color=NAVY)
         for field, heading in measures.items():
             y += 12.5
             text(ax, 0, y, label(heading))
@@ -91,7 +81,6 @@ def contrasts(stats):
                     y,
                     f"{r[arm + '_pct']:.1f}",
                     align="right",
-                    bold=(j == 2),
                 )
                 if j == 2:
                     continue

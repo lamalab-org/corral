@@ -3,9 +3,14 @@
 import argparse
 import csv
 import json
-from collections import Counter
+import sys
+from collections import Counter, defaultdict
 from itertools import accumulate
 from pathlib import Path
+from statistics import mean
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from figures.scripts.pass_metrics import pass_at_k
 
 HERE = Path(__file__).resolve().parents[1]
 DATA = HERE / "data"
@@ -73,6 +78,23 @@ def mixture_replay(challenges):
     }
 
 
+def task_pass_at_five(rows):
+    """Keep distinct levels and model/scaffold pairs separate until averaging."""
+    cells = defaultdict(dict)
+    for row in rows:
+        key = tuple(
+            row[k] for k in ("environment", "level", "task_id", "model", "agent")
+        )
+        trials = cells[key]
+        repeat = int(row["trial"])
+        if repeat in trials or float(row["success"]) not in (0, 1):
+            raise ValueError(f"Duplicate or invalid trial for {key}")
+        trials[repeat] = float(row["success"])
+    if not cells or any(set(trials) != set(range(5)) for trials in cells.values()):
+        raise ValueError("Pass@5 requires five distinct trials per task and arm")
+    return mean(pass_at_k(mean(trials.values())) for trials in cells.values())
+
+
 def stages(rows):
     counts = {"judged": len(rows)}
     for stage in STAGES:
@@ -80,11 +102,12 @@ def stages(rows):
         if not set(values) <= {0, 1}:
             raise ValueError(f"Non-binary {stage}")
         counts[stage] = int(sum(values))
+    counts["pass_at_5"] = task_pass_at_five(rows)
     return counts
 
 
 def intervention_counts(rows, environment):
-    """Keep unrated trials out of every rate, including task success."""
+    """Estimate behavior on judged trials and compare outcomes on matched tasks."""
     groups = {}
     for r in rows:
         if r["environment"] != environment:
@@ -119,6 +142,13 @@ def intervention_counts(rows, environment):
             for agent, model in sorted({(r["agent"], r["model"]) for r in judged})
         },
         "all_judged": stages(judged),
+        "baseline_pass_at_5": task_pass_at_five(
+            [
+                groups["baseline"][key]
+                for key, row in corrupted.items()
+                if row["judged"] == "1"
+            ]
+        ),
         "after_noticing": {
             response: Counter(r[response] for r in noticed),
             "relied_on_input": sum(int(float(r["relied"])) for r in noticed),

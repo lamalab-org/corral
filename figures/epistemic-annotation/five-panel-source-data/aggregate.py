@@ -14,6 +14,7 @@ from environment_names import ENVIRONMENTS
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from figures.scripts import figure_data as release
+from figures.scripts.pass_metrics import pass_at_k, pass_pow_k
 
 MATCHED_TASKS = len(ENVIRONMENTS) * 6
 TRIALS_PER_ARM = MATCHED_TASKS * 5
@@ -137,17 +138,17 @@ class FigureData:
     prevalence: dict[tuple[str, str, str], float]
     variance: dict[str, np.ndarray]
     release_rates: np.ndarray
+    latest_mean_misalignment_gap: float
     cheating: np.ndarray
     shortcuts: np.ndarray
     scientists: ScientistData | None = None
 
     @property
-    def leaders(self):
-        """Track the best model on each measure as of each release date."""
-        rates = self.release_rates
-        # argmax keeps the earlier record holder in the event of a tie.
-        holders = np.array([rates[: i + 1].argmax(axis=0) for i in range(len(rates))])
-        return holders, rates[holders, np.arange(rates.shape[1])]
+    def release_trends(self):
+        """One equally weighted observation per release, in percentage points per year."""
+        dates = release_dates()
+        days = np.array([dates[m].toordinal() for _, _, m, _ in releases()])
+        return np.polyfit((days - days[0]) / 365.25, self.release_rates, 1)
 
 
 def annotation_sources():
@@ -222,6 +223,11 @@ def bootstrap(hits, sizes, weights):
     return np.stack((points, lo, hi), axis=-1)
 
 
+def graph_breakdowns(row):
+    """The ten graph patterns used for warrant, before whole-trace checks."""
+    return {k for k in GROUPS["Graph breakdowns"] if row["pattern_" + k] > 0}
+
+
 def summarize(records, *, scientist_arms=()):
     """Store the two Opus-only results separately from the crossed model comparisons.
 
@@ -268,7 +274,7 @@ def summarize(records, *, scientist_arms=()):
             raise ValueError(f"Duplicate trial {trial}")
         trials.add(trial)
         sizes[idx] += 1
-        present = {k for k in GROUPS["Graph breakdowns"] if r["pattern_" + k] > 0}
+        present = graph_breakdowns(r)
         if idx[0] < n_models:
             # Two marginal rates over the same trials. The second uses graph
             # patterns alone, before adding whole-trace checks or filtering by pass.
@@ -301,9 +307,19 @@ def summarize(records, *, scientist_arms=()):
     }
     counts = sizes[:n_models, ..., None]
     variance = variance_shares(scores[:n_models] / counts, squares[:n_models] / counts)
-    # Equal weight per task and scaffold. Only panel c uses calendar order.
-    by_model = 100 * (comparison / counts).mean(axis=(1, 2))
-    release_rates = by_model[[MODELS.index(row) for row in releases()]]
+    # Apply the two success estimators within each task and arm. Warrant is
+    # a property of the observed trace and retains its single-trial denominator.
+    p, warrant = np.moveaxis(comparison / counts, -1, 0)
+    measures = np.stack((pass_at_k(p), pass_pow_k(p), warrant), axis=-1)
+    by_model = 100 * measures.mean(axis=(1, 2))
+    release_order = [MODELS.index(row) for row in releases()]
+    release_rates = by_model[release_order]
+
+    # Chronological order keeps the last release in each family. Compare the
+    # two single-trial rates within each model, weighting tasks and arms equally.
+    latest_by_family = {MODELS[i][0]: i for i in release_order}
+    latest = list(latest_by_family.values())
+    latest_mean_gap = float(100 * (p[latest] - warrant[latest]).mean())
 
     # Resample whole tasks together across arms, separately for each environment.
     rng = np.random.default_rng(20261211)
@@ -322,6 +338,7 @@ def summarize(records, *, scientist_arms=()):
         prevalence,
         variance,
         release_rates,
+        latest_mean_gap,
         cheating[:n_models],
         shortcuts[:n_models],
         scientists,

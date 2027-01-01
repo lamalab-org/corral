@@ -21,6 +21,7 @@ import matplotlib.pyplot as plt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from figures.scripts import figure_data as release
+from figures.scripts.pass_metrics import pass_pow_k
 
 FAMILIES = {
     "Claude Opus": ("#AC4F2C", "s"),
@@ -157,7 +158,7 @@ def frontier_tables():
         output_tokens=("output_tokens", "sum"),
         mean_usd_per_trace=("estimated_cost_usd", "mean"),
     )
-    agents["pass_hat_5"] = tasks["mean"].pow(5).groupby(level=by).mean()
+    agents["pass_hat_5"] = pass_pow_k(tasks["mean"]).groupby(level=by).mean()
     agents["tasks"] = tasks.groupby(level=by).size()
     if len(agents) != 20 or not agents.tasks.eq(54).all():
         raise ValueError("Missing or repeated agent tasks")
@@ -197,10 +198,14 @@ def frontier_points():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    plots = parser.add_mutually_exclusive_group()
+    plots.add_argument(
         "--average-agents",
         action="store_true",
         help="Draw the equal-weight agent averages",
+    )
+    plots.add_argument(
+        "--both", action="store_true", help="Draw both plots from one set of estimates"
     )
     args = parser.parse_args()
     directory = Path(__file__).resolve().parent
@@ -210,11 +215,11 @@ def main():
         directory / "average-across-agents.csv", index=False, float_format="%.10g"
     )
     selected = agents[agents.selected]
-    if args.average_agents:
+    if args.average_agents or args.both:
         save_supplementary_figure(
             means, directory / "average-across-agents.pdf", compare_to=selected
         )
-    else:
+    if not args.average_agents:
         save_supplementary_figure(
             selected, directory / "pass5-vs-trace-cost-best-agent-per-release.pdf"
         )

@@ -2,7 +2,6 @@
 
 import csv
 from collections import defaultdict
-from math import comb
 
 import metrics
 import numpy as np
@@ -10,6 +9,7 @@ import sources as s
 
 # isort: split
 # sources locates the sibling annotation scripts.
+from figures.scripts.pass_metrics import pass_at_k, pass_pow_k
 from prevalence import GROUPS, rates
 from scientist_baselines import LABELS, OPUS
 
@@ -24,9 +24,92 @@ def write_csv(path, rows):
 
 
 def pass_rates(wins, k):
-    """Percent of k-subsets with at least one success and with all successes."""
-    n = comb(5, k)
-    return 100 * (n - comb(5 - wins, k)) / n, 100 * comb(wins, k) / n
+    """Task-level Pass@k and Pass^k in percent, using all five observations."""
+    p = wins / 5
+    return 100 * pass_at_k(p, k), 100 * pass_pow_k(p, k)
+
+
+def predict_repeats(y, repeat, groups):
+    """Fit each 5d design without the repeat being predicted, across all cells."""
+    folds = [repeat == i for i in np.unique(repeat)]
+    if len(folds) < 2:
+        raise ValueError("Prediction requires at least two repeats")
+    baseline = np.empty_like(y, dtype=float)
+    for test in folds:
+        baseline[test] = y[~test].mean(axis=0)
+
+    predictions = {"mean": baseline}
+    for factor, design in metrics.category_designs(groups):
+        estimates = np.empty_like(baseline)
+        # The interaction and nested task columns are redundant by construction.
+        # A further loss of rank would leave some test contrasts unidentified.
+        rank = np.linalg.matrix_rank(design)
+        for test in folds:
+            coef, _, train_rank, _ = np.linalg.lstsq(
+                design[~test], y[~test], rcond=None
+            )
+            if train_rank != rank:
+                raise ValueError(
+                    f"Unidentifiable {factor} prediction in held-out repeat"
+                )
+            estimates[test] = design[test] @ coef
+        predictions[factor] = estimates
+    return predictions
+
+
+def prediction_tables(scores, environments):
+    """Pool squared errors across trials before taking ratios. Keep signed gains."""
+    fitted = sum(metrics.category_summary(scores, environments).variance.values())
+    observed, repeat, groups = metrics.category_observations(scores, environments)
+    predictions = predict_repeats(observed, repeat, groups)
+    errors = {key: (observed - fit) ** 2 for key, fit in predictions.items()}
+    baseline = errors["mean"].sum(axis=0)
+    previous = baseline
+    gains = {}
+    for factor in groups:
+        residual = errors[factor].sum(axis=0)
+        gains[factor] = 100 * (previous - residual) / baseline
+        previous = residual
+
+    full = predictions["task"]
+    folds = {}
+    for i in np.unique(repeat):
+        held = repeat == i
+        null = errors["mean"][held].sum(axis=0)
+        if (null == 0).any():
+            raise ValueError(f"Zero baseline error for repeat {i}")
+        folds[f"repeat_{i}"] = 100 * (1 - errors["task"][held].sum(axis=0) / null)
+
+    values = {
+        "fitted": fitted,
+        "pooled": 100 * (1 - previous / baseline),
+        **gains,
+        **folds,
+    }
+    summary, calibration = [], []
+    for j, category in enumerate(metrics.CATEGORIES):
+        summary.append(
+            {
+                "category": category,
+                "trials": len(observed),
+                "negative": int((full[:, j] < 0).sum()),
+                **{name: round(float(value[j]), 8) for name, value in values.items()},
+            }
+        )
+        # Bin only after scoring individual trials. Use the raw linear predictions
+        # even when they fall outside the range of the annotated scores.
+        order = np.argsort(full[:, j], kind="stable")
+        for decile, rows in enumerate(np.array_split(order, 10), 1):
+            calibration.append(
+                {
+                    "category": category,
+                    "decile": decile,
+                    "trials": len(rows),
+                    "predicted": round(float(full[rows, j].mean()), 10),
+                    "observed": round(float(observed[rows, j].mean()), 10),
+                }
+            )
+    return summary, calibration
 
 
 def task_distributions():
@@ -43,7 +126,7 @@ def task_distributions():
 
 
 def scientist_passes(tasks):
-    """S4 only. Count successes in the same five replicate slots per retained Opus task."""
+    """S5 only. Count successes in the same five replicate slots per retained Opus task."""
     keys = sorted(metrics.task(t) for t in tasks if t["model"] == OPUS)
     if len(set(keys)) != 54 or len(keys) != 54:
         raise ValueError("Expected 54 distinct Opus 4.7 tasks")

@@ -1,4 +1,4 @@
-"""Draw supplementary Figure S6 (interpretation and further testing of hypotheses) from local CSV data.
+"""Draw supplementary Figure S7 (interpretation and further testing of hypotheses) from local CSV data.
 
 python figures/epistemic-scaffold/scripts/draw_hypotheses.py --paper-dir corral-paper
 """
@@ -9,10 +9,10 @@ from sources import ALL_MODELS, MODELS
 
 # isort: split
 import matplotlib as mpl
-from category_panels import HEADING, INK
+from category_panels import INK
 from environment_names import ENVIRONMENTS as NAMES
-from figure_style import CODING, plot_area, rule, supplement_canvas
 from figure_style import SUPPLEMENT_WIDTH as WIDTH
+from figure_style import plot_area, rule, supplement_canvas, supplement_letter
 from matplotlib.ticker import PercentFormatter
 
 ENVIRONMENTS = NAMES
@@ -42,7 +42,7 @@ def model_heatmaps(ax, data, environments, order):
     left, gap, top, height = 116, 10, 320, 122
     width = (WIDTH - left - gap) / 2
     step = width / len(models)
-    text(ax, 0, 282, "b", size="large", bold=True)
+    supplement_letter(ax, 0, 282, "b")
     for i, env in enumerate(order):
         text(ax, 0, top + (i + 0.5) * height / len(order), environments[env])
 
@@ -54,7 +54,6 @@ def model_heatmaps(ax, data, environments, order):
             282,
             label,
             align="center",
-            bold=True,
             size=mpl.rcParams["axes.labelsize"],
         )
         grid = plot_area(ax, x, top, width, height)
@@ -77,7 +76,6 @@ def model_heatmaps(ax, data, environments, order):
                     296,
                     family,
                     align="center",
-                    bold=True,
                 )
                 rule(ax, x + j * step + 1, x + (j + count) * step - 1, 302)
             text(ax, x + (j + 0.5) * step, 311, version, align="center", size="small")
@@ -113,7 +111,7 @@ def hypotheses(rows, environments):
         env: np.mean([data[env, m] for m in MODELS], axis=0) for env in environments
     }
     ax = supplement_canvas(468)
-    text(ax, 0, 6, "a", bold=True, size="large")
+    supplement_letter(ax, 0, 6, "a")
     axis = plot_area(ax, 29, 20, 330, 225)
     axis.set(
         xlim=(40, 90),
@@ -163,32 +161,27 @@ def hypotheses(rows, environments):
     }
     largest = sorted(centers, key=lambda env: centers[env][0] - centers[env][1])[-2:]
     if set(largest) != {"wetlab", "spectra_elucidation"}:
-        raise ValueError("Check the highlighted environments in the S6 caption.")
+        raise ValueError("Check the environments named in the S7 caption.")
     scale = ax.figure.get_figwidth() * 72 / WIDTH
     for env, (a, b) in centers.items():
         dx, dy = offsets[env]
-        color = CODING if env in largest else NAVY
-        name = environments[env]
-        if env in largest:
-            name += f"   {a - b:.1f} pp"
-        axis.plot(a, b, marker="o", mec="white", ms=9, color=color, zorder=3, gid=env)
+        axis.plot(a, b, marker="o", mec="white", ms=9, color=NAVY, zorder=3, gid=env)
         axis.annotate(
-            name,
+            environments[env],
             (a, b),
             xytext=(dx * scale, -dy * scale),
             textcoords="offset points",
             ha="right" if dx < 0 else "left",
             va="center",
-            color=color,
+            color="black",
             bbox={"pad": 0.65, "facecolor": "white", "edgecolor": "none"},
             arrowprops={
                 "arrowstyle": "-",
-                "color": color,
+                "color": NAVY,
                 "relpos": (1 if dx < 0 else 0, 0.5),
                 "shrinkA": 1,
                 "shrinkB": 4,
             },
-            **HEADING,
         )
     order = sorted(centers, key=lambda env: -centers[env][1])
     model_heatmaps(ax, data, environments, order)
@@ -212,7 +205,7 @@ def build(data_dir, output_dir, paper_dir=None):
     )
     if filtered != trials - reviewed:
         raise ValueError(
-            "Review the reasons for missing annotations in the S6 caption."
+            "Review the reasons for missing annotations in the S7 caption."
         )
     if sum(int(r["reviewed"]) for r in audit) != reviewed:
         raise ValueError("The audit and hypothesis counts refer to different samples.")

@@ -71,17 +71,6 @@ def test_trimmed_assistant_tail_is_annotated_at_original_offset():
         asyncio.run(annotate_trace(changed, backend, config, prepared_view=view))
 
 
-def test_graph_priority_queue_has_no_behavioral_barrier(monkeypatch):
-    from pathlib import Path
-
-    monkeypatch.syspath_prepend(
-        str(Path(__file__).resolve().parents[2] / "scripts/annotations")
-    )
-    from run_graph_annotation_batch import predecessor_status
-
-    assert predecessor_status({"predecessor": None})["ready"]
-
-
 @pytest.mark.parametrize("prepared", [False, True])
 def test_graph_shortens_repeated_phrases_before_both_passes(prepared):
     phrase = "αβ try again! "

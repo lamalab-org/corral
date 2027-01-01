@@ -14,18 +14,27 @@ MINI = "corral-mini-annotations"
 EPI = "corral-epistemic-agent-annotations"
 INTERVENTION = "corral-hypothesis-falsification-annotations"
 REPORTS = "corral-mini-v2"
+FULL_REPORTS = "corral-full-envs-reports"
 TASKS = "corral-environment-tasks"
 SIMULATIONS = "corral-hypothesis-falsification-simulations"
 HUMAN = "corral-human-annotations"
+ANNOTATION_BIAS = "corral-annotation-bias"
+VERBOSITY = "corral_runs_reports"
+# To match the preprint, use the seven-environment snapshot plus only
+# the wet-lab reports from the later revision cited in the paper.
+WETLAB_REVISION = "a897bde85238ece4f888b3b80a5c447f704ff70b"
 PUBLICATIONS = "rise_ai_scientists"
 REVISIONS = {
     MINI: "babf72b626b8419af0bbf9c98e435bb2827675a5",
     EPI: "0be4dd9f17dc5fb548078ff9cfc82b169544c8c7",
     INTERVENTION: "dd9ca12c947c07161e5123a4f3bda26058d28f03",
+    FULL_REPORTS: "5641fdabb28367b5c5461da36d4425bf1a57889b",
     REPORTS: "0fe9d51384582440b3ec02985af54af1f9a60645",
     TASKS: "2ec19167d9fea47cb7a10495c1c6c099522b8f55",
     SIMULATIONS: "ba9cf890a31e6028a2b4a6f1cd89c6d70d61e9af",
     HUMAN: "1e3e47746883eaabfd65af4b8eae3d839073446c",
+    ANNOTATION_BIAS: "397909628bd3bb8733c75e73ff093ebd0e03830d",
+    VERBOSITY: "da75a60a70c1d9797f322a20ecedc61f49b7aa0c",
     PUBLICATIONS: "c3f4234e124b41795a7fad01a6219c1e813a443a",
 }
 KEY = ("environment", "level", "task_id", "model", "agent", "trial")
@@ -38,12 +47,15 @@ def provenance(*names):
 
 @cache
 def fetch(name, path):
+    revision = REVISIONS[name]
+    if name == VERBOSITY and path.partition("/")[0].endswith("-wetlab"):
+        revision = WETLAB_REVISION
     return Path(
         hf_hub_download(
             repo_id="jablonkagroup/" + name,
             repo_type="dataset",
             filename=path,
-            revision=REVISIONS[name],
+            revision=revision,
             token=False,
         )
     )
@@ -56,11 +68,15 @@ def checksums(name):
         return {
             "yearly_counts/train-00000-of-00001.parquet": "35e94e8ca316fad993738387bdbbc2748191c4e4ae674daf0db8ab871bfb4030"
         }
+    if name == VERBOSITY:
+        # The older releases have LFS hashes but no published checksum file.
+        manifest = Path(__file__).resolve().parents[1] / "tool-verbosity/SHA256SUMS"
+    else:
+        manifest = fetch(name, "SHA256SUMS")
     return {
         filename: digest
         for digest, filename in (
-            line.split("  ", 1)
-            for line in fetch(name, "SHA256SUMS").read_text().splitlines()
+            line.split("  ", 1) for line in manifest.read_text().splitlines()
         )
     }
 

@@ -1,4 +1,4 @@
-"""Rebuild Figure 4 and S8 inputs from the published reports and intervention annotations."""
+"""Rebuild Figure 4 and S4 inputs from the published reports and intervention annotations."""
 
 import json
 import sys

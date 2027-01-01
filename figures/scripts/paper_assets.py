@@ -19,6 +19,11 @@ DEFINITIONS = (
     "per_trace_checks",
 )
 EXTENDED = "environment-reasoning-vignettes-workflow-style"
+# These standalone cost plots are exported as PDFs only.
+COST_PLOTS = (
+    "pass5-vs-trace-cost-best-agent-per-release.pdf",
+    "average-across-agents.pdf",
+)
 # Paths without extensions. Figure 4 retains its historical filename in the paper.
 ARTWORK = {
     "overview/fig1-overview": "fig1-overview",
@@ -41,11 +46,18 @@ def manuscript_results(current, incoming):
         source[group] = incoming["source"][group]
     if entries != current["results"] or source != current["source"]:
         source.update(incoming["source"])
-    return {**current, "source": source, "results": entries}
+    incoming_tables = {t["id"] for t in incoming.get("tables", [])}
+    tables = [t for t in current.get("tables", []) if t["id"] not in incoming_tables]
+    return {
+        **current,
+        "source": source,
+        "results": entries,
+        "tables": tables + incoming.get("tables", []),
+    }
 
 
 def prepare(paper, stage):
-    """Validate the entire export in a temporary directory, including for --check."""
+    """Validate the entire export in a temporary directory, including for check_paper."""
     snapshot = stage / RESULTS
     original = json.loads((paper / RESULTS).read_text(encoding="utf-8"))
     data = manuscript_results(
@@ -54,14 +66,12 @@ def prepare(paper, stage):
     snapshot.write_text(
         json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
-    generator = HERE / "epistemic-scaffold/scripts/table_refusals.py"
-    subprocess.run([sys.executable, generator, "--paper-dir", stage], check=True)
     if (stage / REFUSALS).read_bytes() != (
         HERE / "epistemic-scaffold/scaffold_refusals.tex"
     ).read_bytes():
         raise ValueError("The paper and standalone refusal tables differ")
 
-    # The paper's own validator checks Figure 2, the eight appendix PDFs, scalar
+    # The paper's own validator checks Figure 2, the appendix PDFs, scalar
     # digests, table references and command collisions before any installation.
     for table in original.get("tables", []):
         path = Path(table["path"])
@@ -86,6 +96,11 @@ def prepare(paper, stage):
     for name in DEFINITIONS:
         path = Path("tables") / f"{name}.tex"
         shutil.copyfile(HERE / "epistemic-annotation" / path.name, stage / path)
+        assets.append(path)
+    for filename in COST_PLOTS:
+        path = Path("figures/cost-frontier") / filename
+        (stage / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(HERE / "cost-frontier" / filename, stage / path)
         assets.append(path)
     for src, dst in ARTWORK.items():
         for suffix in (".pdf", ".svg"):
@@ -122,5 +137,5 @@ def sync(paper, stage, *, check):
         updated.replace(dest)
         sys.stdout.write(f"Updated {dest}\n")
     sys.stdout.write(
-        "Verified Figures 1 to 5, Extended Data 1, Figures S1 to S8, Tables S1 to S7 and figure commands.\n"
+        "Verified Figures 1 to 5, both cost plots, Extended Data 1, Figures S1 to S13, Tables S1 to S7 and figure commands.\n"
     )

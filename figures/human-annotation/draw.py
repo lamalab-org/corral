@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 # isort: split
 from environment_names import ENVIRONMENTS as NAMES
 from figures.scripts import figure_data as release
+from figures.scripts.export_paper_results import count, percent, publish_figure
 from graph_rules import checked_graph
 from reports.human_annotation.analysis.compute_agreement import (
     ENVIRONMENTS as ENVIRONMENT_IDS,
@@ -40,7 +41,6 @@ from reports.human_annotation.analysis.compute_agreement import (
     check_pairs,
     summarize,
 )
-from scripts.export_paper_results import count, percent, publish_figure
 from vector_pdf import save_pdf
 
 HERE = Path(__file__).resolve().parent
@@ -56,7 +56,6 @@ WIDTH = GUIDE_LEFT + GUIDE_WIDTH + 12
 
 # Match the category panels without importing their dataset or model dependencies.
 INK, MUTED = "#192532", "#475e6d"
-HEADING = {"weight": "bold", "stretch": "expanded"}
 METRICS = (
     ("Node F1", "Node F1 (%)", "o", "#91b5b7"),
     ("Edge F1", "Edge F1 (%)", "^", "#458789"),
@@ -161,8 +160,8 @@ def agreement():
     return counts, scores, entries
 
 
-def label(ax, x, y, text, *, size=7.4, color=INK, ha="center", **kwargs):
-    ax.text(x, y, text, ha=ha, va="center", size=size, color=color, **kwargs)
+def label(ax, x, y, text, *, size=7.4, color=INK, ha="center"):
+    ax.text(x, y, text, ha=ha, va="center", size=size, color=color)
 
 
 def marker(ax, x, y, index):
@@ -234,8 +233,8 @@ def draw(counts, scores):
     for i, (name, n) in enumerate(counts.items()):
         overall = name == "Overall"
         y = total_y if overall else FIRST_ROW + STEP * i
-        label(ax, 3, y, name, ha="left", size=7.7, **HEADING)
-        label(ax, TRACES, y, str(n), **(HEADING if overall else {}))
+        label(ax, 3, y, name, ha="left", size=7.7)
+        label(ax, TRACES, y, str(n))
         score_row(ax, y, scores[name])
     for tick in TICKS:
         label(ax, score_x(tick), total_y + 15, f"{tick}%", size=6.8, color=MUTED)
@@ -261,9 +260,8 @@ if __name__ == "__main__":
             },
         )
         lines = (line.rstrip() for line in svg.getvalue().splitlines())
-        (args.output_dir / "agreement.svg").write_text(
-            "\n".join(lines) + "\n", encoding="utf-8"
-        )
+        svg_path = args.output_dir / "agreement.svg"
+        svg_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         pdf = args.output_dir / "human_agreement.pdf"
         save_pdf(
             fig,
@@ -274,15 +272,16 @@ if __name__ == "__main__":
             },
         )
         plt.close(fig)
-    if args.paper_dir is not None:
-        publish_figure(
-            args.paper_dir,
-            NAMESPACE,
-            __file__,
-            entries,
-            pdf,
-            source={
-                "analysis": "reports/human_annotation/analysis/compute_agreement.py",
-                "datasets": release.provenance(release.HUMAN, release.REPORTS),
-            },
-        )
+    publish_figure(
+        args.paper_dir,
+        NAMESPACE,
+        __file__,
+        entries,
+        pdf,
+        svg_path,
+        source={
+            "analysis": "reports/human_annotation/analysis/compute_agreement.py",
+            "datasets": release.provenance(release.HUMAN, release.REPORTS),
+        },
+        snapshot=args.output_dir / f"{NAMESPACE}.json",
+    )

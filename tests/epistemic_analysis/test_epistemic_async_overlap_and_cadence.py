@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 from unittest.mock import AsyncMock
 
 from tests.agents.test_epistemic_agent import report, response
@@ -230,15 +229,3 @@ def test_worker_snapshot_strips_heavy_epistemic_report_blobs():
     assert "graph" not in trimmed_report
     # Original controller message remains untouched!
     assert "graph" in original[1]["metadata"]["epistemic_report"]
-
-
-def test_shared_prefix_length_from_ids(monkeypatch):
-    monkeypatch.syspath_prepend(
-        str(Path(__file__).resolve().parents[2] / "scripts/annotations")
-    )
-    from decision_hf_backend import shared_prefix_length_from_ids
-
-    prefix_ids = list(range(100))
-    full_ids = [*prefix_ids, 999, 998]
-    assert shared_prefix_length_from_ids(prefix_ids, full_ids) == 92
-    assert shared_prefix_length_from_ids([1, 2, 3], [1, 2, 3, 4]) == 0

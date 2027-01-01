@@ -21,7 +21,6 @@ from environment_names import ENVIRONMENTS
 from figure_style import (
     FIG,
     GRID,
-    HEADING_SIZE,
     RELEASE_FORMAT,
     RELEASE_TICKS,
     SUCCESS,
@@ -37,38 +36,27 @@ from workflow import workflow
 
 
 def release_comparison(fig, data, titles):
-    """Fit each trial rate against elapsed time, weighting releases equally."""
+    """Compare Pass@5 with the trace-level warrant rate."""
+    # Keep the middle column (Pass⁵) in the numerical export only.
     series = (
-        ("Pass@1", SUCCESS, "o", "-"),
-        ("Warranted reasoning", "#a44624", "s", (0, (3, 1.65))),
+        (0, "Pass@5", SUCCESS, "o", "-"),
+        (2, "Warrant", "#a44624", "s", (0, (3, 1.65))),
     )
-    # Each pair of points shares one model label. Only labels move, never dates.
-    label_offsets = {
-        "gpt-5-2025-08-07": (4, 7, "center"),
-        "kimi-k2-0905": (5, -1, "left"),
-        "claude-opus-4-5-20251101": (0, 5, "center"),
-        "kimi-k2.5": (0, 6, "center"),
-        "claude-opus-4-7": (0, 7, "right"),
-        "gpt-5.6-sol": (1, 5, "right"),
-        "claude-opus-5-5": (-4, 1, "right"),
-        "gpt-6.1-sol": (3, 5, "right"),
-        "kimi-k3.1-pro": (-4, -8, "right"),
-    }
     models = releases()
     released = release_dates()
     dates = [released[model] for _, _, model, _ in models]
     x = mdates.date2num(dates)
     years = (x - x[0]) / 365.25
-    slopes, intercepts = np.polyfit(years, data.release_rates, 1)
+    slopes, intercepts = data.release_trends
     ax = axes(fig, 346, 201, 168, 141, "panel-c")
     ax.set(
         xlim=(
             mdates.date2num(RELEASE_TICKS[0]) - 20,
             mdates.date2num(RELEASE_TICKS[-1]) + 25,
         ),
-        ylim=(0, 80),
-        yticks=range(0, 81, 20),
-        ylabel="Trials (%)",
+        ylim=(0, 100),
+        yticks=range(0, 101, 25),
+        ylabel="Rate (%)",
         xlabel="Model release date",
     )
     ax.set_xticks(mdates.date2num(RELEASE_TICKS))
@@ -78,16 +66,16 @@ def release_comparison(fig, data, titles):
     ax.spines["bottom"].set_position(("outward", 4))
     ax.grid(axis="y", color=GRID, linewidth=0.4)
     handles = []
-    for k, (name, color, marker, style) in enumerate(series):
+    for k, name, color, marker, style in series:
         symbol = {
             "marker": marker,
             "color": color,
-            "ms": 3.55,
+            "ms": 3.05,
+            "mfc": color,
             "mec": "white",
             "mew": 0.45,
         }
-        label = f"{name}\n{slopes[k]:+.1f} pp/year"
-        handles.append(Line2D([], [], **symbol, lw=1.2, ls=style, label=label))
+        handles.append(Line2D([], [], **symbol, ls="none", label=name))
         trend_id = f"panel-c-line-{k + 1}"
         ax.plot(
             x[[0, -1]],
@@ -107,26 +95,13 @@ def release_comparison(fig, data, titles):
             titles[gid] = (
                 f"{family} {version}, {dates[i].isoformat()}, {name} {rate:.1f}%"
             )
-    for i, (family, version, model, _) in enumerate(models):
-        dx, dy, align = label_offsets[model]
-        ax.annotate(
-            f"{family.removeprefix('Claude ')} {version}",
-            (x[i], data.release_rates[i, 0]),
-            xytext=(dx, dy),
-            textcoords="offset points",
-            color="black",
-            ha=align,
-            va="bottom",
-            zorder=5,
-        )
     ax.legend(
         handles=handles,
-        ncols=2,
+        ncols=len(handles),
         loc="center",
-        bbox_to_anchor=(0.45, 1.148),
-        handlelength=1.9,
-        columnspacing=2,
-        labelspacing=0.5,
+        bbox_to_anchor=(0.5, 1.148),
+        handlelength=0.8,
+        columnspacing=1.6,
         borderpad=0,
         handletextpad=0.45,
     )
@@ -150,9 +125,6 @@ def profile(fig, estimates, panel, left, ylabel, ticks):
             transform=ax.transAxes,
             ha="center",
             va="bottom",
-            size=HEADING_SIZE,
-            weight="bold",
-            stretch="expanded",
         )
         if i == 0:
             ax.set_ylabel(ylabel)
@@ -295,10 +267,11 @@ def draw(data):
         f"{coverage} AI Scientist and Denario use Claude Opus 4.7. "
         "In b, d and e the yellow diamond marks AI Scientist and the purple plus marks Denario. "
         "Panel b shows average indicator rates for each category. Model points average the two original scaffolds equally. "
-        "Panel c compares Pass@1 with a proxy for warranted reasoning, the percentage of annotated traces "
+        "In panel c, circles show Pass@5 (at least one success in five attempts). "
+        "Squares show a proxy for warranted reasoning, the percentage of annotated traces "
         "with none of the ten annotated reasoning breakdowns. Tasks and both original scaffolds receive equal weight. "
-        "Points show the observed rates. Each line is a separate least-squares fit against release date, "
-        "with equal weight per model. The slopes are in percentage points per year. "
+        "Each line is a separate least-squares fit against release date, "
+        "with equal weight per model. "
         f"Panel e uses six {ENVIRONMENTS['inference_opt']} tasks per scaffold."
     )
     return fig, description, titles

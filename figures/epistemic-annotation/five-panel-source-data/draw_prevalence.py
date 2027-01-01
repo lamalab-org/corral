@@ -15,13 +15,14 @@ mpl.use("Agg")
 
 import matplotlib.pyplot as plt
 from aggregate import MODELS, TRIALS_PER_ARM, annotation_sources
-from category_panels import HEADING, INK
+from category_panels import INK
 from figure_style import (
     CODING,
     REACT,
     plot_area,
     rule,
     supplement_canvas,
+    supplement_letter,
 )
 from figure_style import (
     SUPPLEMENT_WIDTH as WIDTH,
@@ -37,7 +38,7 @@ from scientist_baselines import COLORS, LABELS, OPUS, matched_mini
 from vector_pdf import save_pdf
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from scripts.export_paper_results import count, publish_figure
+from figures.scripts.export_paper_results import count, publish_figure
 
 NAME = "epistemic_prevalence_by_model"
 SCAFFOLDS = {
@@ -54,16 +55,14 @@ BAR_WIDTH = (WIDTH - LEFT) / 7 - 9.5
 RARE = {"check_cheating_consideration", "check_cheating_attempt"}
 
 
-def text(ax, x, y, value, *, size=None, colour=INK, align="left", bold=False):
+def text(ax, x, y, value, *, colour=INK, align="left"):
     return ax.text(
         x,
         y,
         value,
         color=colour,
-        size=size,
         ha=align,
         va="center",
-        **(HEADING if bold else {}),
     )
 
 
@@ -157,7 +156,7 @@ def strip(ax, data, measures, y, limit, last, tips):
         text(
             ax, 1, bottom + 6, "Prevalence (%)", colour=mpl.rcParams["axes.labelcolor"]
         )
-    text(ax, 1, head_y, "Model", colour=TEXT, bold=True)
+    text(ax, 1, head_y, "Model", colour=TEXT)
     cursor = top
     for i, model in enumerate(MODELS):
         height = ROW * (2 if model[2] == OPUS else 1)
@@ -190,7 +189,7 @@ def draw(data):
     for letter, fields, ncols, limit in zip(
         "abc", GROUPS.values(), (7, 5, 7), (100, 100, 60), strict=True
     ):
-        text(ax, 1, y + 4.8, letter, size="large", bold=True)
+        supplement_letter(ax, 1, y + 4.8, letter)
         rule(ax, 0, WIDTH, y + 11)
         y += 12.5
         items = list(fields.items())
@@ -250,40 +249,38 @@ if __name__ == "__main__":
     with mpl.rc_context():
         fig, tips = draw(data)
         export(fig, tips, stem)
-    if args.paper_dir is not None:
-        # Match the environment table, which includes both scientist arms.
-        rows = [r for group in subsets.values() for r in group]
+    # Match the environment table, which includes both scientist arms.
+    rows = [r for group in subsets.values() for r in group]
 
-        def validation_rate(env):
-            return rates([r for r in rows if r["environment"] == env])[
-                "check_insufficient_validation"
-            ].percent
+    def validation_rate(env):
+        return rates([r for r in rows if r["environment"] == env])[
+            "check_insufficient_validation"
+        ].percent
 
-        ratio = float(
-            validation_rate("corral_md") / validation_rate("resistor_network")
-        )
-        tasks = {(r["environment"], r["level"], r["task_id"]) for r in rows}
-        namespace = "epistemic_annotation"
-        entries = [
-            count(namespace, "MiniComparisonTasks", len(tasks)),
-            count(namespace, "MiniTracesPerBar", len(next(iter(subsets.values())))),
-            count(namespace, "MiniComparedModels", len(MODELS)),
-            count(namespace, "MiniHigherValidationOmissionsReAct", higher_react),
-            count(namespace, "MiniChecks", len(GROUPS["Per-trace checks"])),
-            {
-                "id": f"{namespace}.MiniValidationRatio",
-                "command": "MiniValidationRatio",
-                "value": ratio,
-                "formatted": f"{ratio:.0f}",
-                "unit": "ratio",
-            },
-        ]
-        publish_figure(
-            args.paper_dir,
-            namespace,
-            __file__,
-            entries,
-            stem.with_suffix(".pdf"),
-            stem.with_suffix(".svg"),
-            source=annotation_sources(),
-        )
+    ratio = float(validation_rate("corral_md") / validation_rate("resistor_network"))
+    tasks = {(r["environment"], r["level"], r["task_id"]) for r in rows}
+    namespace = "epistemic_annotation"
+    entries = [
+        count(namespace, "MiniComparisonTasks", len(tasks)),
+        count(namespace, "MiniTracesPerBar", len(next(iter(subsets.values())))),
+        count(namespace, "MiniComparedModels", len(MODELS)),
+        count(namespace, "MiniHigherValidationOmissionsReAct", higher_react),
+        count(namespace, "MiniChecks", len(GROUPS["Per-trace checks"])),
+        {
+            "id": f"{namespace}.MiniValidationRatio",
+            "command": "MiniValidationRatio",
+            "value": ratio,
+            "formatted": f"{ratio:.0f}",
+            "unit": "ratio",
+        },
+    ]
+    publish_figure(
+        args.paper_dir,
+        namespace,
+        __file__,
+        entries,
+        stem.with_suffix(".pdf"),
+        stem.with_suffix(".svg"),
+        source=annotation_sources(),
+        snapshot=args.output_dir / f"{namespace}.json",
+    )

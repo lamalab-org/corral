@@ -76,7 +76,7 @@ jobs:
       - name: Install root project
         run: uv sync --all-extras --dev
 
-      # Samplemath has no task-test job; its runtime tests run in the root suite.
+      # Samplemath has no task-test job, so exercise it in the shared task checks.
       - name: Install samplemath and check environment import
         run: |
           uv pip install -e ./tasks/samplemath
@@ -84,8 +84,14 @@ jobs:
         env:
           CORRAL_WORK_DIR: ${{ runner.temp }}/corral-env-check
 
-      - name: Run root project tests
+      - name: Test the Corral package
         run: uv run pytest tests
+
+      - name: Test scripts, reports and figures
+        run: uv run pytest scripts/tests scripts/annotations/tests reports/tests figures/tests
+
+      - name: Check shared task contracts
+        run: uv run pytest tasks/tests
 
   # Discover and test all tasks
   discover-tasks:
@@ -169,7 +175,7 @@ jobs:
         working-directory: ./tasks/${{ matrix.task }}
 
       - name: Check task runtime API
-        run: uv run python -m pytest ../../tests/task_contracts -q --rootdir=../..
+        run: uv run python -m pytest ../tests -q --rootdir=../..
         env:
           CORRAL_TEST_ENVIRONMENT: ${{ matrix.task }}
         working-directory: ./tasks/${{ matrix.task }}
@@ -223,7 +229,7 @@ jobs:
         working-directory: ./tasks/wetlab
 
       - name: Check wetlab runtime API
-        run: conda run --no-capture-output -n wetlab python -m pytest ../../tests/task_contracts -q --rootdir=../..
+        run: conda run --no-capture-output -n wetlab python -m pytest ../tests -q --rootdir=../..
         env:
           CORRAL_TEST_ENVIRONMENT: wetlab
         working-directory: ./tasks/wetlab
