@@ -11,7 +11,7 @@ import scientist_baselines as scientists
 from figure_style import GRID, INK, NEUTRAL_FILL, axes, figure, letter, scaffold_symbol
 from matplotlib.lines import Line2D
 
-LABELS = {"react": "ReAct", "native": "Native", "epistemic": "Epistemic"}
+LABELS = {"react": "ReAct", "native": "Native", "epistemic": "REINS"}
 
 
 OPUS_ROW = list(MODELS).index(scientists.OPUS)
@@ -161,7 +161,7 @@ def performance_panel(fig, performance, extra, titles):
             gid = f"panel-c-interval-{i}-{j}"
             bar.lines[2][0].set_gid(gid)
             titles[gid] = (
-                f"{name}, Epistemic minus {arm}, mean Pass⁵ difference "
+                f"{name}, {LABELS['epistemic']} minus {arm}, mean Pass⁵ difference "
                 f"{signed(rate)} ± {hi - rate:.1f} pp (1 bootstrap SE)"
             )
 

@@ -166,7 +166,7 @@ def agent(fig):
     ]:
         arrow(ax, left, right, y)
     label(ax, 550, 33, "No issue", color=TEAL)
-    label(ax, 56.5, 63, "Epistemic agent")
+    label(ax, 56.5, 63, "REINS agent")
     for x, text in [
         (151, "Hypotheses"),
         (233, "Tool calls"),

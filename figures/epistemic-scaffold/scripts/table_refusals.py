@@ -23,7 +23,7 @@ AGENTS = {
     "claude-code": "Claude Code",
     "codex": "Codex",
     "openhands": "OpenHands",
-    "epistemic": "Epistemic",
+    "epistemic": "REINS",
     "ai-scientist": "AI Scientist",
     "denario": "Denario",
 }

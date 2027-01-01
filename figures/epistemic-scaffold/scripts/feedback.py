@@ -6,7 +6,7 @@ See figures/README.md for the pinned Hugging Face releases and replay inputs.
 Use --pdf to also save a PDF of all seven panels and --output-dir to select the destination.
 
 Panel c computes Pass⁵ as (successes / 5) ** 5 for each task and scaffold.
-It averages 100 times the paired difference (Epistemic minus baseline) over
+It averages 100 times the paired difference (REINS minus baseline) over
 the matched tasks for each model. For Opus 5.5 only, a recorded refusal in
 any of the three scaffolds removes that task from both comparisons.
 The excluded tasks and their refusal counts are in data/agent_refusal_exclusions.csv.
@@ -214,7 +214,7 @@ def evidence_panel(fig, panels, extra, titles):
                 if j < 2:
                     delta, a, c = (draw.signed(v[i, j]) for v in cmp.gaps)
                     titles[gid] += (
-                        f" Epistemic minus {label_arm} {delta} pp, paired 95% interval {a} to {c} pp."
+                        f" {draw.LABELS['epistemic']} minus {label_arm} {delta} pp, paired 95% interval {a} to {c} pp."
                     )
                 bar = ax.errorbar(
                     rate,
@@ -353,7 +353,7 @@ def save(fig, titles, output_dir=None):
         "Scaffold performance, variance in reasoning errors, hypothesis evaluation and testing depth",
         "AI Scientist and Denario appear exclusively on the Claude Opus 4.7 row of c and e. "
         "Panel c compares the probability of five successes in five independent attempts (Pass⁵). "
-        "Each point averages task-level differences between the epistemic agent and a baseline. "
+        "Each point averages task-level differences between REINS and a baseline. "
         "Error bars denote ±1 standard error estimated from "
         f"{PERFORMANCE_SAMPLES:,} paired bootstrap resamples of tasks, stratified by environment "
         "and difficulty level. The overall mean weights each model equally. "

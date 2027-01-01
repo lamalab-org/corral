@@ -49,7 +49,7 @@ def contrasts(stats):
         ax,
         302,
         5,
-        "Epistemic difference (percentage points)",
+        f"{draw.LABELS['epistemic']} minus baseline (percentage points)",
         align="center",
     )
     text(ax, 169, 5, "Traces (%)", align="center")
