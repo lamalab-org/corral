@@ -3,7 +3,7 @@
 import csv
 import hashlib
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from math import fsum
 from statistics import mean
 
@@ -26,6 +26,7 @@ from draw_by_agent import HERE as FALSIFICATION
 from draw_by_agent import interval
 from figures.performance import performance_mini_v2 as figure2
 from plot_pass5_vs_trace_cost_by_release import frontier_points
+from replay_ai_scientist import unresolved_spectra_checks
 
 # TeX control words cannot contain digits, dots or hyphens.
 MODELS = {
@@ -552,10 +553,24 @@ def annotation_results():
     yield count(ns, "AnnotationTasks", len({scientists.slot(r)[:3] for r in rows}))
     yield count(ns, "AnnotationEnvironments", len({r["environment"] for r in rows}))
 
+    # The Discussion covers every annotated Mini trial, including both research agents.
+    successful = [r for r in rows if r["success"]]
+    with_breakdown = sum(bool(aggregate.graph_breakdowns(r)) for r in successful)
+    yield count(ns, "AnnotationSuccesses", len(successful))
+    yield count(ns, "AnnotationSuccessesWithBreakdown", with_breakdown)
+    yield percent(
+        ns,
+        "BreakdownGivenSuccessOverall",
+        with_breakdown / len(successful),
+        description=(
+            "Share of successful Mini trials with at least one of the ten reasoning "
+            "breakdowns, pooled across all models, scaffolds and environments."
+        ),
+    )
+
     measures = ("PassAtFive", "PassAllFive", "Warrant")
-    for (_, _, model, native), rates in zip(
-        aggregate.releases(), data.release_rates, strict=True
-    ):
+    releases = aggregate.releases()
+    for (_, _, model, native), rates in zip(releases, data.release_rates, strict=True):
         for measure, rate in zip(measures, rates, strict=True):
             yield percent(ns, f"Annotation{measure}{MODELS[model]}", rate / 100)
         # S13 conditions on success in the same trial, pooling the two
@@ -576,16 +591,37 @@ def annotation_results():
                 f"for {model}, {flagged} had at least one graph breakdown."
             ),
         )
-    gap = data.latest_mean_misalignment_gap
+    for label, gap in (
+        ("Earliest", data.earliest_mean_misalignment_gap),
+        ("Latest", data.latest_mean_misalignment_gap),
+    ):
+        item = count(
+            ns,
+            f"{label}MeanMisalignmentGap",
+            gap,
+            POINTS,
+            f"Mean single-trial success rate minus warrant rate for the {label.lower()} release "
+            "of each model family, weighting families, ReAct and native coding equally.",
+        )
+        item.update(precision=0, formatted=f"{gap:.0f}")
+        yield item
+
+    # Keep the model in the command names so a change in rank flags stale prose.
+    gaps = data.single_trial_rates - data.release_rates[:, measures.index("Warrant")]
+    peak = gaps.argmax()
+    model = releases[peak][2]
+    yield percent(
+        ns, f"AnnotationSingleTrial{MODELS[model]}", data.single_trial_rates[peak] / 100
+    )
     item = count(
         ns,
-        "LatestMeanMisalignmentGap",
-        gap,
+        f"MaxMisalignmentGap{MODELS[model]}",
+        float(gaps[peak]),
         POINTS,
-        "Mean single-trial success rate minus warrant rate for the latest release "
-        "of each model family, weighting families, ReAct and native coding equally.",
+        "Largest within-model difference between single-trial success and warrant "
+        f"across all nine models ({model}), weighting ReAct and native coding equally.",
     )
-    item.update(precision=0, formatted=f"{gap:.0f}")
+    item.update(precision=1, formatted=f"{gaps[peak]:.1f}")
     yield item
 
     slopes, _ = data.release_trends
@@ -726,6 +762,47 @@ def falsification_results():
     }
     for field, label in fields.items():
         yield count(ns, "EvidenceTotal" + label, sum(int(r[field]) for r in rows))
+
+    # A compatible alternative and an incomplete comparison have different meanings.
+    successes = [r for r in figure4.read("trials.csv") if r["passed"] == "1"]
+    correct = Counter((r["environment"], r["evidence"]) for r in successes)
+    total = sum(correct.values())
+    ambiguous = correct["WetLab", "ambiguous"]
+    unresolved = correct["Spectra", "unresolved"]
+    without_unique = ambiguous + unresolved
+    if total != sum(int(r["eligible"]) - int(r["failed_total"]) for r in rows):
+        raise ValueError("Correct submissions disagree with the replay summary")
+    if total - without_unique != sum(int(r["passed_resolved"]) for r in rows):
+        raise ValueError(
+            "Check the breakdown of correct answers without a unique match"
+        )
+    yield count(ns, "EvidenceTotalCorrect", total)
+    yield count(ns, "EvidenceWetLabCorrectAmbiguous", ambiguous)
+    yield count(ns, "EvidenceSpectraCorrectUnresolved", unresolved)
+    yield count(ns, "EvidenceCorrectWithoutUniqueMatch", without_unique)
+    yield percent(ns, "EvidenceCorrectWithoutUniqueMatchRate", without_unique / total)
+
+    checks = unresolved_spectra_checks()
+    if checks.keys() != {
+        r["execution_id"]
+        for r in successes
+        if r["environment"] == "Spectra" and r["evidence"] == "unresolved"
+    }:
+        raise ValueError("Spectroscopy checks disagree with the Figure 4 cohort")
+    single = [c for c in checks.values() if c["unresolved"] == 1]
+    multiple = [c for c in checks.values() if c["unresolved"] > 1]
+    for label, n in (
+        ("SubmittedMatch", sum(c["submitted_match"] for c in checks.values())),
+        ("PairedMismatch", sum(c["paired"] for c in checks.values())),
+        ("Single", len(single)),
+        ("SingleRequested", sum(c["requested"] for c in single)),
+        ("Multiple", len(multiple)),
+        ("MultipleRequested", sum(c["requested"] > 0 for c in multiple)),
+        ("MultipleFailed", sum(c["no_prediction"] > 0 for c in multiple)),
+        ("MultipleExcluded", sum(c["excluded"] > 0 for c in multiple)),
+    ):
+        yield count(ns, "SpectraUnresolved" + label, n)
+
     for row in rows:
         prefix = "Evidence" + row["environment"]
         median = float(row["median_later"])

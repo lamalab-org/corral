@@ -1,6 +1,6 @@
 # Epistemic annotation figure data
 
-Figure 3, Figure S2 and the environment table use the current Mini release. All 20 model and scaffold combinations cover the same 54 tasks across nine environments, with five attempts per task. The crossed model comparisons use the 18 ReAct and native coding combinations. AI Scientist and Denario use Claude Opus 4.7. The environment table pools all 600 traces per environment. Panel 3e covers the six Inference-Time Optimization tasks.
+Figure 3, Figure S4 and the environment table use the current Mini release. All 20 model and scaffold combinations cover the same 54 tasks across nine environments, with five attempts per task. The crossed model comparisons use the 18 ReAct and native coding combinations. AI Scientist and Denario use Claude Opus 4.7. The environment table pools all 600 traces per environment. Panel 3e covers the six Inference-Time Optimization tasks.
 
 See the [figure build instructions](../../README.md) for the pinned datasets and selection rules. The plots read the releases directly. The two CSVs are inspection copies. `scientist_indicators.csv` contains the 540 AI Scientist and Denario attempts. `retrosynthesis_indicators.csv` contains the 540 ReAct and native coding attempts on Retrosynthetic Planning.
 

@@ -4,7 +4,9 @@ The Figure 4 refresh also verifies the candidate comparisons for all other agent
 Run this entry point to regenerate only data/ai_scientist_trials.csv.
 """
 
+import ast
 import csv
+import json
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -95,6 +97,102 @@ def replay():
                 if first != trial["first_challenge"]:
                     raise ValueError(f"Challenge time mismatch for {eid}")
     return list(trials.values())
+
+
+def simulation_checks(calls, submitted, alternatives, measured):
+    """Compare same-trial NMR returns, keeping failed requests distinct from evidence."""
+    from rdkit import Chem
+
+    requested = set()
+    matches, conflicts = defaultdict(set), defaultdict(set)
+    for call in calls:
+        if call["tool_name"] != "simulate_spectra":
+            continue
+        mol = Chem.MolFromSmiles(call["arguments"]["smiles"])
+        if mol is None:
+            continue
+        structure = Chem.MolToSmiles(mol, isomericSmiles=False)
+        requested.add(structure)
+        if call["status"] != "completed":
+            continue
+        # The reports store Python dictionary literals, including per-mode failures.
+        try:
+            result = ast.literal_eval(call["result"])
+        except (ValueError, SyntaxError):
+            continue
+        if not isinstance(result, dict):
+            continue
+        for mode, value in measured.items():
+            prediction = result.get(mode)
+            if isinstance(prediction, str) and prediction.startswith("Deltas"):
+                (matches if prediction == value else conflicts)[structure].add(mode)
+
+    matched = matches.get(submitted, set()) if submitted not in conflicts else set()
+    excluded = {
+        s for s, modes in conflicts.items() if s != submitted and modes & matched
+    }
+    return {
+        "unresolved": len(alternatives),
+        "submitted_match": bool(matched),
+        "paired": bool(excluded),
+        "requested": len(alternatives & requested),
+        "no_prediction": len(
+            (alternatives & requested) - matches.keys() - conflicts.keys()
+        ),
+        "excluded": len(alternatives & excluded),
+    }
+
+
+def unresolved_spectra_checks():
+    """Link the fixed replay panel to actual requests, including all scaffolds."""
+    trials = {
+        t["execution_id"]: t
+        for t in release.evidence()
+        if t["environment"] == "spectra_elucidation"
+        and t["eligible"]
+        and t["success"]
+        and t["evidence"] == "unresolved"
+    }
+    structures = {
+        (r["task_id"], r["candidate"]): r["smiles"] for r in rows("spectra_candidates")
+    }
+    alternatives = defaultdict(set)
+    for r in rows("spectra_replay"):
+        eid = r["execution_id"]
+        if eid in trials and r["first_difference"] == -1:
+            alternatives[eid].add(structures[r["task_id"], r["candidate"]])
+    measured = defaultdict(dict)
+    keys = {"h": "h_nmr", "c": "c13_nmr"}
+    for r in rows("observations"):
+        eid = r["execution_id"]
+        if eid in trials and r["mode"] in keys:
+            key = keys[r["mode"]]
+            if measured[eid].setdefault(key, r["observed"]) != r["observed"]:
+                raise ValueError(f"Inconsistent sample NMR measurements for {eid}")
+
+    checks = {}
+    for study in ("mini", "epistemic"):
+        for row in release.report_rows(
+            "traces",
+            "execution_id",
+            "tool_calls_json",
+            part=study + "-spectra_elucidation",
+        ):
+            eid = row["execution_id"]
+            if eid not in trials:
+                continue
+            trial = trials[eid]
+            if eid in checks or not alternatives[eid] or not measured[eid]:
+                raise ValueError(f"Invalid unresolved spectroscopy trial {eid}")
+            checks[eid] = simulation_checks(
+                json.loads(row["tool_calls_json"]),
+                structures[trial["task_id"], trial["submitted_candidate"]],
+                alternatives[eid],
+                measured[eid],
+            )
+    if checks.keys() != trials.keys():
+        raise ValueError("Missing spectroscopy traces")
+    return checks
 
 
 def write_scientists(trials):

@@ -1,4 +1,4 @@
-"""Replay the released Mini v2 choices, then evaluate the fixed IDs on a common scale."""
+"""Replay the released Corral Mini choices, then evaluate the fixed IDs on a common scale."""
 
 import json
 import sys
@@ -161,7 +161,9 @@ def compare():
         ids = stratum.tasks[chosen].tolist()
         declared = manifest["tasks_by_environment"][env][f"level_{level}"]
         if ids != declared or not group.in_mini_v2.equals(group.task_id.isin(ids)):
-            raise ValueError(f"Mini v2 mismatch for {env}/{level}: {ids} vs {declared}")
+            raise ValueError(
+                f"Corral Mini mismatch for {env}/{level}: {ids} vs {declared}"
+            )
         selected.update((env, str(level), task) for task in ids)
 
         combos, rho, cost, *_ = candidate_metrics(stratum, k, agents)

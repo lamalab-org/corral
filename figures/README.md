@@ -39,20 +39,20 @@ The installer preserves the historical `fig5-evidence` filename for Figure 4. Se
 | Item | Entry point under `figures/` | Inputs |
 | --- | --- | --- |
 | Figure 1 | [scripts/render_artwork.py](scripts/render_artwork.py) | [Overview SVG](overview/fig1-overview.svg) |
-| Figure 2 | [Performance figure](performance/performance_mini_v2.py) | Corral Mini v2 trials, task scores and release dates, checked against the Mini task definitions |
+| Figure 2 | [Performance figure](performance/performance_mini_v2.py) | Corral Mini trials, task scores and release dates, checked against the Mini task definitions |
 | Figure 3 | `epistemic-annotation/five-panel-source-data/draw.py` | Mini reports, annotations and the authored workflow SVG |
-| Figure 4 and S4 | `hypothesis-falsification/scripts/refresh.py`, then `figure4.py` and `draw_by_agent.py` | Falsification annotations and simulations |
+| Figures 4 and S6 | `hypothesis-falsification/scripts/refresh.py`, then `figure4.py` and `draw_by_agent.py` | Falsification annotations and simulations |
 | Figure 5 | `epistemic-scaffold/scripts/feedback.py --pdf` | Matched Mini and REINS trials, annotations and replay comparisons |
 | Extended Data Figure 1 | [scripts/render_artwork.py](scripts/render_artwork.py) | [Environment vignettes SVG](extended-data-1/environment-reasoning-vignettes-workflow-style.svg) |
 | Figure S1 | `openalex/draw_publications.py` | Annual publication counts |
-| Figure S2 and Table S6 | `epistemic-annotation/five-panel-source-data/draw_prevalence.py` and `table_prevalence.py` | Mini annotations by arm and environment |
-| Figure S3 | `human-annotation/draw.py` | Human consensus and paired automated annotations |
-| Figures S5 to S9 | `epistemic-scaffold/scripts/agent_appendix.py` | Regenerate task, graph, feedback and held-out prediction CSVs before plotting |
-| Figures S10 and S11 | [mini-selection/draw.py](mini-selection/draw.py) | Replay the Mini v2 selection from the full reports, then compare costs, scores and ranks against the eligible pool |
+| Figures S2 and S3 | [mini-selection/draw.py](mini-selection/draw.py) | Replay the Corral Mini selection from the full reports, then compare costs, scores and ranks against the eligible pool |
+| Figure S4 and Table S6 | `epistemic-annotation/five-panel-source-data/draw_prevalence.py` and `table_prevalence.py` | Mini annotations by arm and environment |
+| Figure S5 | `human-annotation/draw.py` | Human consensus and paired automated annotations |
+| Figures S7 to S11 | `epistemic-scaffold/scripts/agent_appendix.py` | Regenerate task, graph, feedback and held-out prediction CSVs before plotting |
 | Figure S12 | [reviewer-family/draw.py](reviewer-family/draw.py) | Circuit Inference audit counts from Corral Annotation Bias |
 | Figure S13 | [tool-verbosity/draw.py](tool-verbosity/draw.py) | Tool description levels and mean scores from the preprint evaluation reports |
 | Tables S1 to S5 | `epistemic-annotation/five-panel-source-data/table_definitions.py` | Check all seven node types, 19 directed edge triples and the selected 31 indicator fields against the 5,400 graphs. Table S1 uses the pinned prompt text. Table S2 uses the permitted pairs. The [templates](epistemic-annotation/table-templates/) supply the layout, interpretations and TikZ diagrams. |
-| Table S7 | `epistemic-scaffold/scripts/table_refusals.py` | Refused trials before task exclusions, checked against Figure S5 |
+| Table S7 | `epistemic-scaffold/scripts/table_refusals.py` | Refused trials before task exclusions, checked against Figure S7 |
 
 ## Data
 
@@ -61,8 +61,8 @@ The installer preserves the historical `fig5-evidence` filename for Figure 4. Se
 | Dataset | DOI | Use |
 | --- | --- | --- |
 | [Environment tasks](https://huggingface.co/datasets/jablonkagroup/corral-environment-tasks) | [12948](https://doi.org/10.57967/hf/12948) | Validate the 54 Mini tasks and obtain the spectroscopy targets for the disclosure audit. |
-| [Full-environment reports](https://huggingface.co/datasets/jablonkagroup/corral-full-envs-reports) | — | Full runs and replacement tasks, historical selection scores, manifest and token prices for Figures S10 and S11. |
-| [Corral Mini v2](https://huggingface.co/datasets/jablonkagroup/corral-mini-v2) | [12939](https://doi.org/10.57967/hf/12939) | Match 7,320 attempts to reports, outcomes, costs, tool calls and feedback timing. |
+| [Full-environment reports](https://huggingface.co/datasets/jablonkagroup/corral-full-envs-reports) | — | Full runs and replacement tasks, historical selection scores, manifest and token prices for Figures S2 and S3. |
+| [Corral Mini](https://huggingface.co/datasets/jablonkagroup/corral-mini-v2) | [12939](https://doi.org/10.57967/hf/12939) | Match 7,320 attempts to reports, outcomes, costs, tool calls and feedback timing. |
 | [Mini annotations](https://huggingface.co/datasets/jablonkagroup/corral-mini-annotations) | [12921](https://doi.org/10.57967/hf/12921) | Graphs, patterns and checks for 5,400 Mini trials. |
 | [Epistemic Agent annotations](https://huggingface.co/datasets/jablonkagroup/corral-epistemic-agent-annotations) | [12922](https://doi.org/10.57967/hf/12922) | Annotations and content-filter flags for 1,620 attempts. |
 | [Hypothesis falsification annotations](https://huggingface.co/datasets/jablonkagroup/corral-hypothesis-falsification-annotations) | [12924](https://doi.org/10.57967/hf/12924) | Ratings and matched controls for 300 intervention trials. |
@@ -76,16 +76,16 @@ The loader matches each annotation's `source_trial_id` to the report's `executio
 
 Run `python figures/reviewer-family/draw.py` to rebuild Figure S12 and [counts.csv](reviewer-family/counts.csv) from the dataset's `counts` configuration. It covers all three pilots, including the single-folder pilot for which only aggregate results are available. To refresh just the CSV, run `python figures/reviewer-family/refresh.py`.
 
-### Selecting Corral Mini v2 (Figures S10 and S11)
+### Selecting Corral Mini (Figures S2 and S3)
 
 Run `python figures/mini-selection/draw.py` from the Corral root, or run the `mini_selection` rule in the workflow. Add `--paper-dir corral-paper` to the Python command to install both figures and regenerate the manuscript commands together. The script downloads the small tables and JSON inputs from [the pinned release](https://huggingface.co/datasets/jablonkagroup/corral-full-envs-reports/tree/5641fdabb28367b5c5461da36d4425bf1a57889b). It needs neither local run archives nor an access token.
 
 [selection.py](mini-selection/selection.py) checks all 7,140 trial records against the task totals. It replaces four obsolete orbit tasks and excludes four tasks with an unavailable student model. This leaves 6,860 trials on 196 tasks. The price calculation uses each trial's model, including Opus 4.7 on the four replacement AI Scientist tasks. The selector checks its 54 choices against both the manifest and the separately published task definitions.
 
-- [Figure S10](mini-selection/mini_selection.pdf) and [level data](mini-selection/mini_selection.csv) show the eligible triples, the ties at the best rank, estimated costs and within-level correlations. The mean cost of the best triples is the expected cost of breaking each rank tie uniformly at random. The held-out check repeats selection without one model family at a time. A level counts once if any pair involving that family ties or reverses despite a full-level Pass⁵ gap of at least five percentage points.
-- [Figure S11](mini-selection/mini_scores.pdf) and [scores](mini-selection/mini_scores.csv) use the same five trials per task for both comparisons. Each task contributes equally within a level and each level contributes equally to the overall mean. The 126 rows give results for seven configurations across 18 levels. The AI Scientist column groups both Opus versions under the original selection key.
+- [Figure S2](mini-selection/mini_selection.pdf) and [level data](mini-selection/mini_selection.csv) show the eligible triples, the ties at the best rank, estimated costs and within-level correlations. The mean cost of the best triples is the expected cost of breaking each rank tie uniformly at random. The held-out check repeats selection without one model family at a time. A level counts once if any pair involving that family ties or reverses despite a full-level Pass⁵ gap of at least five percentage points.
+- [Figure S3](mini-selection/mini_scores.pdf) and [scores](mini-selection/mini_scores.csv) use the same five trials per task for both comparisons. Each task contributes equally within a level and each level contributes equally to the overall mean. The 126 rows give results for seven configurations across 18 levels. The AI Scientist column groups both Opus versions under the original selection key.
 
-For exact reproduction, the selector uses the original October `selection_pass_hat_5` values for the three coding harnesses in Circuit Inference. These used the all-five indicator, which differs from the plug-in estimate for 28 task–configuration pairs. The selector also retains the original calculation of the subset mean as the full mean plus the deviation. Floating-point differences can break ties in Molecular Simulation level 2 and Inorganic Qualitative Analysis level 3. Both the tie audit and the selection use [the same comparison keys](../scripts/corral_mini_common.py). For Figure S10c and Figure S11 we hold the released tasks fixed, use the Figure 2 estimators for every configuration and round means to 12 decimals before ranking. A constant full-level score has no defined correlation.
+For exact reproduction, the selector uses the original October `selection_pass_hat_5` values for the three coding harnesses in Circuit Inference. These used the all-five indicator, which differs from the plug-in estimate for 28 task–configuration pairs. The selector also retains the original calculation of the subset mean as the full mean plus the deviation. Floating-point differences can break ties in Molecular Simulation level 2 and Inorganic Qualitative Analysis level 3. Both the tie audit and the selection use [the same comparison keys](../scripts/corral_mini_common.py). For Figure S2c and Figure S3 we hold the released tasks fixed, use the Figure 2 estimators for every configuration and round means to 12 decimals before ranking. A constant full-level score has no defined correlation.
 
 ### Tool description verbosity
 
@@ -97,7 +97,7 @@ The preprint means match all 20 model–environment configurations in [revision 
 
 The figure scripts use [the definitions from Corral main at `1fe2d9e031`](epistemic-annotation/five-panel-source-data/main_ontology.py). Table S1 prints the seven node definitions from that revision. Table S2 checks that the 19 directed combinations in the released Mini graphs match the permitted combinations exactly. These definitions also match the paper's cited revision `a7c91fcd08`.
 
-[The graph reader](epistemic-annotation/five-panel-source-data/graph_rules.py) applies neutral precedence when a tool call received both test and neutral labels. It handles the historical `test_over_neutral` flag without changing the saved annotations. Human agreement retains neutral labels. Reasoning measures exclude neutral actions and their flagged tool outputs. Evidence can inform a later test directly. Figure 5e and Figure S7 count a judgement-led follow-up only when an interpretation leads to another test that yields evidence.
+[The graph reader](epistemic-annotation/five-panel-source-data/graph_rules.py) applies neutral precedence when a tool call received both test and neutral labels. It handles the historical `test_over_neutral` flag without changing the saved annotations. Human agreement retains neutral labels. Reasoning measures exclude neutral actions and their flagged tool outputs. Evidence can inform a later test directly. Figure 5e and Figure S9 count a judgement-led follow-up only when an interpretation leads to another test that yields evidence.
 
 Prevalence estimates use the reviewed pattern counts from Hugging Face. The build never reruns the annotator. To check the saved definitions against a local copy of the pinned source, run the following command from the Corral root.
 
@@ -110,7 +110,7 @@ python figures/epistemic-annotation/five-panel-source-data/snapshot_ontology.py 
 
 [pass_metrics.py](scripts/pass_metrics.py) implements the Figure 2 estimates. Within each task, model and scaffold, let `p` be the number of successes divided by five. Pass@k is the probability of at least one success in k independent attempts, `1 - (1 - p)**k`. Pass^k is the probability of k successes, `p**k`. Compute both before averaging over tasks. Environment, difficulty level and task ID together identify a task. Keep intervention conditions separate.
 
-Figure S5 applies the same estimates for k = 1 through 5, including tasks with refusals. The two measures agree at k = 1. Its filled sectors show observed outcomes. Trial annotations, fractions conditional on a submission or an observation, and replay counts retain their original denominators in Figures 3–5 and S2–S9.
+Figure S7 applies the same estimates for k = 1 through 5, including tasks with refusals. The two measures agree at k = 1. Its filled sectors show observed outcomes. Trial annotations, fractions conditional on a submission or an observation, and replay counts retain their original denominators in Figures 3–5 and S4–S11.
 
 ## Figure 2
 
@@ -126,7 +126,7 @@ Figure 2 uses [the shared main figure exporter](scripts/main_figure_results.py) 
 
 Figure 2a uses the same four shaded headings and environment order as [Figure 1c](overview/fig1-overview.svg). The gaps between headings extend through the heatmap. Keep `ENVIRONMENT_GROUPS` in [the Figure 2 script](performance/performance_mini_v2.py) in sync with the overview when changing this order. Tasks within each environment are ranked by mean success across rows.
 
-Figures 2, 3 and 5 use open teal circles for ReAct, berry squares for native coding, borderless yellow diamonds for AI Scientist and purple plus signs for Denario. Figures S2 and S5 use the same scaffold colours for bars and task symbols. The [shared style](epistemic-annotation/five-panel-source-data/figure_style.py) defines the baseline markers, row shading and teal heatmap scale. The [research scaffold styles](epistemic-annotation/five-panel-source-data/scientist_baselines.py) define the diamond and plus. In Figure 2b, headings identify the model families and filled and open circles distinguish the two success measures.
+Figures 2, 3 and 5 use open teal circles for ReAct, berry squares for native coding, borderless yellow diamonds for AI Scientist and purple plus signs for Denario. Figures S4 and S7 use the same scaffold colours for bars and task symbols. The [shared style](epistemic-annotation/five-panel-source-data/figure_style.py) defines the baseline markers, row shading and teal heatmap scale. The [research scaffold styles](epistemic-annotation/five-panel-source-data/scientist_baselines.py) define the diamond and plus. In Figure 2b, headings identify the model families and filled and open circles distinguish the two success measures.
 
 The export includes the trial counts, model and scaffold averages, family records and gaps, fitted slopes, environment trends and scaffold differences. Figure 2 and its Results section use all 54 tasks. The export also retains the earlier 48-task Opus 4.7 comparison of costs, token use and reliability, which excludes AFM. The observed-count preview cannot publish paper results.
 
@@ -149,23 +149,23 @@ From the Corral root, run the following command in the project environment.
 python figures/epistemic-scaffold/scripts/feedback.py --pdf
 ```
 
-The script draws panels a–g together and writes `epistemic-scaffold/scaffold-and-trial-feedback.pdf` and its SVG alongside the script directory. It reads the pinned Mini v2 reports, Mini annotations, Epistemic agent annotations and hypothesis falsification simulations from Hugging Face. The build needs neither pre-rendered panels nor local replay tables.
+The script draws panels a–g together and writes `epistemic-scaffold/scaffold-and-trial-feedback.pdf` and its SVG alongside the script directory. It reads the pinned Corral Mini reports, Mini annotations, Epistemic agent annotations and hypothesis falsification simulations from Hugging Face. The build needs neither pre-rendered panels nor local replay tables.
 
 Panel g selects submitted answers for which the replay identified a single correct candidate. For each environment and scaffold, the error rate is the number of incorrect submissions divided by all selected submissions across the six models. The script exports the underlying counts by model, including unanswered trials in a separate column, to [feedback_evidence.csv](epistemic-scaffold/data/feedback_evidence.csv).
 
-### Check Figure 5d on held-out repeats (Figure S9)
+### Check Figure 5d on held-out repeats (Figure S11)
 
-Run `python figures/epistemic-scaffold/scripts/agent_appendix.py` to refit the models from the pinned releases and rebuild Figures S5–S9. To redraw [Figure S9](epistemic-scaffold/agent_prediction.pdf) offline from its saved CSVs, run `python figures/epistemic-scaffold/scripts/draw_prediction.py`. Add `--paper-dir corral-paper` to either command to update the paper's graphics and numerical commands.
+Run `python figures/epistemic-scaffold/scripts/agent_appendix.py` to refit the models from the pinned releases and rebuild Figures S7–S11. To redraw [Figure S11](epistemic-scaffold/agent_prediction.pdf) offline from its saved CSVs, run `python figures/epistemic-scaffold/scripts/draw_prediction.py`. Add `--paper-dir corral-paper` to either command to update the paper's graphics and numerical commands.
 
-[Figure 5d and S9 share the trial scores and design matrices](epistemic-scaffold/scripts/metrics.py). [The validation](epistemic-scaffold/scripts/agent_data.py) holds out each repeat index across all tasks, models and scaffolds together. Each of the 4,844 annotated trials is scored once. The check measures prediction on another run of a known task. It cannot establish performance on unseen tasks or the causal effect of a scaffold.
+[Figure 5d and S11 share the trial scores and design matrices](epistemic-scaffold/scripts/metrics.py). [The validation](epistemic-scaffold/scripts/agent_data.py) holds out each repeat index across all tasks, models and scaffolds together. Each of the 4,844 annotated trials is scored once. The check measures prediction on another run of a known task. It cannot establish performance on unseen tasks or the causal effect of a scaffold.
 
 In [agent_prediction.csv](epistemic-scaffold/data/agent_prediction.csv), `fitted` sums the unrounded Figure 5d shares. The `pooled` column gives `100 × (1 − SSE_model / SSE_mean)`, summing squared errors across folds before division. Each fold uses its own training mean. The five factor columns show signed changes in this score in percentage points, in Figure 5d order. The repeat columns give individual fold scores. [agent_calibration.csv](epistemic-scaffold/data/agent_calibration.csv) reports observed and predicted means on the original score scale by prediction decile. We retain negative linear predictions in both calculations.
 
-### Refusals in Figure S5 and Table S7
+### Refusals in Figure S7 and Table S7
 
 [sources.py](epistemic-scaffold/scripts/sources.py) counts each refused trial once. It combines provider refusals and content filters with one reviewed Claude Opus 5.5 ReAct trial in Circuit Inference. That trial exhausted its interaction budget after 44 empty replies without a provider stop reason. The script verifies this trial against the released trace and preserves the original provider flags.
 
-Figure S5 uses one red ring per task and scaffold with at least one refusal. Table S7 sums the individual refused trials by model, scaffold and environment. Both use all attempts before the Figure 5c exclusions. [The task counts](epistemic-scaffold/data/agent_refusals.csv) and [the reviewed trial](epistemic-scaffold/data/agent_react_flags.csv) document the calculation. The build compares Figure S5 with Table S7 in every model, scaffold and environment cell. In this release 40 rings represent 113 refused trials.
+Figure S7 uses one red ring per task and scaffold with at least one refusal. Table S7 sums the individual refused trials by model, scaffold and environment. Both use all attempts before the Figure 5c exclusions. [The task counts](epistemic-scaffold/data/agent_refusals.csv) and [the reviewed trial](epistemic-scaffold/data/agent_react_flags.csv) document the calculation. The build compares Figure S7 with Table S7 in every model, scaffold and environment cell. In this release 40 rings represent 113 refused trials.
 
 ## Additional figures
 

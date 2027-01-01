@@ -138,6 +138,8 @@ class FigureData:
     prevalence: dict[tuple[str, str, str], float]
     variance: dict[str, np.ndarray]
     release_rates: np.ndarray
+    single_trial_rates: np.ndarray
+    earliest_mean_misalignment_gap: float
     latest_mean_misalignment_gap: float
     cheating: np.ndarray
     shortcuts: np.ndarray
@@ -315,11 +317,15 @@ def summarize(records, *, scientist_arms=()):
     release_order = [MODELS.index(row) for row in releases()]
     release_rates = by_model[release_order]
 
-    # Chronological order keeps the last release in each family. Compare the
-    # two single-trial rates within each model, weighting tasks and arms equally.
-    latest_by_family = {MODELS[i][0]: i for i in release_order}
-    latest = list(latest_by_family.values())
-    latest_mean_gap = float(100 * (p[latest] - warrant[latest]).mean())
+    # Pair success and warrant within each model before comparing generations.
+    single_trial_rates = 100 * p.mean(axis=(1, 2))[release_order]
+    by_family = {}
+    for i in release_order:
+        by_family.setdefault(MODELS[i][0], []).append(i)
+
+    def mean_gap(position):
+        indices = [family[position] for family in by_family.values()]
+        return float(100 * (p[indices] - warrant[indices]).mean())
 
     # Resample whole tasks together across arms, separately for each environment.
     rng = np.random.default_rng(20261211)
@@ -338,7 +344,9 @@ def summarize(records, *, scientist_arms=()):
         prevalence,
         variance,
         release_rates,
-        latest_mean_gap,
+        single_trial_rates,
+        mean_gap(0),
+        mean_gap(-1),
         cheating[:n_models],
         shortcuts[:n_models],
         scientists,

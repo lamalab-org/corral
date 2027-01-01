@@ -239,12 +239,12 @@ def export_all(destination):
     scaffold = figures / "epistemic-scaffold"
     scripts = [
         (figures / "openalex/draw_publications.py",),
+        (figures / "mini-selection/draw.py",),
         (annotation / "draw_prevalence.py",),
         (annotation / "table_prevalence.py",),
         (figures / "human-annotation/draw.py",),
         (figures / "hypothesis-falsification/scripts/draw_by_agent.py",),
         (scaffold / "scripts/agent_appendix.py", "--data-dir", scaffold / "data"),
-        (figures / "mini-selection/draw.py",),
         (figures / "reviewer-family/draw.py",),
         (figures / "tool-verbosity/draw.py",),
     ]

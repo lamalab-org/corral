@@ -1,4 +1,4 @@
-"""Rebuild both Mini v2 appendix figures from public Hugging Face releases.
+"""Rebuild both Corral Mini appendix figures from public Hugging Face releases.
 
 python figures/mini-selection/draw.py --paper-dir corral-paper
 """
@@ -80,6 +80,19 @@ def scale(page, x, top, width, n, step, limits, ticks, ticklabels):
     return ax
 
 
+def shade_row(page, y, half_height, panels):
+    """Keep row shading aligned across panels with white space between them."""
+    for left, right in panels:
+        page.axhspan(
+            y - half_height,
+            y + half_height,
+            xmin=left / SUPPLEMENT_WIDTH,
+            xmax=right / SUPPLEMENT_WIDTH,
+            color="#f0f4f6",
+            lw=0,
+        )
+
+
 def draw_selection(levels):
     top, step = 32, 10.6
     n = len(levels)
@@ -88,7 +101,8 @@ def draw_selection(levels):
     heading(page, 0, 6, "a", "Three-task sets")
     heading(page, 175, 6, "b", "Token cost (USD)")
     heading(page, 310, 6, "c", r"Spearman $\rho$")
-    for x, name in [(101, "Level"), (129, "Eligible"), (155, "Best")]:
+    columns = (101, 125, 149)
+    for x, name in zip(columns, ("Level", "Eligible", "Best"), strict=True):
         label(page, x, 22, name, color=MUTED, align="center")
     label(page, 0, 22, "Environment", color=MUTED)
     for x, color, name in [(176, FULL, "Full"), (206, MINI, "Mini")]:
@@ -115,15 +129,15 @@ def draw_selection(levels):
         68,
         n,
         step,
-        (0.68, 1.02),
-        [0.7, 0.8, 0.9, 1],
-        ["0.7", "0.8", "0.9", "1"],
+        (0, 1),
+        [0, 0.25, 0.5, 0.75, 1],
+        ["0", "0.25", "0.5", "0.75", "1"],
     )
     for i, (env, name) in enumerate(ENVIRONMENTS.items()):
         group = levels[levels.environment == env].sort_values("level")
         y = top + (2 * i + 1) * step
         if i % 2 == 0:
-            page.axhspan(y - step, y + step, color="#f0f4f6", lw=0)
+            shade_row(page, y, step, ((0, 160), (176, 292), (308, SUPPLEMENT_WIDTH)))
         label(
             page,
             0,
@@ -135,11 +149,8 @@ def draw_selection(levels):
         )
         for j, r in enumerate(group.itertuples()):
             pos = 2 * i + j + 0.5
-            for x, value in [
-                (101, r.level),
-                (129, r.eligible_sets),
-                (155, r.best_rank_sets),
-            ]:
+            values = (r.level, r.eligible_sets, r.best_rank_sets)
+            for x, value in zip(columns, values, strict=True):
                 label(page, x, top + step * pos, str(value), align="center")
             gid = f"{env}-{r.level}"
             cost.barh(pos, r.full_usd, height=0.54, color=FULL, edgecolor="none")
@@ -161,11 +172,12 @@ def draw_selection(levels):
                     color=MINI,
                     mec="white",
                     mew=0.4,
+                    clip_on=False,  # Keep the entire marker visible at rho = 1.
                     gid="rank-" + gid,
                 )
                 tips["rank-" + gid] = f"{name} L{r.level} · Spearman {r.spearman:.4f}"
             else:
-                label(rank, 0.85, pos, "All tied", align="center", color=MUTED)
+                label(rank, 0.5, pos, "All tied", align="center", color=MUTED)
     return page.figure, tips
 
 
@@ -173,8 +185,8 @@ def draw_scores(scores):
     page = canvas(273)
     tips = {}
     for x, color, marker, name in [
-        (112, MUTED, "o", "Full pool"),
-        (163, MINI, "s", "Mini v2"),
+        (108, MUTED, "o", "Full pool"),
+        (163, MINI, "s", "Corral Mini"),
     ]:
         page.plot(
             x, 6, marker, ms=5, color=color, mfc="white" if marker == "o" else color
@@ -182,17 +194,17 @@ def draw_scores(scores):
         label(page, x + 6, 6, name)
     label(page, 228, 6, "Change in percentage points", color=MUTED)
     for row, (field, names, top) in enumerate(
-        [("configuration", COLUMNS, 34), ("environment", ENVIRONMENTS, 150)]
+        [("configuration", COLUMNS, 34), ("environment", ENVIRONMENTS, 152)]
     ):
         means = scores.groupby(field).mean(numeric_only=True)
-        n, step = len(names), 12
+        n, step = len(names), 11.75
         for i, name in enumerate(names.values()):
             y = top + (i + 0.5) * step
             if i % 2 == 0:
-                page.axhspan(y - step / 2, y + step / 2, color="#f0f4f6", lw=0)
+                shade_row(page, y, step / 2, ((0, 238), (254, SUPPLEMENT_WIDTH)))
             label(page, 0, y, name, size=8.3)
         for col, (metric, title, x) in enumerate(
-            [("reliability", "Pass⁵", 111), ("success", "Pass@5", 254)]
+            [("reliability", "Pass⁵", 107), ("success", "Pass@5", 254)]
         ):
             heading(page, x, top - 9, "abcd"[row * 2 + col], title.replace("⁵", "$^5$"))
             label(page, x + 128, top - 9, "Change", align="right", color=MUTED)
@@ -298,7 +310,7 @@ def main():
                 levels,
                 draw_selection,
                 selection_results,
-                "Selecting Corral Mini v2",
+                "Selecting Corral Mini",
                 "Eligible sets, rank ties, estimated cost and rank agreement by environment level.",
             ),
             (
@@ -306,7 +318,7 @@ def main():
                 scores,
                 draw_scores,
                 score_results,
-                "Corral Mini v2 and full-pool scores",
+                "Corral Mini and full-pool scores",
                 "Pass⁵ and Pass@5 by configuration and environment. Squares show Mini, circles the full pool.",
             ),
         ]:
