@@ -19,7 +19,7 @@ This checkout retains **112 full runs and 6,300 trials** across eight environmen
 Each environment has a `full/` collection with its own indexes; report paths
 in each index are relative to that collection.
 
-The [public full-environment release](https://huggingface.co/datasets/jablonkagroup/corral-full-envs-reports) adds the 14 archived Retrosynthesis runs and the seven replacement-task runs used for Stargazer level 1. It contains 133 compressed reports, 7,140 trials, run and task tables, the Mini v2 manifest, prices and checksums. [The appendix figures](../figures/mini-selection/) reproduce task selection directly from this release.
+The [public full-environment release](https://huggingface.co/datasets/jablonkagroup/corral-full-envs-reports) adds the 14 archived Retrosynthesis runs and the seven replacement-task runs used for Stargazer level 1. It contains 133 compressed reports, 7,140 trials, run and task tables, the Mini v2 manifest, prices and checksums. [The appendix figures in corral-paper](https://github.com/lamalab-org/corral-paper) reproduce task selection directly from this release.
 
 To stage the dataset locally, run `python scripts/build_full_envs_reports.py .corral/full-envs-export` from the Corral root with the Git LFS objects present and a new output path. The builder reads the [pre-removal snapshot](https://github.com/lamalab-org/corral/tree/0629d400ea15e92a1522784da6a7f2c15551c43f/reports), checks report hashes and scans for credentials. It does not publish or modify the report tree.
 

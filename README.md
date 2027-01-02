@@ -27,6 +27,8 @@
 
 A comprehensive benchmarking framework for evaluating AI agents on science tasks. The system provides standardized environments, tools, and evaluation metrics to test agent performance across diverse materials science challenges.
 
+The [corral-paper repository](https://github.com/lamalab-org/corral-paper) contains the manuscript, figure scripts and instructions for rebuilding the figures from the public datasets.
+
 ## 🚀 Quick Start: Run One Task from One Environment
 
 The shortest useful Corral run does not need `CorralRunner`, trials, scoring,
@@ -840,7 +842,7 @@ From the repository root, `uv run pytest` runs the tests for `src/corral` in
 `tests/`. CI runs the tooling and shared task checks separately.
 
 ```bash
-uv run pytest scripts/tests scripts/annotations/tests reports/tests figures/tests
+uv run pytest scripts/annotations/tests
 uv run pytest tasks/tests
 ```
 
