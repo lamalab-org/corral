@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-from pathlib import Path
 from unittest.mock import patch
 
 import httpx
@@ -12,18 +11,18 @@ import pytest
 from corral.agents.epistemic import EpistemicAgent
 from corral.epistemic_analysis.annotators import local
 from corral.epistemic_analysis.annotators.openrouter import ENDPOINT
+from corral.epistemic_analysis.annotators.submission import DEFAULT_SUBMISSION_PROFILE
 from corral.epistemic_analysis.live_checks import live_checks
-
-PROFILE = (
-    Path(__file__).resolve().parents[2] / "scripts/annotations/reviewer-profile.json"
-)
 
 
 @pytest.mark.parametrize("failure", ["invalid_json", "credit", "no_zdr"])
 def test_submission_protocol(monkeypatch, tmp_path, failure):
     monkeypatch.setenv("OPENROUTER_API_KEY", "fixture-key")
     agent = EpistemicAgent(
-        model="fixture", epistemic_profile=str(PROFILE), epistemic_submission_gate=True
+        model="fixture",
+        epistemic_profile=str(DEFAULT_SUBMISSION_PROFILE),
+        epistemic_submission_gate=True,
+        epistemic_submission_reviewer="knowline",
     )
     reviewer = agent.annotator
     reviewer.artifact_root = tmp_path

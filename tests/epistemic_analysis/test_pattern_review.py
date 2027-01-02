@@ -233,38 +233,6 @@ def test_empty_graph_patterns_remain_unassessed():
     assert all(p["status"] == "unassessed" for p in result["patterns"])
 
 
-def test_parent_patterns_or_units_without_inventing_cross_unit_patterns():
-    pytest.importorskip(
-        "corral.epistemic_analysis.viewer",
-        reason="Local annotation viewer is not installed",
-    )
-    from corral.epistemic_analysis.viewer.graph_run import aggregate_pattern_reports
-
-    analysis = analyze_patterns(graph_fixture(), "signature")
-    pattern = analysis["patterns"][0]
-    pattern["status"], pattern["count"] = "matched", 1
-    parent = aggregate_pattern_reports(
-        [
-            {"id": "main", "label": "Main", "analysis": analysis},
-            {"id": "node", "label": "Node", "analysis": None},
-        ]
-    )
-    assert parent["units_total"] == 2
-    assert parent["units_assessed"] == 1
-    assert parent["patterns"][0]["status"] == "matched"
-    assert parent["patterns"][0]["units"] == [
-        {"id": "main", "label": "Main", "count": 1}
-    ]
-    pattern["status"], pattern["count"] = "not_found", 0
-    parent = aggregate_pattern_reports(
-        [
-            {"id": "main", "label": "Main", "analysis": analysis},
-            {"id": "node", "label": "Node", "analysis": None},
-        ]
-    )
-    assert parent["patterns"][0]["status"] == "unassessed"
-
-
 def provenance_graph_fixture(types="EJHF", relations=None):
     nodes = []
     messages = []

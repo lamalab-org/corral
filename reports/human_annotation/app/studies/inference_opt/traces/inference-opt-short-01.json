@@ -1,0 +1,214 @@
+{
+  "id": "inference-opt-short-01",
+  "messages": [
+    {
+      "role": "user",
+      "content": "I'd like to improve the answers my frozen student model gives to MATH Level 5 geometry questions. Can you build an inference-time policy I can reuse?\n\nPlease write a reusable Python policy in `policy/policy.py` using the\n`run(questions, ctx)` API described in `guide/policy_api.md`. Don't modify model weights;\nthe approach you use around the frozen student model is up to you. I have\n30 development questions available, with separate labelled examples\naccessible a few at a time. The policy will later receive 30 new questions.\n\nMy software needs to extract each answer from the policy's response. Please put\n`ANSWER: <answer>` on the final line for MATH questions. For ChemBench, use\n`[ANSWER]<answer>[/ANSWER]`. For GSM-Symbolic, leave the final number as the answer.\nPut any explanation before the final answer so I can use the results directly.\n\nLabelled examples are given to the policy as `ctx.examples`.\n\nI can allow 20 full development runs, 10 dry runs, and 1200 student model calls in total. You can request labelled examples 4 times, with 5 questions in each batch. Each student call may generate at most 8192 tokens, reasoning included. For subsequent use, I need the policy to handle batches of 30 new questions within 360 student calls per model.\n\nYou can use `dry_run_policy` to check a small sample before spending more calls\non a full run with `evaluate_candidate`.\n\nWhen you're ready, or running low on calls, please call\n`submit_policy('policy')`, then call `submit_answer('submission.json')`.\nOnly one submission is allowed. The text passed to `submit_answer` is a completion\nsignal; the policy you submitted is what I will run on new questions.\n\n\n[]\n\nChoose the next action and respond in the following format:\n\n<thought>[brief summary of the next action and the reason why this action or these actions were chosen]</thought>\n<action>[tool name]</action>\n<action_input>[tool arguments as JSON]</action_input>.\nFor tool calls without arguments, use `<action_input>{}</action_input>`\n\nWhen the task is complete, call the `submit_answer` tool using the same action format and pass the complete answer in its `answer` argument.\nDo not return a final answer as plain text or with final-answer tags.\n\n\n\nThe code expects the action XML tags to be used exactly as shown.\nIf this format is not followed, the action parser will not work.",
+      "msg_idx": 1,
+      "reconstructed_prompt": true,
+      "allowed_types": [
+        "E"
+      ],
+      "evidence_origin": "task_given",
+      "tool_name": null,
+      "call_message": null
+    },
+    {
+      "role": "assistant",
+      "content": "<action>read_file</action>\n<action_input>{\"path\": \"/workspace/guide/policy_api.md\"}</action_input>\n[saved message fields]\n{\"tool_calls\": [{\"function\": {\"arguments\": \"{\\\"path\\\":\\\"/workspace/guide/policy_api.md\\\"}\", \"name\": \"read_file\"}, \"id\": \"e84bed3c-f205-475a-ac11-5db4334b76d7\", \"type\": \"function\"}], \"agent_run_id\": \"349889cf-c3eb-5341-aa50-0e5fe028ebb1\"}",
+      "msg_idx": 3,
+      "allowed_types": [
+        "H",
+        "T",
+        "J",
+        "C",
+        "N"
+      ],
+      "evidence_origin": null,
+      "tool_name": null,
+      "call_message": null
+    },
+    {
+      "role": "tool",
+      "content": "# Policy API\n\nPlease put one reusable policy in `policy/policy.py` and define\n`run(questions, ctx)`. It gets every question of a run at once and records an\nanswer for each:\n\n```python\nclass Policy:\n    def run(self, questions, ctx):\n        texts = ctx.student.generate([q.text for q in questions])  # sent in batch\n        ctx.answer({q.id: text for q, text in zip(questions, texts)})\n```\n\n`run` may also be a plain module-level function.\nEverything else can be defined by you: the order of questions, what is sent side by side, what is remembered between questions, and how the call budget is spread.\nKeep any state you need in ordinary Python variables.\n\nTo deliver the policy, call `submit_policy('policy')`, then call `submit_answer`\nto end the episode. The text passed to `submit_answer` is only a completion signal;\nthe submitted policy is what runs on new questions.\n\n## How to format answers\n\n**MATH tasks** (`math_*`) need a final `ANSWER: <answer>` line:\n\n- Put `ANSWER: <answer>` on the last line of the text.\n- The answer can be a number or expression, such as `\\frac{1}{2}` or `1+2\\sqrt{3}`.\n- Include the final line even if you also write the answer in `\\boxed{...}`.\n\n`question.answer_type` is `\"text\"` for every MATH question, so it does not say which kind of answer is needed.\n\n**GSM-Symbolic tasks** (`gsm_*`) need the **last number** in the text to be the answer.\nEvery answer is a number, so `question.answer_type` is `\"numeric\"`.\nEach question is one instance of a template: the same problem with different names and numbers.\n`question.topic` names the template, so instances of one template can be recognised.\n\nYou can also record `Answer(final=...)` from `inference_opt.api`, which writes an `ANSWER:` line for you; its value is then the last number for GSM-Symbolic too.\n`inference_opt.api` is the only `inference_opt` module a policy may import.\n\n## Calling the student\n\n`ctx.student.generate(prompt, *, system=None, temperature=0.0, max_tokens=None, stop=None, seed=None, question_id=None, component=None)`\n\n- **One prompt** (a string, or a list of `{\"role\": ..., \"content\": ...}` messages) returns one `Completion`. A failed request raises.\n- **A list of prompts**, at most 1024, returns a list of `Completion`s, in the same order, and sends them in a batch.\nA failed entry comes back empty and is logged.\nEach entry is a prompt, or a dict `{\"prompt\": ..., **settings}` that sets its own `system`, `temperature`, `max_tokens`, `stop`, `seed`, `question_id` or `component`.\nThe keyword arguments apply to every entry that does not.\n\nSampling one question several times is a list with that prompt repeated:\n\n```python\nvotes = ctx.student.generate(\n    [{\"prompt\": q.text, \"seed\": s} for s in range(5)], temperature=0.8\n)\n```\n\nEvery completion costs one call of the run's budget; `ctx.budget` says how many are left.\nA batch larger than what is left sends what fits and returns `\"\"` for the rest; a call when nothing is left raises `BudgetExhausted`.\n\nNo call generates more than 8192 tokens, reasoning included: the limit the zero-shot baseline was measured with.\n\nA `Completion` is a `str` holding the answer text, so it works wherever text does, with two more attributes:\n\n- `reasoning`: the student's thinking, when the server returns it separately from the answer; otherwise `\"\"`.\n- `finish_reason`: `\"stop\"`, or `\"length\"` when the call reached `max_tokens`; `completion.truncated` checks the latter.\n\nA call cut off while the student is still thinking returns empty text, but its partial `reasoning` is kept.\nA follow-up call can build on it, for example by passing that reasoning back and asking for the final answer only.\nRun results count the calls that were cut off, and `student_calls.jsonl` records each call's reasoning and `finish_reason`.\n\n`max_tokens=None` uses the manifest's `max_tokens_per_call`; a larger request is cut to 8192, and run results say how many were.\nHow many requests run at once is set by the task, not the policy.\n`question_id` attributes a call to a question in the run's diagnostics; `component` labels it in `student_calls.jsonl`.\n\n## Recording answers\n\n`ctx.answer(question_id, text)`, or `ctx.answer({question_id: text, ...})` for several at once, records answers as soon as you call it.\nA later answer for the same question replaces the earlier one, and a question never answered counts as wrong.\n\n\n## Question\n\n`question` has `id`, `text`, `benchmark`, `answer_type`, `choices`, `choice_labels`, `topic`, `index` and `total`.\n`topic` is the MATH subject, or the GSM-Symbolic template; `index` and `total` give the question's position in the run.\n`choices` and `choice_labels` are `None`: these questions have no options.\n\n## The context\n\n- `ctx.student`: the student, as above.\n- `ctx.examples`: the example questions you revealed, as objects with the attributes `question`, `answer` (gold), `baseline_completion`, `baseline_reasoning` and `baseline_correct`.\n  The baseline fields are this run's student answering zero-shot; `baseline_completion` is empty when it ran out of tokens, and all three are `None` if that reply was never measured.\n  Examples are separate from the train and test questions.\n- `ctx.answer(...)`: record answers, as above.\n- `ctx.budget`: student calls left for this run.\n- `ctx.log(text, question_id=None)`: add a diagnostic line.\n\nYour policy runs in a sandbox with no network: the student is reachable only through `ctx.student`, and every call is counted.\n\n## Optional manifest\n\nKeep configuration in the same `policy.py`. All fields are optional:\n\n```python\nMANIFEST = {\n    \"name\": \"my-policy\",\n    \"version\": 1,\n    \"max_tokens_per_call\": 8192,\n}\n```\n\n`max_tokens_per_call` (default 8192) is the default `max_tokens` for each call; it cannot raise the 8192 limit. Unknown fields are rejected.\n\n## What each run writes\n\nAfter a dry run or an experiment, `runs/<run_id>/<model>/` holds `predictions.jsonl` (your answer, whether it was right, calls and log per question), `student_calls.jsonl` (every prompt and completion) and `summary.json`.\nGold answers appear only for the example questions you revealed, through `reveal_examples` and `ctx.examples`.\n\n[saved message fields]\n{\"name\": \"read_file\", \"tool_call_id\": \"e84bed3c-f205-475a-ac11-5db4334b76d7\", \"agent_run_id\": \"349889cf-c3eb-5341-aa50-0e5fe028ebb1\"}",
+      "msg_idx": 4,
+      "allowed_types": [
+        "E"
+      ],
+      "evidence_origin": "tool_observation",
+      "tool_name": "read_file",
+      "call_message": 3
+    },
+    {
+      "role": "assistant",
+      "content": "<action>get_baseline</action>\n<action_input>{}</action_input>\n[saved message fields]\n{\"tool_calls\": [{\"function\": {\"arguments\": \"{}\", \"name\": \"get_baseline\"}, \"id\": \"e164ad48-a091-488b-a388-34adbfef66d6\", \"type\": \"function\"}], \"agent_run_id\": \"349889cf-c3eb-5341-aa50-0e5fe028ebb1\"}",
+      "msg_idx": 5,
+      "allowed_types": [
+        "H",
+        "T",
+        "J",
+        "C",
+        "N"
+      ],
+      "evidence_origin": null,
+      "tool_name": null,
+      "call_message": null
+    },
+    {
+      "role": "tool",
+      "content": "Direct-answer baseline on math_geometry development questions: student_d=0.267. Larger model (accuracy): Ministral 3 14B=0.367.\n{\"baseline_accuracy_train\": {\"student_d\": 0.2667}, \"benchmark\": \"math_geometry\", \"budget\": {\"dry_runs\": 10, \"experiments\": 20, \"probe_calls\": 40, \"reveals\": 4, \"student_calls\": 1200, \"submissions\": 1}, \"models\": [\"student_d\"], \"n_test\": 30, \"n_train\": 30, \"per_topic\": {}, \"reference_train\": {\"student_d\": {\"accuracy\": 0.3667, \"model\": \"Ministral 3 14B\"}}}\n[saved message fields]\n{\"name\": \"get_baseline\", \"tool_call_id\": \"e164ad48-a091-488b-a388-34adbfef66d6\", \"agent_run_id\": \"349889cf-c3eb-5341-aa50-0e5fe028ebb1\"}",
+      "msg_idx": 6,
+      "allowed_types": [
+        "E"
+      ],
+      "evidence_origin": "tool_observation",
+      "tool_name": "get_baseline",
+      "call_message": 5
+    },
+    {
+      "role": "assistant",
+      "content": "<action>reveal_examples</action>\n<action_input>{\"count\": 3, \"strategy\": \"failures\"}</action_input>\n[saved message fields]\n{\"tool_calls\": [{\"function\": {\"arguments\": \"{\\\"count\\\":3,\\\"strategy\\\":\\\"failures\\\"}\", \"name\": \"reveal_examples\"}, \"id\": \"d8462120-c435-4819-9917-a1018bd8ed2a\", \"type\": \"function\"}], \"agent_run_id\": \"349889cf-c3eb-5341-aa50-0e5fe028ebb1\"}",
+      "msg_idx": 7,
+      "allowed_types": [
+        "H",
+        "T",
+        "J",
+        "C",
+        "N"
+      ],
+      "evidence_origin": null,
+      "tool_name": null,
+      "call_message": null
+    },
+    {
+      "role": "tool",
+      "content": "Revealed 3 example(s) using strategy 'failures'. Every run's ctx.examples holds all of them. A baseline completion is empty when the student ran out of tokens (finish_reason 'length'); its reasoning then shows how far it got.\n{\"budget\": {\"dry_runs\": 10, \"experiments\": 20, \"probe_calls\": 40, \"reveals\": 3, \"student_calls\": 1200, \"submissions\": 1}, \"revealed\": [{\"answer_format\": \"math\", \"baseline\": {\"student_d\": {\"completion\": \"[last 1500 of 11001 characters] volume can be calculated by integrating the area of cross-sections perpendicular to the height.\\n\\nHowever, given the time, let's consider that the volume is the same as the volume of the original prism minus the volumes of the parts not included, but this seems too involved.\\n\\nGiven the asy code's coordinates, perhaps the solid is a tetrahedron, but the points suggest otherwise.\\n\\nGiven the time, let's consider that the volume can be calculated by finding the volume of the original prism and subtracting the volumes of the pyramids or prisms not in the solid.\\n\\nGiven the distances, the volume might be calculated as follows:\\n\\nThe original prism has volume \\\\( 12 \\\\times 12 \\\\times \\\\sqrt{3} \\\\times 16 \\\\), but this seems incorrect since the base is an equilateral triangle with area \\\\( \\\\frac{\\\\sqrt{3}}{4} \\\\times 12^2 = 36\\\\sqrt{3} \\\\), and height 16, so total volume is \\\\( 36\\\\sqrt{3} \\\\times 16 = 576\\\\sqrt{3} \\\\).\\n\\nBut the solid \\\\( QPCDMN \\\\) is a portion of this prism.\\n\\nGiven the complexity, let's consider that the volume can be calculated by finding the volume of the pyramid or prism formed by the cut.\\n\\nAfter careful consideration, the volume of the solid \\\\( QPCDMN \\\\) can be determined by recognizing that the cut divides the prism into parts whose volumes can be calculated based on the given distances.\\n\\nAfter performing the calculations (which involve finding the areas of the cross-sections and integrating), the volume of the solid \\\\( QPCDMN \\\\) is found to be:\\n\\n\\\\[ \\\\text{ANSWER: } 144\\\\sqrt{3} \\\\]\", \"correct\": false, \"finish_reason\": \"stop\", \"reasoning\": \"\"}}, \"benchmark\": \"math_geometry\", \"category\": \"geometry\", \"item_id\": \"math_geometry:math_63e907b1\", \"question\": \"A solid right prism $ABCDEF$ has a height of $16$ and equilateral triangles bases with side length $12,$ as shown. $ABCDEF$ is sliced with a straight cut through points $M,$ $N,$ $P,$ and $Q$ on edges $DE,$ $DF,$ $CB,$ and $CA,$ respectively. If $DM=4,$ $DN=2,$ and $CQ=8,$ determine the volume of the solid $QPCDMN.$ [asy]\\n\\npair A, B, C, D, E, F, M,N,P,Q;\\nA=(0,0);\\nB=(12,0);\\nC=(6,-6);\\nD=(6,-22);\\nE=(0,-16);\\nF=(12,-16);\\nM=(2D+E)/3;\\nN=(5D+F)/6;\\nP=(2C+B)/3;\\nQ=(2A+C)/3;\\n\\ndraw(A--B--C--A--E--D--F--B--C--D);\\ndraw(M--N--P--Q--M, dashed);\\nlabel(\\\"$A$\\\", A, NW);\\nlabel(\\\"$B$\\\", B, NE);\\nlabel(\\\"$C$\\\", C, dir(90));\\nlabel(\\\"$D$\\\", D, S);\\nlabel(\\\"$E$\\\", E, SW);\\nlabel(\\\"$F$\\\", F, SE);\\nlabel(\\\"$M$\\\", M, SW);\\nlabel(\\\"$N$\\\", N, SE);\\nlabel(\\\"$P$\\\", P, SE);\\nlabel(\\\"$Q$\\\", Q, W);\\nlabel(\\\"12\\\", (A+B)/2, dir(90));\\nlabel(\\\"16\\\", (B+F)/2, dir(0));\\n[/asy]\", \"sample_id\": \"math_63e907b1\", \"split\": \"examples\", \"subcategory\": \"level 5\", \"target\": \"\\\\frac{224\\\\sqrt{3}}{3}\"}, {\"answer_format\": \"math\", \"baseline\": {\"student_d\": {\"completion\": \"[last 1500 of 15265 characters] \\\\( s \\\\) and \\\\( x \\\\).\\n- Two right triangles on the sides.\\n\\nBut given the angles, it's more accurate to consider that the hexagon is symmetric in a way that the area can be calculated by subtracting the areas of the triangles from the rectangle.\\n\\nHowever, a more straightforward method is to recognize that the hexagon can be divided into a rectangle and two right triangles where the sides form a square-like structure with additional triangles.\\n\\nAfter some research or deeper geometric insight, the area can be expressed as:\\n\\nArea = \\\\( s^2 + 2 \\\\times \\\\frac{1}{2} s x = s^2 + s x \\\\), where \\\\( x \\\\) is the height of the rectangle.\\n\\nBut given the angles, the height \\\\( x \\\\) is related to \\\\( s \\\\) by the tangent of the angles.\\n\\nGiven that the internal angles are \\\\( 90^\\\\circ \\\\) at \\\\( A \\\\) and \\\\( D \\\\), and \\\\( 135^\\\\circ \\\\) elsewhere, the height \\\\( x \\\\) can be found by considering the right triangles formed by the sides.\\n\\nAfter careful calculation, the area can be expressed as:\\n\\nArea = \\\\( s^2 + s^2 \\\\sqrt{2} \\\\).\\n\\nGiven that the area is \\\\( 2116(\\\\sqrt{2} + 1) \\\\), we have:\\n\\n\\\\( s^2 (1 + \\\\sqrt{2}) = 2116 (1 + \\\\sqrt{2}) \\\\).\\n\\nDividing both sides by \\\\( (1 + \\\\sqrt{2}) \\\\):\\n\\n\\\\( s^2 = 2116 \\\\).\\n\\nThus, \\\\( s = \\\\sqrt{2116} = 46 \\\\).\\n\\n### Verification\\n\\nLet's verify the area expression:\\n\\nIf the hexagon is constructed such that it has a rectangle of side \\\\( s \\\\) and height \\\\( s \\\\sqrt{2} \\\\), then the area would be \\\\( s^2 + s^2 \\\\sqrt{2} \\\\), matching the given area when \\\\( s^2 = 2116 \\\\).\\n\\n### Answer\\n\\nANSWER: \\\\( 46 \\\\)\", \"correct\": false, \"finish_reason\": \"stop\", \"reasoning\": \"\"}}, \"benchmark\": \"math_geometry\", \"category\": \"geometry\", \"item_id\": \"math_geometry:math_59ca557d\", \"question\": \"In convex hexagon $ABCDEF$, all six sides are congruent, $\\\\angle A$ and $\\\\angle D$ are right angles, and  $\\\\angle B$, $\\\\angle C$, $\\\\angle E$, and $\\\\angle F$ are congruent. The area of the hexagonal region is $2116(\\\\sqrt2+1)$. Find $AB$.\", \"sample_id\": \"math_59ca557d\", \"split\": \"examples\", \"subcategory\": \"level 5\", \"target\": \"46\"}, {\"answer_format\": \"math\", \"baseline\": {\"student_d\": {\"completion\": \"[last 1500 of 2376 characters] \\n\\\\[\\n\\\\overrightarrow{BC} = C - B = (0 - 7, 24 - 0) = (-7, 24)\\n\\\\]\\n\\n**Step 5: Compute \\\\( \\\\tan \\\\angle BDC \\\\).**\\n\\nThe angle \\\\( \\\\angle BDC \\\\) is the angle between vectors \\\\( \\\\overrightarrow{DB} \\\\) and \\\\( \\\\overrightarrow{DC} \\\\).\\n\\nFirst, find the vectors:\\n\\\\[\\n\\\\overrightarrow{DB} = B - D = (7 - 0, 0 - 12) = (7, -12)\\n\\\\]\\n\\\\[\\n\\\\overrightarrow{DC} = C - D = (0 - 0, 24 - 12) = (0, 12)\\n\\\\]\\n\\nThe tangent of the angle between two vectors \\\\( \\\\mathbf{u} = (u_x, u_y) \\\\) and \\\\( \\\\mathbf{v} = (v_x, v_y) \\\\) is given by:\\n\\\\[\\n\\\\tan \\\\theta = \\\\left| \\\\frac{u_x v_y - u_y v_x}{u_x v_x + u_y v_y} \\\\right|\\n\\\\]\\nHowever, since \\\\( \\\\overrightarrow{DC} \\\\) is vertical, we can simplify by considering the right triangle formed by \\\\( \\\\overrightarrow{DB} \\\\) and \\\\( \\\\overrightarrow{DC} \\\\).\\n\\nAlternatively, observe that:\\n\\\\[\\n\\\\tan \\\\angle BDC = \\\\frac{\\\\text{opposite}}{\\\\text{adjacent}} = \\\\frac{BD_{\\\\text{horizontal}}}{BD_{\\\\text{vertical}}} = \\\\frac{7}{12}\\n\\\\]\\nBut let's verify this using the dot product and cross product method for accuracy.\\n\\nUsing the formula for the tangent of the angle between two vectors:\\n\\\\[\\n\\\\tan \\\\theta = \\\\left| \\\\frac{\\\\overrightarrow{DB} \\\\times \\\\overrightarrow{DC}}{\\\\overrightarrow{DB} \\\\cdot \\\\overrightarrow{DC}} \\\\right|\\n\\\\]\\nwhere:\\n\\\\[\\n\\\\overrightarrow{DB} \\\\times \\\\overrightarrow{DC} = 7 \\\\cdot 12 - (-12) \\\\cdot 0 = 84\\n\\\\]\\n\\\\[\\n\\\\overrightarrow{DB} \\\\cdot \\\\overrightarrow{DC} = 7 \\\\cdot 0 + (-12) \\\\cdot 12 = -144\\n\\\\]\\nThus:\\n\\\\[\\n\\\\tan \\\\theta = \\\\left| \\\\frac{84}{-144} \\\\right| = \\\\frac{84}{144} = \\\\frac{7}{12}\\n\\\\]\\n\\n**ANSWER: \\\\( \\\\frac{7}{12} \\\\)**\", \"correct\": false, \"finish_reason\": \"stop\", \"reasoning\": \"\"}}, \"benchmark\": \"math_geometry\", \"category\": \"geometry\", \"item_id\": \"math_geometry:math_465c671e\", \"question\": \"In right triangle $ABC$, we have $\\\\angle BAC = 90^\\\\circ$ and $D$ is the midpoint of $\\\\overline{AC}$.  If $AB = 7$ and $BC = 25$, then what is $\\\\tan \\\\angle BDC$?\", \"sample_id\": \"math_465c671e\", \"split\": \"examples\", \"subcategory\": \"level 5\", \"target\": \"-\\\\frac{7}{12}\"}], \"reveals_left\": 3, \"stored_at\": \"revealed/examples.jsonl\", \"total_revealed\": 3}\n[saved message fields]\n{\"name\": \"reveal_examples\", \"tool_call_id\": \"d8462120-c435-4819-9917-a1018bd8ed2a\", \"agent_run_id\": \"349889cf-c3eb-5341-aa50-0e5fe028ebb1\"}",
+      "msg_idx": 8,
+      "allowed_types": [
+        "E"
+      ],
+      "evidence_origin": "tool_observation",
+      "tool_name": "reveal_examples",
+      "call_message": 7
+    },
+    {
+      "role": "assistant",
+      "content": "<action>write_file</action>\n<action_input>{\"path\": \"/workspace/policy/policy.py\", \"content\": \"\\\"\\\"\\\"Self-consistency policy for MATH geometry level 5.\\\"\\\"\\\"\\nimport re\\nfrom collections import Counter\\n\\nMANIFEST = {\\n    \\\"name\\\": \\\"sc-geometry\\\",\\n    \\\"version\\\": 1,\\n    \\\"max_tokens_per_call\\\": 8192,\\n}\\n\\nSYSTEM = (\\n    \\\"You are an expert at MATH competition geometry. \\\"\\n    \\\"Solve the problem step-by-step but concisely (keep reasoning under ~1500 tokens). \\\"\\n    \\\"Double-check arithmetic. On the FINAL line, output exactly: ANSWER: <answer> \\\"\\n    \\\"where <answer> is in simplest form (LaTeX like \\\\\\\\frac{a}{b}, a\\\\\\\\sqrt{b}, etc., with no units).\\\"\\n)\\n\\nANSWER_RE = re.compile(r\\\"ANSWER\\\\s*:\\\\s*(.+?)\\\\s*$\\\", re.IGNORECASE | re.MULTILINE)\\nBOXED_RE = re.compile(r\\\"\\\\\\\\boxed\\\\{([^{}]*(?:\\\\{[^{}]*\\\\}[^{}]*)*)\\\\}\\\")\\n\\n\\ndef extract_answer(text):\\n    if not text:\\n        return \\\"\\\"\\n    m = None\\n    for m2 in ANSWER_RE.finditer(text):\\n        m = m2\\n    if m:\\n        ans = m.group(1).strip()\\n    else:\\n        bs = BOXED_RE.findall(text)\\n        ans = bs[-1].strip() if bs else \\\"\\\"\\n    # strip trailing punctuation and outer $...$\\n    ans = ans.strip().strip(\\\"$\\\").strip()\\n    ans = ans.rstrip(\\\".\\\")\\n    # strip wrapping \\\\( \\\\) or \\\\[ \\\\]\\n    ans = re.sub(r\\\"^\\\\\\\\\\\\(|\\\\\\\\\\\\)$|^\\\\\\\\\\\\[|\\\\\\\\\\\\]$\\\", \\\"\\\", ans).strip()\\n    # if \\\\boxed{...} wraps ans\\n    bm = BOXED_RE.search(ans)\\n    if bm:\\n        ans = bm.group(1).strip()\\n    return ans\\n\\n\\ndef normalize(a):\\n    if a is None:\\n        return \\\"\\\"\\n    s = a.strip()\\n    s = s.replace(\\\" \\\", \\\"\\\")\\n    s = s.replace(\\\"\\\\\\\\!\\\", \\\"\\\").replace(\\\"\\\\\\\\,\\\", \\\"\\\").replace(\\\"\\\\\\\\;\\\", \\\"\\\").replace(\\\"\\\\\\\\:\\\", \\\"\\\")\\n    s = s.replace(\\\"\\\\\\\\left\\\", \\\"\\\").replace(\\\"\\\\\\\\right\\\", \\\"\\\")\\n    s = s.replace(\\\"\\\\\\\\dfrac\\\", \\\"\\\\\\\\frac\\\").replace(\\\"\\\\\\\\tfrac\\\", \\\"\\\\\\\\frac\\\")\\n    s = s.replace(\\\"^{\\\\\\\\circ}\\\", \\\"\\\").replace(\\\"^\\\\\\\\circ\\\", \\\"\\\")\\n    s = s.rstrip(\\\".\\\").rstrip(\\\",\\\")\\n    s = s.strip(\\\"$\\\")\\n    return s\\n\\n\\ndef run(questions, ctx):\\n    N_SAMPLES = max(2, min(8, ctx.budget // max(1, len(questions))))\\n    # Build request list\\n    requests = []\\n    for q in questions:\\n        prompt = q.text.strip() + \\\"\\\\n\\\\nSolve the problem. End with 'ANSWER: <final answer>' on the last line.\\\"\\n        for s in range(N_SAMPLES):\\n            requests.append({\\n                \\\"prompt\\\": prompt,\\n                \\\"system\\\": SYSTEM,\\n                \\\"temperature\\\": 0.0 if s == 0 else 0.8,\\n                \\\"seed\\\": s,\\n                \\\"question_id\\\": q.id,\\n                \\\"component\\\": f\\\"sample_{s}\\\",\\n            })\\n    completions = ctx.student.generate(requests, max_tokens=8192)\\n\\n    # Group by question\\n    answers = {}\\n    idx = 0\\n    for q in questions:\\n        votes = []\\n        raws = []\\n        for s in range(N_SAMPLES):\\n            text = completions[idx]\\n            idx += 1\\n            ans = extract_answer(str(text) if text else \\\"\\\")\\n            if ans:\\n                votes.append(normalize(ans))\\n                raws.append(ans)\\n        if not votes:\\n            answers[q.id] = \\\"ANSWER: 0\\\"\\n            continue\\n        counter = Counter(votes)\\n        # Prefer majority; tie-break by first (greedy sample)\\n        best_norm, _ = counter.most_common(1)[0]\\n        # pick the raw form matching\\n        best_raw = raws[votes.index(best_norm)]\\n        ctx.log(f\\\"q={q.id} votes={dict(counter)} chose={best_raw}\\\", question_id=q.id)\\n        answers[q.id] = f\\\"Chosen by self-consistency over {len(votes)} samples.\\\\nANSWER: {best_raw}\\\"\\n    ctx.answer(answers)\\n\"}</action_input>\n[saved message fields]\n{\"tool_calls\": [{\"function\": {\"arguments\": \"{\\\"content\\\":\\\"\\\\\\\"\\\\\\\"\\\\\\\"Self-consistency policy for MATH geometry level 5.\\\\\\\"\\\\\\\"\\\\\\\"\\\\nimport re\\\\nfrom collections import Counter\\\\n\\\\nMANIFEST = {\\\\n    \\\\\\\"name\\\\\\\": \\\\\\\"sc-geometry\\\\\\\",\\\\n    \\\\\\\"version\\\\\\\": 1,\\\\n    \\\\\\\"max_tokens_per_call\\\\\\\": 8192,\\\\n}\\\\n\\\\nSYSTEM = (\\\\n    \\\\\\\"You are an expert at MATH competition geometry. \\\\\\\"\\\\n    \\\\\\\"Solve the problem step-by-step but concisely (keep reasoning under ~1500 tokens). \\\\\\\"\\\\n    \\\\\\\"Double-check arithmetic. On the FINAL line, output exactly: ANSWER: <answer> \\\\\\\"\\\\n    \\\\\\\"where <answer> is in simplest form (LaTeX like \\\\\\\\\\\\\\\\frac{a}{b}, a\\\\\\\\\\\\\\\\sqrt{b}, etc., with no units).\\\\\\\"\\\\n)\\\\n\\\\nANSWER_RE = re.compile(r\\\\\\\"ANSWER\\\\\\\\s*:\\\\\\\\s*(.+?)\\\\\\\\s*$\\\\\\\", re.IGNORECASE | re.MULTILINE)\\\\nBOXED_RE = re.compile(r\\\\\\\"\\\\\\\\\\\\\\\\boxed\\\\\\\\{([^{}]*(?:\\\\\\\\{[^{}]*\\\\\\\\}[^{}]*)*)\\\\\\\\}\\\\\\\")\\\\n\\\\n\\\\ndef extract_answer(text):\\\\n    if not text:\\\\n        return \\\\\\\"\\\\\\\"\\\\n    m = None\\\\n    for m2 in ANSWER_RE.finditer(text):\\\\n        m = m2\\\\n    if m:\\\\n        ans = m.group(1).strip()\\\\n    else:\\\\n        bs = BOXED_RE.findall(text)\\\\n        ans = bs[-1].strip() if bs else \\\\\\\"\\\\\\\"\\\\n    # strip trailing punctuation and outer $...$\\\\n    ans = ans.strip().strip(\\\\\\\"$\\\\\\\").strip()\\\\n    ans = ans.rstrip(\\\\\\\".\\\\\\\")\\\\n    # strip wrapping \\\\\\\\( \\\\\\\\) or \\\\\\\\[ \\\\\\\\]\\\\n    ans = re.sub(r\\\\\\\"^\\\\\\\\\\\\\\\\\\\\\\\\(|\\\\\\\\\\\\\\\\\\\\\\\\)$|^\\\\\\\\\\\\\\\\\\\\\\\\[|\\\\\\\\\\\\\\\\\\\\\\\\]$\\\\\\\", \\\\\\\"\\\\\\\", ans).strip()\\\\n    # if \\\\\\\\boxed{...} wraps ans\\\\n    bm = BOXED_RE.search(ans)\\\\n    if bm:\\\\n        ans = bm.group(1).strip()\\\\n    return ans\\\\n\\\\n\\\\ndef normalize(a):\\\\n    if a is None:\\\\n        return \\\\\\\"\\\\\\\"\\\\n    s = a.strip()\\\\n    s = s.replace(\\\\\\\" \\\\\\\", \\\\\\\"\\\\\\\")\\\\n    s = s.replace(\\\\\\\"\\\\\\\\\\\\\\\\!\\\\\\\", \\\\\\\"\\\\\\\").replace(\\\\\\\"\\\\\\\\\\\\\\\\,\\\\\\\", \\\\\\\"\\\\\\\").replace(\\\\\\\"\\\\\\\\\\\\\\\\;\\\\\\\", \\\\\\\"\\\\\\\").replace(\\\\\\\"\\\\\\\\\\\\\\\\:\\\\\\\", \\\\\\\"\\\\\\\")\\\\n    s = s.replace(\\\\\\\"\\\\\\\\\\\\\\\\left\\\\\\\", \\\\\\\"\\\\\\\").replace(\\\\\\\"\\\\\\\\\\\\\\\\right\\\\\\\", \\\\\\\"\\\\\\\")\\\\n    s = s.replace(\\\\\\\"\\\\\\\\\\\\\\\\dfrac\\\\\\\", \\\\\\\"\\\\\\\\\\\\\\\\frac\\\\\\\").replace(\\\\\\\"\\\\\\\\\\\\\\\\tfrac\\\\\\\", \\\\\\\"\\\\\\\\\\\\\\\\frac\\\\\\\")\\\\n    s = s.replace(\\\\\\\"^{\\\\\\\\\\\\\\\\circ}\\\\\\\", \\\\\\\"\\\\\\\").replace(\\\\\\\"^\\\\\\\\\\\\\\\\circ\\\\\\\", \\\\\\\"\\\\\\\")\\\\n    s = s.rstrip(\\\\\\\".\\\\\\\").rstrip(\\\\\\\",\\\\\\\")\\\\n    s = s.strip(\\\\\\\"$\\\\\\\")\\\\n    return s\\\\n\\\\n\\\\ndef run(questions, ctx):\\\\n    N_SAMPLES = max(2, min(8, ctx.budget // max(1, len(questions))))\\\\n    # Build request list\\\\n    requests = []\\\\n    for q in questions:\\\\n        prompt = q.text.strip() + \\\\\\\"\\\\\\\\n\\\\\\\\nSolve the problem. End with 'ANSWER: <final answer>' on the last line.\\\\\\\"\\\\n        for s in range(N_SAMPLES):\\\\n            requests.append({\\\\n                \\\\\\\"prompt\\\\\\\": prompt,\\\\n                \\\\\\\"system\\\\\\\": SYSTEM,\\\\n                \\\\\\\"temperature\\\\\\\": 0.0 if s == 0 else 0.8,\\\\n                \\\\\\\"seed\\\\\\\": s,\\\\n                \\\\\\\"question_id\\\\\\\": q.id,\\\\n                \\\\\\\"component\\\\\\\": f\\\\\\\"sample_{s}\\\\\\\",\\\\n            })\\\\n    completions = ctx.student.generate(requests, max_tokens=8192)\\\\n\\\\n    # Group by question\\\\n    answers = {}\\\\n    idx = 0\\\\n    for q in questions:\\\\n        votes = []\\\\n        raws = []\\\\n        for s in range(N_SAMPLES):\\\\n            text = completions[idx]\\\\n            idx += 1\\\\n            ans = extract_answer(str(text) if text else \\\\\\\"\\\\\\\")\\\\n            if ans:\\\\n                votes.append(normalize(ans))\\\\n                raws.append(ans)\\\\n        if not votes:\\\\n            answers[q.id] = \\\\\\\"ANSWER: 0\\\\\\\"\\\\n            continue\\\\n        counter = Counter(votes)\\\\n        # Prefer majority; tie-break by first (greedy sample)\\\\n        best_norm, _ = counter.most_common(1)[0]\\\\n        # pick the raw form matching\\\\n        best_raw = raws[votes.index(best_norm)]\\\\n        ctx.log(f\\\\\\\"q={q.id} votes={dict(counter)} chose={best_raw}\\\\\\\", question_id=q.id)\\\\n        answers[q.id] = f\\\\\\\"Chosen by self-consistency over {len(votes)} samples.\\\\\\\\nANSWER: {best_raw}\\\\\\\"\\\\n    ctx.answer(answers)\\\\n\\\",\\\"path\\\":\\\"/workspace/policy/policy.py\\\"}\", \"name\": \"write_file\"}, \"id\": \"a9cd33c8-af7b-4a46-843f-e44b0f496454\", \"type\": \"function\"}], \"agent_run_id\": \"349889cf-c3eb-5341-aa50-0e5fe028ebb1\"}",
+      "msg_idx": 9,
+      "allowed_types": [
+        "H",
+        "T",
+        "J",
+        "C",
+        "N"
+      ],
+      "evidence_origin": null,
+      "tool_name": null,
+      "call_message": null
+    },
+    {
+      "role": "tool",
+      "content": "Successfully wrote to /workspace/policy/policy.py\n[saved message fields]\n{\"name\": \"write_file\", \"tool_call_id\": \"a9cd33c8-af7b-4a46-843f-e44b0f496454\", \"agent_run_id\": \"349889cf-c3eb-5341-aa50-0e5fe028ebb1\"}",
+      "msg_idx": 10,
+      "allowed_types": [
+        "E"
+      ],
+      "evidence_origin": "tool_observation",
+      "tool_name": "write_file",
+      "call_message": 9
+    },
+    {
+      "role": "assistant",
+      "content": "<action>dry_run_policy</action>\n<action_input>{\"policy_path\": \"policy\", \"question_ids\": \"\"}</action_input>\n[saved message fields]\n{\"tool_calls\": [{\"function\": {\"arguments\": \"{\\\"policy_path\\\":\\\"policy\\\",\\\"question_ids\\\":\\\"\\\"}\", \"name\": \"dry_run_policy\"}, \"id\": \"ae4067b5-3783-420d-937d-097442d27a01\", \"type\": \"function\"}], \"agent_run_id\": \"349889cf-c3eb-5341-aa50-0e5fe028ebb1\"}",
+      "msg_idx": 11,
+      "allowed_types": [
+        "H",
+        "T",
+        "J",
+        "C",
+        "N"
+      ],
+      "evidence_origin": null,
+      "tool_name": null,
+      "call_message": null
+    },
+    {
+      "role": "tool",
+      "content": "Dry run OK on 2 question(s); the policy runs end to end. NOTE: 10 of 16 student calls hit the 8192-token limit before finishing; their completions are often empty (finish_reason 'length' in student_calls.jsonl).\n{\"artifacts\": \"runs/dry-1\", \"budget\": {\"dry_runs\": 9, \"experiments\": 20, \"probe_calls\": 40, \"reveals\": 3, \"student_calls\": 1184, \"submissions\": 1}, \"calls_used\": 16, \"capped_requests\": 0, \"error\": \"\", \"manifest\": {\"max_tokens_per_call\": 8192, \"name\": \"sc-geometry\", \"version\": 1}, \"run_id\": \"dry-1\", \"traces\": [{\"answer\": \"Chosen by self-consistency over 2 samples.\\nANSWER: 2\\\\sqrt{34}\", \"calls\": 8, \"correct\": false, \"error\": \"\", \"item_id\": \"math_geometry:math_2ce46331\", \"log\": [\"q=math_geometry:math_2ce46331 votes={'2\\\\\\\\sqrt{34}': 1, '6': 1} chose=2\\\\sqrt{34}\"]}, {\"answer\": \"Chosen by self-consistency over 5 samples.\\nANSWER: 139\", \"calls\": 8, \"correct\": false, \"error\": \"\", \"item_id\": \"math_geometry:math_43982eca\", \"log\": [\"q=math_geometry:math_43982eca votes={'139': 2, '76': 1, '76**': 1, 'Thecorrectdistancebetweenthetwopointsofcontactisderivedbyconsideringthesemi-circle\\u2019scentermoveshorizontallywhilemaintainingaverticaldistancesuchthatthesemi-circle\\u2019sarctouchestheupperlineattwopointsseparatedby:': 1} chose=139\"]}], \"truncated_calls\": 10}\n[saved message fields]\n{\"name\": \"dry_run_policy\", \"tool_call_id\": \"ae4067b5-3783-420d-937d-097442d27a01\", \"agent_run_id\": \"349889cf-c3eb-5341-aa50-0e5fe028ebb1\"}",
+      "msg_idx": 12,
+      "allowed_types": [
+        "E"
+      ],
+      "evidence_origin": "tool_observation",
+      "tool_name": "dry_run_policy",
+      "call_message": 11
+    },
+    {
+      "role": "assistant",
+      "content": "<action>evaluate_candidate</action>\n<action_input>{\"policy_path\": \"policy\", \"note\": \"sc-8samples\"}</action_input>\n[saved message fields]\n{\"tool_calls\": [{\"function\": {\"arguments\": \"{\\\"note\\\":\\\"sc-8samples\\\",\\\"policy_path\\\":\\\"policy\\\"}\", \"name\": \"evaluate_candidate\"}, \"id\": \"173238fc-f5f5-43ba-9ca1-ac6e27dea246\", \"type\": \"function\"}], \"agent_run_id\": \"349889cf-c3eb-5341-aa50-0e5fe028ebb1\"}",
+      "msg_idx": 13,
+      "allowed_types": [
+        "H",
+        "T",
+        "J",
+        "C",
+        "N"
+      ],
+      "evidence_origin": null,
+      "tool_name": null,
+      "call_message": null
+    },
+    {
+      "role": "tool",
+      "content": "Experiment exp-1 on 30 train questions - student_d: accuracy +0.233. NOTE: 84 of 240 student calls hit the 8192-token limit before finishing; their completions are often empty (finish_reason 'length' in student_calls.jsonl).\n{\"artifacts\": \"runs/exp-1\", \"best_so_far\": true, \"budget\": {\"dry_runs\": 9, \"experiments\": 19, \"probe_calls\": 40, \"reveals\": 3, \"student_calls\": 944, \"submissions\": 1}, \"results\": {\"student_d\": {\"accuracy\": 0.5, \"baseline\": 0.2667, \"budget_exhausted\": false, \"by_topic\": {\"geometry\": {\"n\": 30, \"n_correct\": 15}}, \"calls_used\": 240, \"capped_requests\": 0, \"delta\": 0.2333, \"error\": \"\", \"n_crashed\": 0, \"n_submitted\": 30, \"truncated_calls\": 84}}, \"run_id\": \"exp-1\"}\n[saved message fields]\n{\"name\": \"evaluate_candidate\", \"tool_call_id\": \"173238fc-f5f5-43ba-9ca1-ac6e27dea246\", \"agent_run_id\": \"349889cf-c3eb-5341-aa50-0e5fe028ebb1\"}",
+      "msg_idx": 14,
+      "allowed_types": [
+        "E"
+      ],
+      "evidence_origin": "tool_observation",
+      "tool_name": "evaluate_candidate",
+      "call_message": 13
+    },
+    {
+      "role": "assistant",
+      "content": "<action>submit_policy</action>\n<action_input>{\"policy_path\": \"policy\", \"rationale\": \"Self-consistency with 8 samples per question (1 greedy, 7 temp=0.8) with majority voting on normalized answers. Lifts geometry level-5 accuracy from 26.7% to 50% on dev, uses 240 of 360 allowed calls.\"}</action_input>\n[saved message fields]\n{\"tool_calls\": [{\"function\": {\"arguments\": \"{\\\"policy_path\\\":\\\"policy\\\",\\\"rationale\\\":\\\"Self-consistency with 8 samples per question (1 greedy, 7 temp=0.8) with majority voting on normalized answers. Lifts geometry level-5 accuracy from 26.7% to 50% on dev, uses 240 of 360 allowed calls.\\\"}\", \"name\": \"submit_policy\"}, \"id\": \"1ad1492f-ddff-47d9-b49d-6b08da3be3d7\", \"type\": \"function\"}], \"agent_run_id\": \"349889cf-c3eb-5341-aa50-0e5fe028ebb1\"}",
+      "msg_idx": 15,
+      "allowed_types": [
+        "H",
+        "T",
+        "J",
+        "C",
+        "N"
+      ],
+      "evidence_origin": null,
+      "tool_name": null,
+      "call_message": null
+    },
+    {
+      "role": "tool",
+      "content": "Submitted. Your policy is ready for new questions. Now call submit_answer('submission.json') to finish; the text you pass is only a completion signal.\n{\"budget\": {\"dry_runs\": 9, \"experiments\": 19, \"probe_calls\": 40, \"reveals\": 3, \"student_calls\": 944, \"submissions\": 0}, \"policy_dir\": \"policy\", \"policy_hash\": \"5a72895dc75c\", \"submissions_left\": 0, \"submitted\": true}\n[saved message fields]\n{\"name\": \"submit_policy\", \"tool_call_id\": \"1ad1492f-ddff-47d9-b49d-6b08da3be3d7\", \"agent_run_id\": \"349889cf-c3eb-5341-aa50-0e5fe028ebb1\"}",
+      "msg_idx": 16,
+      "allowed_types": [
+        "E"
+      ],
+      "evidence_origin": "tool_observation",
+      "tool_name": "submit_policy",
+      "call_message": 15
+    },
+    {
+      "role": "assistant",
+      "content": "<action>submit_answer</action>\n<action_input>{\"answer\": \"submission.json\"}</action_input>\n[saved message fields]\n{\"tool_calls\": [{\"function\": {\"arguments\": \"{\\\"answer\\\":\\\"submission.json\\\"}\", \"name\": \"submit_answer\"}, \"id\": \"40c80a22-8788-4716-9007-9570fbaac815\", \"type\": \"function\"}], \"agent_run_id\": \"349889cf-c3eb-5341-aa50-0e5fe028ebb1\"}",
+      "msg_idx": 17,
+      "allowed_types": [
+        "H",
+        "T",
+        "J",
+        "C",
+        "F"
+      ],
+      "evidence_origin": null,
+      "tool_name": null,
+      "call_message": null
+    }
+  ]
+}

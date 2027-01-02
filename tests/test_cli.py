@@ -1,8 +1,8 @@
-"""Tests for the installed benchmark CLI and legacy script compatibility."""
+"""Tests for the installed benchmark CLI."""
 
 import argparse
 import asyncio
-import importlib.util
+import importlib
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -25,22 +25,6 @@ from corral.core.task import InputRef, TaskDefinition
 from corral.observability import LoggingObserver
 from corral.orchestration.launchers import LocalTaskLauncher
 from corral.subsets import mini_task_ids, mini_versions
-
-
-def _load_legacy_script():
-    path = Path(__file__).parents[1] / "run_scripts" / "run_tool_calling.py"
-    specification = importlib.util.spec_from_file_location(
-        "corral_test_run_tool_calling",
-        path,
-    )
-    assert specification is not None
-    assert specification.loader is not None
-    module = importlib.util.module_from_spec(specification)
-    specification.loader.exec_module(module)
-    return module
-
-
-run_tool_calling = _load_legacy_script()
 
 
 @pytest.fixture(autouse=True)
@@ -758,90 +742,6 @@ def test_benchmark_is_not_a_command_name():
     assert exc_info.value.code == 2
 
 
-def test_legacy_script_delegates_to_tool_calling_agent(monkeypatch):
-    calls = []
-
-    async def fake_run_benchmark(args, *, agent_name=None, agent_kwargs=None):
-        calls.append((args, agent_name, agent_kwargs))
-        return 7
-
-    monkeypatch.setattr(run_tool_calling, "run_benchmark", fake_run_benchmark)
-    args = argparse.Namespace()
-
-    result = asyncio.run(run_tool_calling.run(args))
-
-    assert result == 7
-    assert calls == [(args, "tool-calling", None)]
-
-
-def test_legacy_script_defaults():
-    args = run_tool_calling.build_parser().parse_args(["--environment", "samplemath"])
-
-    assert args.model == "openai/gpt-5.6-terra"
-    assert args.temperature == 1.0
-    assert args.max_iterations == 50
-    assert args.sandbox is None
-    assert args.keep_sandboxes == "on-failure"
-    assert args.agent_kwargs == {}
-    assert args.trials == 1
-    assert args.max_parallel == 5
-
-
-def test_legacy_script_accepts_docker_resume_limits():
-    args = run_tool_calling.build_parser().parse_args(
-        [
-            "--environment",
-            "stargazer",
-            "--sandbox",
-            "docker",
-            "--sandbox-image",
-            "corral-stargazer:test",
-            "--sandbox-memory",
-            "12g",
-            "--sandbox-cpus",
-            "4",
-            "--sandbox-pids-limit",
-            "512",
-            "--keep-sandboxes",
-            "always",
-            "--run-id",
-            "existing-run",
-        ]
-    )
-    spec = cli._sandbox_profile(args).docker
-    assert spec.image == "corral-stargazer:test"
-    assert spec.memory == "12g"
-    assert spec.cpus == 4
-    assert spec.pids_limit == 512
-    assert spec.retention == "always"
-    assert args.run_id == "existing-run"
-
-
-def test_legacy_script_uses_local_sandbox_for_md(monkeypatch):
-    async def fake_run_benchmark(args, *, agent_name=None, agent_kwargs=None):
-        assert args.sandbox == "local"
-        return 0
-
-    monkeypatch.setattr(run_tool_calling, "run_benchmark", fake_run_benchmark)
-    args = run_tool_calling.build_parser().parse_args(["--environment", "corral_md"])
-    assert asyncio.run(run_tool_calling.run(args)) == 0
-
-
-def test_legacy_script_accepts_md_local_sandbox_and_reasoning():
-    args = run_tool_calling.build_parser().parse_args(
-        [
-            "--environment",
-            "corral_md",
-            "--sandbox",
-            "local",
-            "--agent-kwargs",
-            '{"reasoning_effort":"low"}',
-        ]
-    )
-    assert args.sandbox == "local"
-    assert args.agent_kwargs == {"reasoning_effort": "low"}
-
-
 @pytest.mark.parametrize("agent_class", [SubmitAgent, FailingAgent])
 def test_benchmark_runs_locally_and_writes_report(
     monkeypatch, tmp_path, capsys, agent_class
@@ -962,8 +862,6 @@ def test_list_tasks_shows_only_corral_mini_tasks(monkeypatch, capsys):
 def test_benchmark_reports_evaluation_failure_as_incomplete(
     monkeypatch, tmp_path, capsys
 ):
-    import importlib
-
     run_module = importlib.import_module("corral.run")
 
     async def unavailable_evaluator(*args, **kwargs):

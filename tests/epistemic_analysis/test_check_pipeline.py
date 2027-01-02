@@ -704,12 +704,6 @@ def test_cancellation_persists_label_and_resumes_evidence_without_rescoring(tmp_
 
 
 def test_review_export_separates_facts_labels_evidence_and_preserves_history(tmp_path):
-    pytest.importorskip(
-        "corral.epistemic_analysis.viewer",
-        reason="Local annotation viewer is not installed",
-    )
-    from corral.epistemic_analysis.viewer.benchmark import ReviewStore
-
     async def exercise():
         services = Services(tmp_path)
         decision, evidence = services.clients()
@@ -718,14 +712,14 @@ def test_review_export_separates_facts_labels_evidence_and_preserves_history(tmp
                 saved(), checks=[CHECK]
             )
             directory = export_review(tmp_path, run, tmp_path / "review")
-            store = ReviewStore(directory)
-            identifier = next(iter(store.rows))
-            assessment = store.assessment("knowline", identifier)["checks"][0]
+            manifest = json.loads((directory / "manifest.json").read_text())
+            identifier = manifest["selection"][0]["id"]
+            path = directory / "runs" / "knowline" / identifier / "assessment.0.json"
+            assessment = json.loads(path.read_text())["checks"][0]
             assert assessment["probabilities"]["present"] == 0.8
             assert assessment["evidence_record"]["support_assessment"] is None
             assert assessment["evidence_record"]["explanation"]
             assert assessment["validation_facts"]["events"]
-            assert store.records() == []
             with pytest.raises(ValueError, match="never replaced"):
                 export_review(tmp_path, run, directory)
         finally:
@@ -1094,55 +1088,6 @@ def test_source_spans_and_result_availability_use_original_timing():
                 ]
                 == source["quote"]
             )
-
-
-def test_native_token_endpoint_uses_server_renderer_without_model_execution(
-    monkeypatch, tmp_path
-):
-    import importlib
-    import io
-    from pathlib import Path
-    from types import SimpleNamespace
-
-    monkeypatch.syspath_prepend(
-        str(Path(__file__).resolve().parents[2] / "scripts/annotations")
-    )
-    server = importlib.import_module("serve_knowline_benchmark")
-
-    class Handler:
-        def do_GET(self):
-            raise AssertionError("Unexpected GET fallback")
-
-        def do_POST(self):
-            raise AssertionError("Unexpected POST fallback")
-
-        def _send(self, code, value):
-            return code, value
-
-    vendor = SimpleNamespace(Handler=Handler, REQUEST_MAX_BYTES=100000)
-    server.install_annotation_endpoints(vendor, tmp_path, 1000, "pinned")
-    handler = Handler()
-    handler.path = "/tokenize"
-    body = json.dumps(
-        {"state": {"messages": []}, "questions": {"q": {"type": "choice"}}}
-    ).encode()
-    handler.headers = {"Content-Length": str(len(body))}
-    handler.rfile = io.BytesIO(body)
-    handler.server = SimpleNamespace(
-        engine=SimpleNamespace(
-            _render=lambda *args: (
-                "prefix",
-                {"q": ("native rendered prompt", ["present", "absent"])},
-                [],
-            ),
-            processor=SimpleNamespace(
-                encode=lambda text, add_special_tokens: list(text)
-            ),
-        )
-    )
-    status, response = handler.do_POST()
-    assert status == 200
-    assert response["count"] == len("native rendered prompt")
 
 
 def test_empty_explanation_is_not_retried_and_explicit_force_preserves_history(

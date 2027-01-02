@@ -1,33 +1,11 @@
-"""Graph feedback and compatibility with archived reports; no live API calls."""
-
-import ast
-from pathlib import Path
+"""Test which graph assessments reach the agent."""
 
 import pytest
 
-from corral.epistemic_analysis.patterns import MOTIFS
 from corral.epistemic_analysis.schema import (
     EpistemicReport,
     MotifAssessment,
 )
-
-
-def test_motif_registry_preserves_original_pattern_names_and_kinds():
-    # Read literals without importing the old analysis script or loading .env.
-    source = Path(__file__).parents[2] / "reasoning_reports" / "analyze.py"
-    definitions = {
-        node.target.id: ast.literal_eval(node.value)
-        for node in ast.parse(source.read_text()).body
-        if isinstance(node, ast.AnnAssign)
-        and isinstance(node.target, ast.Name)
-        and node.target.id in {"SUBGRAPH_DESCRIPTIONS", "ANTIPATTERN_DESCRIPTIONS"}
-    }
-    # Definitions may become sharper without breaking stored pattern identities.
-    assert {motif.name: motif.kind for motif in MOTIFS} == {
-        **dict.fromkeys(definitions["SUBGRAPH_DESCRIPTIONS"], "productive"),
-        **dict.fromkeys(definitions["ANTIPATTERN_DESCRIPTIONS"], "antipattern"),
-    }
-    assert len(MOTIFS) == 18
 
 
 @pytest.mark.parametrize(

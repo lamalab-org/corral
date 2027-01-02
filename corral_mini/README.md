@@ -14,6 +14,10 @@ original [v1 release](../src/corral/subsets/corral_mini_v1.json) remains
 available by version. Levels without report data in other environments (e.g.
 wetlab L1, retrosynthesis L1, samplemath) are not part of the mini.
 
+## Reproduce the paper selection
+
+The [paper's figure workflow](https://github.com/lamalab-org/corral-paper) reproduces the v2 selection from the [public full-environment reports](https://huggingface.co/datasets/jablonkagroup/corral-full-envs-reports). In the paper checkout, run `python figures/mini-selection/draw.py` to verify the 54 task IDs and regenerate the selection, cost and score tables. This includes the orbit refresh, inference exclusions and archived Retrosynthesis reports. The historical method comparisons below use earlier task pools. Their [original plotting scripts](https://github.com/lamalab-org/corral/tree/c0579b19dd212fd7762fc451f3a3cdaca6e7e520/scripts) and [reproduction commands](https://github.com/lamalab-org/corral/tree/c0579b19dd212fd7762fc451f3a3cdaca6e7e520/corral_mini/README.md) are preserved in the earlier revision.
+
 ## Run the mini
 
 `corral bench` runs the latest mini (v2) by default. Run v1 only with
@@ -52,10 +56,6 @@ python scripts/build_corral_mini.py --revision <HASH> --version <N>
 python scripts/compare_corral_mini.py --revision <HASH>
 #    Same, preferring unsaturated tasks -> results_unsaturated.csv
 python scripts/compare_corral_mini.py --revision <HASH> --exclude-saturated
-
-# 3. Plot every results CSV present -> figures/ (*_unsaturated for that run)
-uv run --no-project --with "lama-aesthetics @ git+https://github.com/lamalab-org/lama-aesthetics@f9aaa7e58b66cd4698ea59a6785c24a841221dd2" \
-  python scripts/plot_corral_mini.py
 ```
 
 ## Corrections (2026-11-13)
@@ -111,7 +111,7 @@ Against the level without these tasks, the new set has Spearman 1.00 and costs
 $605 for the seven agents × 5 trials ($619 for the old set). The full scores in
 the tables and figures below still include the excluded tasks.
 
-Reproduce the manifest with:
+The following historical command predates the Stargazer refresh and the removal of the local Retrosynthesis reports. Use the paper workflow above for the final manifest.
 
 ```bash
 python scripts/build_corral_mini.py --version 2 --output PATH \
@@ -153,8 +153,7 @@ three-task sets were eligible. The winning set has Spearman 0.927426. Level 2
 keeps the previous selection. All seven Level 2 columns scored zero on the
 full bank, so the selection comes down to cost.
 
-Run `python scripts/check_stargazer_mini_v2.py` to reproduce both selections
-from the trial indexes recorded in the manifest. The benchmark comparison
+The [paper selection workflow](#reproduce-the-paper-selection) verifies both selections. The benchmark comparison
 figures and tie CSV below use the original Stargazer Level 1 bank.
 
 ## Methods
@@ -169,7 +168,7 @@ seven agents and five trials. If costs also tie, minimize mean squared Pass^5
 score error, then use seed 0 to break any remaining tie. Spearman, cost, and
 score error are rounded to nine decimals before comparing ties.
 
-The [tie audit](rank_cost_pass_hat_5_ties.csv) gives, for every environment and
+The tie audit in the paper repository (`figures/mini-selection/mini_selection.csv`) gives, for every environment and
 level, the number of eligible sets, the number tied at the best rank, and the
 number still tied after cost and score error. Cost resolves every best-rank
 tie in v2; no random tie break was needed. For example, all 120 three-task
@@ -178,16 +177,12 @@ cost picks one of them.
 
 ![Rank + cost tie counts by environment and level](figures/rank_cost_pass_hat_5_ties.png)
 
-Regenerate the tie plot with `python scripts/plot_corral_mini_ties.py` in an
-environment with `lama-aesthetics` installed.
-
 ![Full versus mini v2 Pass^5 by environment](figures/v2_pass_hat_5_by_environment.png)
 
 The [environment score table](v2_pass_hat_5_by_environment.csv) averages
 Pass^5 across the seven agent/model combinations and gives each reported level
 equal weight. The plot shows full and mini scores; labels at the right show
-mini minus full in percentage points. It can be regenerated with
-`python scripts/plot_corral_mini_v2_scores.py --tasks-parquet PATH`.
+mini minus full in percentage points.
 
 ![Full versus mini v2 Pass^5 by model and environment](figures/v2_pass_hat_5_by_model_environment.png)
 
@@ -202,8 +197,7 @@ Pass@5 to the same full-versus-mini comparison. In the six-panel figure, rows
 separate the three models and columns show Pass^5 and Pass@5. Both metrics use
 the observed five-trial success rate per task: Pass^5 is `(c/5)^5`, while
 Pass@5 is `1 - (1 - c/5)^5`. Right labels are mini minus full in percentage
-points. Regenerate it with
-`python scripts/plot_corral_mini_v2_metrics.py --tasks-parquet PATH`.
+points.
 
 The method comparison below describes the original Pass@5 analysis used for
 v1. The [Pass^5 comparison](#pass5-comparison) describes the v2 criterion.
@@ -414,11 +408,3 @@ outliers. Values are in [`results_pass_hat_5_unsaturated.csv`](results_pass_hat_
 At three tasks per level, Rank + cost has Spearman 0.889, 17 held-out levels
 with an inversion, and a −34.4% average score change. Rank + score has Spearman
 0.890, 17 held-out levels with an inversion, and a −33.1% average score change.
-
-To regenerate the figures from the pinned summary table:
-
-```bash
-uv run --no-project --with pandas --with pyarrow --with scipy --with numpy \
-  --with "lama-aesthetics @ git+https://github.com/lamalab-org/lama-aesthetics@f9aaa7e58b66cd4698ea59a6785c24a841221dd2" \
-  python scripts/plot_corral_mini_pass_hat_5.py --tasks-parquet PATH
-```

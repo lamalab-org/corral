@@ -181,6 +181,36 @@ def row_spearman(rows: np.ndarray, target: np.ndarray) -> np.ndarray:
     return np.divide(a @ b, norms, out=np.zeros(len(a)), where=norms > 0)
 
 
+def _eligible(stratum, k, agents, exclude_saturated):
+    n = len(stratum.tasks)
+    unsaturated = (
+        ~stratum.solved[:, agents].all(axis=1)
+        if exclude_saturated
+        else np.ones(n, dtype=bool)
+    )
+    must_use = min(k, int(unsaturated.sum()))
+    return unsaturated, must_use
+
+
+def candidate_metrics(stratum, k, agents, exclude_saturated=True):
+    """Enumerate sets and return the exact comparison keys used by the selector."""
+    unsaturated, must_use = _eligible(stratum, k, agents, exclude_saturated)
+    combos = combinations(len(stratum.tasks), k)
+    combos = combos[unsaturated[combos].sum(axis=1) == must_use]
+    passes = stratum.passes[:, agents]
+    target = passes.mean(axis=0)
+    error = passes[combos].mean(axis=1) - target
+    mse = np.mean(error**2, axis=1)
+    worst = np.max(abs(error), axis=1)
+    guarded = worst <= worst.min() + SCORE_GUARD + 1e-12
+    cost = stratum.costs[:, agents].sum(axis=1)[combos].sum(axis=1)
+    # Keep the v2 arithmetic. Ranking the subset directly changes some near ties.
+    rho = row_spearman(target + error, target)
+    # Rounded so float noise does not hide a tie. Last key sorts first.
+    mse, worst, cost, rho = (np.round(x, 9) for x in (mse, worst, cost, rho))
+    return combos, rho, cost, mse, worst, guarded
+
+
 def select(
     stratum: Stratum,
     k: int,
@@ -199,31 +229,16 @@ def select(
     A level with fewer than k other tasks takes all of them and fills the
     remaining slots from saturated tasks, chosen by the same method.
     """
-    n = len(stratum.tasks)
-    unsaturated = (
-        ~stratum.solved[:, agents].all(axis=1)
-        if exclude_saturated
-        else np.ones(n, dtype=bool)
-    )
-    must_use = min(k, int(unsaturated.sum()))
     if method == "random":
+        unsaturated, must_use = _eligible(stratum, k, agents, exclude_saturated)
         chosen = rng.choice(np.flatnonzero(unsaturated), size=must_use, replace=False)
         top_up = rng.choice(
             np.flatnonzero(~unsaturated), size=k - must_use, replace=False
         )
         return np.sort(np.concatenate([chosen, top_up]))
-    combos = combinations(n, k)
-    combos = combos[unsaturated[combos].sum(axis=1) == must_use]
-    passes = stratum.passes[:, agents]
-    target = passes.mean(axis=0)
-    error = passes[combos].mean(axis=1) - target
-    mse = np.mean(error**2, axis=1)
-    worst = np.max(abs(error), axis=1)
-    guarded = worst <= worst.min() + SCORE_GUARD + 1e-12
-    cost = stratum.costs[:, agents].sum(axis=1)[combos].sum(axis=1)
-    rho = row_spearman(target + error, target)
-    # Rounded so float noise does not hide a tie. Last key sorts first.
-    mse, worst, cost, rho = (np.round(x, 9) for x in (mse, worst, cost, rho))
+    combos, rho, cost, mse, worst, guarded = candidate_metrics(
+        stratum, k, agents, exclude_saturated
+    )
     keys = {
         "profile": (mse,),
         "cost_aware": (mse, cost),
@@ -248,23 +263,11 @@ def rank_cost_tie_counts(
     Matches select(): Spearman is primary, estimated cost is secondary, and
     mean squared score error is tertiary. Criteria are rounded to 9 decimals.
     """
-    n = len(stratum.tasks)
-    unsaturated = (
-        ~stratum.solved[:, agents].all(axis=1)
-        if exclude_saturated
-        else np.ones(n, dtype=bool)
+    combos, rho, costs, mse, _, _ = candidate_metrics(
+        stratum, k, agents, exclude_saturated
     )
-    must_use = min(k, int(unsaturated.sum()))
-    combos = combinations(n, k)
-    combos = combos[unsaturated[combos].sum(axis=1) == must_use]
-    passes = stratum.passes[:, agents]
-    target = passes.mean(axis=0)
-    mini = passes[combos].mean(axis=1)
-    rho = np.round(row_spearman(mini, target), 9)
     best_rank = rho == rho.max()
-    costs = np.round(stratum.costs[:, agents].sum(axis=1)[combos].sum(axis=1), 9)
     best_cost = best_rank & (costs == costs[best_rank].min())
-    mse = np.round(np.mean((mini - target) ** 2, axis=1), 9)
     best_mse = best_cost & (mse == mse[best_cost].min())
     return {
         "eligible_sets": len(combos),

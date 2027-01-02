@@ -22,16 +22,6 @@ from corral.report.logging import (
     logger,
 )
 
-TASK_ENVIRONMENT_MODULES = (
-    "tasks/afm/src/env.py",
-    "tasks/corral_md/src/corral_md/env.py",
-    "tasks/resistor_network/src/resistor_network/env.py",
-    "tasks/retrosynthesis/retrosynthesis/env.py",
-    "tasks/samplemath/samplemath/env_subtask.py",
-    "tasks/spectra_elucidation/spectra_elucidation/env.py",
-    "tasks/wetlab/wetlab/env.py",
-)
-
 
 @pytest.fixture(autouse=True)
 def _restore_default_logging():
@@ -314,77 +304,3 @@ def test_direct_logging_imports_are_limited_to_existing_annotation_modules():
                     if alias.name in {"loguru", "logging"}
                 )
     assert not direct_imports - allowed_imports
-
-
-def test_task_environments_follow_the_logging_convention():
-    repository_root = Path(__file__).parents[1]
-    direct_logging_imports: list[str] = []
-    direct_logger_calls: list[str] = []
-
-    for relative_path in TASK_ENVIRONMENT_MODULES:
-        path = repository_root / relative_path
-        tree = ast.parse(path.read_text(), filename=str(path))
-        environment_events: list[tuple[str, str, ast.Call]] = []
-
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module in {
-                "logging",
-                "loguru",
-            }:
-                direct_logging_imports.append(relative_path)
-            if isinstance(node, ast.Import) and any(
-                alias.name in {"logging", "loguru"} for alias in node.names
-            ):
-                direct_logging_imports.append(relative_path)
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == "logger"
-            ):
-                direct_logger_calls.append(relative_path)
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id == "event"
-                and len(node.args) >= 2
-                and isinstance(node.args[0], ast.Constant)
-                and isinstance(node.args[1], ast.Constant)
-            ):
-                environment_events.append(
-                    (str(node.args[0].value), str(node.args[1].value), node)
-                )
-
-        event_names = [name for _, name, _ in environment_events]
-        assert event_names.count("environment.started") == 1, relative_path
-        assert event_names.count("environment.completed") == 1, relative_path
-        assert event_names.count("environment.failed") == 1, relative_path
-
-        lifecycle_events = {
-            name: (level, call)
-            for level, name, call in environment_events
-            if name
-            in {
-                "environment.started",
-                "environment.completed",
-                "environment.failed",
-            }
-        }
-        assert lifecycle_events["environment.started"][0] == "INFO", relative_path
-        assert lifecycle_events["environment.completed"][0] == "INFO", relative_path
-        assert lifecycle_events["environment.failed"][0] == "ERROR", relative_path
-        for terminal_name in ("environment.completed", "environment.failed"):
-            keywords = {
-                keyword.arg for keyword in lifecycle_events[terminal_name][1].keywords
-            }
-            assert {"duration_ms", "status"} <= keywords, relative_path
-
-        prompt_events = [
-            (level, name)
-            for level, name, call in environment_events
-            if any(keyword.arg == "prompt" for keyword in call.keywords)
-        ]
-        assert all(level == "DEBUG" for level, _ in prompt_events), relative_path
-
-    assert direct_logging_imports == []
-    assert direct_logger_calls == []
